@@ -21,6 +21,7 @@ endif()
 add_library(gusto SHARED
     "${CMAKE_CURRENT_BINARY_DIR}/generated/gusto_version.rc"
     src/client/rof2/compatibility.cpp
+    src/client/rof2/aa_tabs.cpp
     src/client/rof2/bank.cpp
     src/client/rof2/mercenary_ui.cpp
     src/client/rof2/ui_cleanup.cpp
@@ -75,6 +76,7 @@ set_target_properties(gusto PROPERTIES
 add_executable(gusto_safety_tests
     test/gusto_safety_tests.cpp
     src/client/rof2/compatibility.cpp
+    src/client/rof2/aa_tabs.cpp
     src/client/rof2/bank.cpp
     src/client/rof2/mercenary_ui.cpp
     src/client/rof2/ui_cleanup.cpp

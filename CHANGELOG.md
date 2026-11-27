@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.1.0-beta.4
+
+- Add five native RoF2 AA tabs for Vanguard's General, Archetype, Class, PoP Advancement, and PoP Ability groups.
+- Add a UI installer that extends the existing AA window and keeps a backup.
+
 ## 1.1.0-beta.3 — 2026-11-10
 
 - Hide HP bars for race 240 (Teleport Man / TPN_ACTORDEF) placeholder NPCs. Read-only live Nexus diagnostics identified Scion, Mystic Voice, spire and trap helpers that reported visible actor state despite having no visible body.
