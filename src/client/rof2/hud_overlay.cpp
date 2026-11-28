@@ -332,11 +332,84 @@ struct Vertex {
   std::uint32_t color;
   float u, v;
 };
+
+// The RoF2 A_SpellIcons animation has seven 256x256 pages of 40x40 cells.
+constexpr int SpellSheetSize = 256, SpellCellSize = 40;
+constexpr int SpellCellsPerRow = SpellSheetSize / SpellCellSize;
+constexpr int SpellIconsPerSheet = SpellCellsPerRow * SpellCellsPerRow;
+constexpr int SpellSheetCount = 7, AtlasWidth = 1024, AtlasHeight = 1024;
+constexpr int FontAtlasWidth = 512;
+
+std::unordered_map<int, int> LoadSpellIcons(const std::filesystem::path& path) {
+  std::unordered_map<int, int> icons;
+  std::error_code error;
+  if (std::filesystem::file_size(path, error) > 128 * 1024 * 1024 || error)
+    return icons;
+  std::ifstream file(path);
+  for (std::string line; std::getline(file, line);) {
+    std::string_view fields(line);
+    const auto first = fields.find('^');
+    if (first == std::string_view::npos) continue;
+    int spellId = 0;
+    const auto idResult = std::from_chars(fields.data(), fields.data() + first, spellId);
+    if (idResult.ec != std::errc{} || idResult.ptr != fields.data() + first || spellId <= 0)
+      continue;
+    // spells_us.txt, zero-based field 144 is new_icon.
+    for (int column = 0; column < 144 && !fields.empty(); ++column) {
+      const auto delimiter = fields.find('^');
+      fields.remove_prefix(delimiter == std::string_view::npos ? fields.size() : delimiter + 1);
+    }
+    const auto icon = fields.substr(0, fields.find('^'));
+    int cell = -1;
+    const auto result = std::from_chars(icon.data(), icon.data() + icon.size(), cell);
+    if (result.ec == std::errc{} && result.ptr == icon.data() + icon.size() &&
+        cell >= 0 && cell < SpellSheetCount * SpellIconsPerSheet)
+      icons[spellId] = cell;
+  }
+  return icons;
+}
+
+bool ReadSpellSheet(const std::filesystem::path& path, const D3DLOCKED_RECT& dest,
+                    int atlasX, int atlasY) {
+  std::ifstream file(path, std::ios::binary);
+  std::array<BYTE, 18> header{};
+  // The stock sheets are uncompressed 32-bit BGRA Targas.
+  if (!file.read(reinterpret_cast<char*>(header.data()), header.size()) ||
+      header[1] != 0 || header[2] != 2 || header[16] != 32 ||
+      (header[12] | (header[13] << 8)) != SpellSheetSize ||
+      (header[14] | (header[15] << 8)) != SpellSheetSize || (header[17] & 0xc0))
+    return false;
+  file.ignore(header[0]);
+  std::vector<std::uint32_t> image(SpellSheetSize * SpellSheetSize);
+  if (!file.read(reinterpret_cast<char*>(image.data()), image.size() * sizeof(image[0])))
+    return false;
+  for (int y = 0; y < SpellSheetSize; ++y) {
+    const auto sourceY = (header[17] & 0x20) ? y : SpellSheetSize - 1 - y;
+    auto* source = image.data() + sourceY * SpellSheetSize;
+    auto* row = reinterpret_cast<std::uint32_t*>(
+        static_cast<BYTE*>(dest.pBits) + (atlasY + y) * dest.Pitch) + atlasX;
+    if (header[17] & 0x10) std::reverse_copy(source, source + SpellSheetSize, row);
+    else std::copy_n(source, SpellSheetSize, row);
+  }
+  return true;
+}
+
+std::filesystem::path SpellGameDirectory() {
+  wchar_t path[32768]{};
+  const auto length = GetModuleFileNameW(game, path, std::size(path));
+  if (!length || length >= std::size(path)) return {};
+  return std::filesystem::path(path).parent_path();
+}
+
 class Canvas {
   IDirect3DDevice9 *device = nullptr;
   IDirect3DTexture9 *atlas = nullptr;
   float widths[3][96]{};
   std::vector<Vertex> vertices;
+  std::unordered_map<int, int> spellIcons;
+  std::array<bool, SpellSheetCount> spellSheets{};
+  std::filesystem::path spellDataPath;
+  bool spellIconsLoaded = false;
   float vertexDepth=0;bool depthEnabled=false;
 
 public:
@@ -347,12 +420,17 @@ public:
     atlas = nullptr;
     device = nullptr;
     vertices.clear();
+    spellIcons.clear();
+    spellSheets.fill(false);
+    spellDataPath.clear();
+    spellIconsLoaded = false;
   }
-  bool Init(IDirect3DDevice9 *d) {
+  bool Init(IDirect3DDevice9 *d, const std::filesystem::path& directory = {}) {
     if (device == d && atlas)
       return true;
     Release();
     device = d;
+    const auto gamePath = directory.empty() ? SpellGameDirectory() : directory;
     HDC dc = CreateCompatibleDC(nullptr);
     if (!dc)
       return false;
@@ -393,7 +471,7 @@ public:
       DeleteObject(font);
     }
     GdiFlush();
-    HRESULT hr = d->CreateTexture(512, 1024, 1, 0, D3DFMT_A8R8G8B8,
+    HRESULT hr = d->CreateTexture(AtlasWidth, AtlasHeight, 1, 0, D3DFMT_A8R8G8B8,
                                   D3DPOOL_MANAGED, &atlas, nullptr);
     if (SUCCEEDED(hr)) {
       D3DLOCKED_RECT dest{};
@@ -402,6 +480,7 @@ public:
         for (int y = 0; y < 1024; ++y) {
           auto *row = reinterpret_cast<std::uint32_t *>(
               static_cast<BYTE *>(dest.pBits) + y * dest.Pitch);
+          std::fill_n(row, AtlasWidth, 0);
           auto *src = static_cast<std::uint32_t *>(pixels) + y * 512;
           for (int x = 0; x < 512; ++x) {
             auto c = src[x];
@@ -410,6 +489,16 @@ public:
           }
         }
         *static_cast<std::uint32_t *>(dest.pBits) = 0xffffffff;
+        if (!gamePath.empty()) {
+          spellDataPath = gamePath / "spells_us.txt";
+          const auto skin = gamePath / "uifiles" / "default";
+          for (int sheet = 0; sheet < SpellSheetCount; ++sheet) {
+            spellSheets[sheet] = ReadSpellSheet(
+                skin / ("spells0" + std::to_string(sheet + 1) + ".tga"), dest,
+                FontAtlasWidth + (sheet % 2) * SpellSheetSize,
+                (sheet / 2) * SpellSheetSize);
+          }
+        }
         atlas->UnlockRect(0);
       }
     }
@@ -420,6 +509,28 @@ public:
       Release();
       return false;
     }
+    return true;
+  }
+  bool SpellIcon(int spell, float x, float y, float size, std::uint32_t color) {
+    if (!spellIconsLoaded) {
+      spellIconsLoaded = true;
+      if (std::any_of(spellSheets.begin(), spellSheets.end(), [](bool loaded) { return loaded; }))
+        spellIcons = LoadSpellIcons(spellDataPath);
+    }
+    const auto found = spellIcons.find(spell);
+    if (found == spellIcons.end()) return false;
+    const int sheet = found->second / SpellIconsPerSheet;
+    if (!spellSheets[sheet]) return false;
+    const int cell = found->second % SpellIconsPerSheet;
+    const float u = FontAtlasWidth + (sheet % 2) * SpellSheetSize +
+                    (cell % SpellCellsPerRow) * SpellCellSize;
+    const float v = (sheet / 2) * SpellSheetSize + (cell / SpellCellsPerRow) * SpellCellSize;
+    auto a = V(x, y, color, (u + .5f) / AtlasWidth, (v + .5f) / AtlasHeight);
+    auto b = V(x + size, y, color, (u + SpellCellSize - .5f) / AtlasWidth, a.v);
+    auto d = V(x, y + size, color, a.u, (v + SpellCellSize - .5f) / AtlasHeight);
+    auto e = V(x + size, y + size, color, b.u, d.v);
+    Tri(a, b, d);
+    Tri(b, e, d);
     return true;
   }
   void Begin() {
@@ -479,8 +590,8 @@ public:
     }
     vertexDepth=z;
   }
-  Vertex V(float x, float y, std::uint32_t c, float u = 0.5f / 512,
-           float v = 0.5f / 1024) {
+  Vertex V(float x, float y, std::uint32_t c, float u = 0.5f / AtlasWidth,
+           float v = 0.5f / AtlasHeight) {
     return {x - .5f, y - .5f, vertexDepth, 1, c, u, v};
   }
   void Tri(Vertex a, Vertex b, Vertex c) {
@@ -544,13 +655,13 @@ public:
       if (c != ' ') {
         float u = (idx % 16) * 32.f + 1,
               v = font * 256.f + (idx / 16) * 40.f + 1;
-        auto a = V(x - scale, y - scale, color, u / 512, v / 1024),
-             b = V(x + (w + 1) * scale, y - scale, color, (u + w + 2) / 512,
-                   v / 1024),
-             d = V(x - scale, y + (heights[font] + 1) * scale, color, u / 512,
-                   (v + heights[font] + 2) / 1024),
+        auto a = V(x - scale, y - scale, color, u / AtlasWidth, v / AtlasHeight),
+             b = V(x + (w + 1) * scale, y - scale, color, (u + w + 2) / AtlasWidth,
+                   v / AtlasHeight),
+             d = V(x - scale, y + (heights[font] + 1) * scale, color, u / AtlasWidth,
+                   (v + heights[font] + 2) / AtlasHeight),
              e = V(x + (w + 1) * scale, y + (heights[font] + 1) * scale, color,
-                   (u + w + 2) / 512, (v + heights[font] + 2) / 1024);
+                   (u + w + 2) / AtlasWidth, (v + heights[font] + 2) / AtlasHeight);
         Tri(a, b, d);
         Tri(b, e, d);
       }
@@ -1582,8 +1693,15 @@ void DrawEffects(void *render, const D3DVIEWPORT9 &viewport, ULONGLONG now) {
                                      : TextColor;
     std::string text = e.healing ? "+"+std::to_string(e.damage)+(e.percent?"%":"") :
       e.damage == 0 ? "MISS" : std::to_string(e.damage);
-    canvas.Text(x, y, text, Alpha(color, e.Alpha(now)), e.critical ? 2 : 1,
-                cfg.scale, true);
+    const int font = e.critical ? 2 : 1;
+    const float alpha = e.Alpha(now);
+    const float size = (e.critical ? 24.f : 18.f) * cfg.scale;
+    const float gap = 4.f * cfg.scale;
+    const float textWidth = canvas.Width(text, font, cfg.scale);
+    if (e.spell > 0 && canvas.SpellIcon(e.spell, x - (textWidth + size + gap) / 2,
+                                      y, size, Alpha(0xffffffff, alpha)))
+      x += (size + gap) / 2;
+    canvas.Text(x, y, text, Alpha(color, alpha), font, cfg.scale, true);
   }
 }
 void CaptureHit(void *packet) {

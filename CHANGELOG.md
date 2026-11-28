@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.1.0-beta.5
+
+- Bind mercenary hotkeys to the owned mercenary across roster reordering. Use a Mercenaries window hotkey when the selected entry is ambiguous.
+- Suppress the New Beginnings Quest Journal popup, the level-5 Origin tutorial, and the Leadership Abilities window.
+- Display the matching RoF2 spell icon alongside floating spell damage.
+
 ## 1.1.0-beta.4
 
 - Add five native RoF2 AA tabs for Vanguard's General, Archetype, Class, PoP Advancement, and PoP Ability groups.

@@ -1,12 +1,14 @@
 #include "gusto/client/rof2/ui_cleanup.hpp"
 #include "gusto/client/rof2/ui_cleanup_policy.hpp"
 #include "gusto/client/rof2/addresses.hpp"
+#include "gusto/client/rof2/client_state.hpp"
 #include "gusto/client/rof2/globals.hpp"
 #include "gusto/client/rof2/hook_utils.hpp"
 #include <algorithm>
 #include <cstdio>
 #include <cstring>
 #include <limits>
+#include <string_view>
 namespace gusto::client::rof2 {
 namespace {
 HMODULE game = nullptr;
@@ -21,6 +23,14 @@ FindFn findChild = nullptr;
 RemoveFn removePage = nullptr;
 using DrawFn = int(__thiscall *)(void*);
 DrawFn originalDrawWindows = nullptr;
+using PopupFn = void(__thiscall *)(void*, void*);
+PopupFn originalPopup = nullptr;
+using ShowFn = int(__thiscall *)(void*, bool, bool, bool);
+using BringToTopFn = void(__thiscall *)(void*);
+BringToTopFn bringJournalToTop = nullptr;
+bool journalHookInstalled = false;
+constexpr std::uintptr_t kTaskJournal = 0xf75790;
+constexpr std::uintptr_t kLeadershipWindow = 0xf73be8;
 void* lastInventory = nullptr;
 void* lastEqMain = nullptr;
 void Trace(const char* message) {
@@ -63,14 +73,99 @@ void* Child(void* parent, const char* name) {
   if (text) freeString(&text, text);
   return child;
 }
-void Hide(void* window) {
-  BYTE shown = 0; void* vtable = nullptr; std::uintptr_t show = 0;
-  if (!Read(window, 0x196, shown) || !shown || !Read(window, 0, vtable) ||
-      !Read(vtable, 0xd8, show)) return;
+ShowFn WindowShow(void* window) {
+  void* vtable = nullptr;
+  std::uintptr_t show = 0;
+  if (!Read(window, 0, vtable) || !Read(vtable, 0xd8, show)) return nullptr;
   const auto base = reinterpret_cast<std::uintptr_t>(game);
-  if (show < base || !ResolvePreferredVA(game, PreferredImageBase + show - base, 1)) return;
-  using ShowFn = int(__thiscall *)(void*, bool, bool, bool);
-  reinterpret_cast<ShowFn>(show)(window, false, false, true);
+  if (show < base || !ResolvePreferredVA(game, PreferredImageBase + (show - base), 1)) return nullptr;
+  return reinterpret_cast<ShowFn>(show);
+}
+void Hide(void* window) {
+  BYTE shown = 0;
+  if (!Read(window, 0x196, shown) || !shown) return;
+  if (auto show = WindowShow(window)) show(window, false, false, true);
+}
+void __fastcall OpenTaskJournal(std::uint32_t taskId) {
+  // Vanguard's Plane of Knowledge entry script assigns New Beginnings.
+  constexpr std::uint32_t newBeginnings = 5745;
+  constexpr std::uint32_t planeOfKnowledge = 202;
+  if (taskId == newBeginnings) {
+    ZoneSnapshot zone{};
+    ClientState state(game, token);
+    if (state.GetZoneSnapshot(zone) && zone.zoneIdValid &&
+        zone.zoneId == planeOfKnowledge) return;
+  }
+  auto* journal = Global(kTaskJournal);
+  if (auto show = WindowShow(journal)) {
+    show(journal, true, true, true);
+    bringJournalToTop(Global(kTaskJournal));
+  }
+}
+bool InstallTaskJournalHook() {
+  if (journalHookInstalled) return true;
+  constexpr std::uintptr_t showSite = 0x4814f6;
+  const auto site = ResolvePreferredVA(game, showSite, 33);
+  const auto journal = ResolvePreferredVA(game, kTaskJournal, sizeof(void*));
+  const auto toTop = ResolvePreferredVA(game, 0x85ce90, 6);
+  constexpr BYTE topBytes[] = {0x81, 0xec, 0x00, 0x01, 0x00, 0x00};
+  if (!site || !journal || !toTop ||
+      std::memcmp(reinterpret_cast<const void*>(toTop), topBytes, sizeof(topBytes))) return false;
+  bringJournalToTop = reinterpret_cast<BringToTopFn>(toTop);
+  // Replace only Show/BringToTop in the TaskDescription handler. The native
+  // assignment, slot reset, refresh and Quest Overlay update all run.
+  CodePatch patch{showSite,
+      {0x8b, 0x0d, 0, 0, 0, 0, 0x8b, 0x01, 0x8b, 0x90, 0xd8, 0, 0, 0,
+       0x6a, 1, 0x6a, 1, 0x6a, 1, 0xff, 0xd2, 0x8b, 0x0d, 0, 0, 0, 0,
+       0xe8, 0x79, 0xb9, 0x3d, 0},
+      std::vector<BYTE>(33, 0x90)};
+  std::memcpy(patch.expected.data() + 2, &journal, sizeof(journal));
+  std::memcpy(patch.expected.data() + 24, &journal, sizeof(journal));
+  patch.replacement[0] = 0x8b; // mov ecx, [esi] (task ID)
+  patch.replacement[1] = 0x0e;
+  patch.replacement[2] = 0xe8; // call OpenTaskJournal
+  const auto displacement = reinterpret_cast<std::uintptr_t>(&OpenTaskJournal) - (site + 7);
+  std::memcpy(patch.replacement.data() + 3, &displacement, sizeof(displacement));
+  journalHookInstalled = ApplyCodePatches(game, token, std::span(&patch, 1));
+  return journalHookInstalled;
+}
+bool ReadPopupField(std::string_view& payload, std::string_view& field) {
+  std::uint32_t length = 0;
+  if (payload.size() < sizeof(length)) return false;
+  std::memcpy(&length, payload.data(), sizeof(length));
+  payload.remove_prefix(sizeof(length));
+  if (length > payload.size()) return false;
+  field = payload.substr(0, length);
+  field = field.substr(0, field.find('\0'));
+  payload.remove_prefix(length);
+  return true;
+}
+bool IsOriginPopup(const void* reader) {
+  struct PacketReader {
+    const char* data;
+    std::uint32_t size, cursor;
+  } packet{};
+  if (!Read(reader, 0, packet) || packet.cursor >= packet.size ||
+      packet.size > 8192 || !Readable(packet.data, packet.size)) return false;
+  std::string_view payload(packet.data + packet.cursor, packet.size - packet.cursor);
+  std::string_view title, message, button;
+  if (!ReadPopupField(payload, title) || !title.empty() ||
+      !ReadPopupField(payload, message) || !ReadPopupField(payload, button) ||
+      !ReadPopupField(payload, button) || payload.size() < 14 || payload[0] != 0)
+    return false;
+  // Only dismiss the informational popup. IDs after Buttons, SoundControls
+  // and Duration identify dialogs that can send responses to the server.
+  std::uint32_t popupId = 0, negativeId = 0;
+  std::memcpy(&popupId, payload.data() + 6, sizeof(popupId));
+  std::memcpy(&negativeId, payload.data() + 10, sizeof(negativeId));
+  return !popupId && !negativeId &&
+      message.find("Welcome to level 5.") != std::string_view::npos &&
+      message.find("You have just been granted a new ability called") != std::string_view::npos &&
+      message.find(">Origin</c>") != std::string_view::npos &&
+      message.find("Alternate Advancement window") != std::string_view::npos;
+}
+void __fastcall PopupHook(void* window, void*, void* packet) {
+  if (!IsOriginPopup(packet)) originalPopup(window, packet);
 }
 bool RemoveTab(void* tab, void* page) {
   int count = 0; void** pages = nullptr;
@@ -114,6 +209,15 @@ bool InitializeUiCleanup(HMODULE module, const ValidatedClient& validation) {
       reinterpret_cast<void*>(&DrawWindowsHook), reinterpret_cast<void**>(&originalDrawWindows))) {
     Trace("ERROR: UI draw hook unavailable"); return false;
   }
+  if (!InstallTaskJournalHook()) Trace("ERROR: New Beginnings journal hook unavailable");
+  // CPW's OP_OnLevelMessage handler takes a bounded native packet reader.
+  constexpr std::uintptr_t popupHandler = 0x755350;
+  const auto exceptionHandler = ResolvePreferredVA(module, 0x995d7c, 1);
+  BYTE popupBytes[] = {0x6a, 0xff, 0x68, 0, 0, 0, 0, 0x64, 0xa1, 0, 0, 0, 0};
+  std::memcpy(popupBytes + 3, &exceptionHandler, sizeof(exceptionHandler));
+  if (!originalPopup && (!exceptionHandler || !InstallDetour(module, validation, popupHandler,
+      popupBytes, sizeof(popupBytes), reinterpret_cast<void*>(&PopupHook),
+      reinterpret_cast<void**>(&originalPopup)))) Trace("ERROR: Origin popup hook unavailable");
   Trace("native UI cleanup initialized"); return true;
 }
 void TickUiCleanup() {
@@ -128,6 +232,7 @@ void TickUiCleanup() {
     return;
   }
   if (state != 5) return;
+  Hide(Global(kLeadershipWindow));
   // CDisplay::CreateWindows stores these roots at 498b86 and 498a13.
   auto* inventory = Global(0xd1fc8c, 0x220);
   auto* eqMain = Global(0xf713c0, 0x220);

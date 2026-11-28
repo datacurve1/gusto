@@ -61,6 +61,7 @@ namespace gusto::client::rof2
         InstallBankExpansion(module, g_validation);
 
         InstallMercenaryUiExpansion(module, g_validation);
+        InstallMercenaryHotkeys(module, g_validation);
 
         InitializeUiCleanup(module, g_validation);
         InitializeChatInput(module, g_validation);

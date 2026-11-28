@@ -1,4 +1,4 @@
-# Gusto 1.1.0-beta.4
+# Gusto 1.1.0-beta.5
 
 Gusto brings Zeal-inspired features to the **EverQuest Rain of Fear 2 (RoF2)**
 client, with a Hailstone-style minimap and native Windows/Wine controller support.
@@ -15,6 +15,8 @@ The in-game UI cleanup removes the Evolution, Shrouds, and Alt. Currency invento
 Character select hides Buy Slot, Gold membership/upgrade offers, and Drakkin race-selection buttons (including the purchase controls in character creation). Gusto also blocks PvP-off commands and disabling toggles before submission in zones labeled `(PVP)`/`[PVP]` or native PvP areas. Explicit enabling commands and toggles outside those zones remain available. `gusto-pvp-guard.log` records installation and blocked attempts.
 
 Chat input supports Ctrl+A/C/X/V, arrow-key movement, Shift+arrow selection, and Home/End. Clipboard copy and paste preserve RoF2 item-link markup; diagnostics are written to `gusto-chat-input.log`.
+
+In Manage Mercenaries, select an owned mercenary and click **Make Hotkey** to create a key that follows that mercenary as the roster changes order. Recreate older mercenary hotkeys from this window because they store row numbers. If a roster entry has no unique identity, the button creates a **Mercenaries** hotkey that opens the management window.
 
 ## Download and install
 
