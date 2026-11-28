@@ -454,7 +454,15 @@ bool InitializeChatInput(HMODULE module, const ValidatedClient& validation) {
   constexpr BYTE keyboardBytes[] = {0x83, 0xec, 0x0c, 0x53, 0x55, 0x56, 0x8b, 0xf1};
   constexpr BYTE constructorBytes[] = {0x55, 0x8b, 0xec, 0x8b, 0x45, 0x08};
   constexpr BYTE selectionBytes[] = {0x8b, 0x81, 0xa8, 0x01, 0x00, 0x00, 0x57};
-  constexpr BYTE replaceBytes[] = {0x6a, 0xff, 0x68, 0x96, 0x3c, 0x9a, 0x00, 0x64};
+  BYTE replaceBytes[] = {0x6a, 0xff, 0x68, 0x96, 0x3c, 0x9a, 0x00, 0x64};
+  // Windows relocates the absolute exception-handler operand in this prologue.
+  const auto handler = ResolvePreferredVA(module, 0x009a3c96, 1);
+  if (!handler) {
+    Trace("ERROR: Chat input exception handler could not be resolved");
+    return false;
+  }
+  const auto handlerOperand = static_cast<uint32_t>(handler);
+  std::memcpy(replaceBytes + 3, &handlerOperand, sizeof(handlerOperand));
   auto* keyboard = static_cast<BYTE*>(ResolveFunction(kHandleKeyboardMsg,
       keyboardBytes, sizeof(keyboardBytes)));
   auto* constructor = ResolveFunction(kCxStrConstruct, constructorBytes,
