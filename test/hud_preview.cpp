@@ -175,12 +175,33 @@ int main() {
   barEdit=1;float hpWidth=cfg.barWidths[0],manaWidth=cfg.barWidths[1];Action(201);check(cfg.barWidths[0]==hpWidth && cfg.barWidths[1]==manaWidth+4);
   barEdit=3;auto playerWidth=cfg.barWidths[0];Action(201);check(cfg.barWidths[3]==52 && cfg.barWidths[0]==playerWidth);Action(214);check(cfg.npcHpColor!=cfg.hpColor);
   barEdit=2;float manaHeight=cfg.barHeights[1];Action(203);check(cfg.barHeights[1]==manaHeight && cfg.barHeights[2]==5);
+  // A known spell uses cell 51, on the second sheet. Give the two halves
+  // different colors to catch both cell and bottom-up Targa addressing errors.
+  const auto spellSkin = settingsRoot / "uifiles" / "default";
+  std::filesystem::create_directories(spellSkin);
+  {
+    std::ofstream spells(settingsRoot / "spells_us.txt");
+    spells << "93^Test spell" << std::string(143, '^') << "51^0\n";
+    spells << "94^Missing sheet" << std::string(143, '^') << "87^0\n";
+    spells << "95^Invalid cell" << std::string(143, '^') << "999^0\n";
+    std::array<BYTE, 18> header{};
+    header[2] = 2;
+    header[13] = header[15] = 1;
+    header[16] = 32;
+    std::vector<std::uint32_t> sheet(256 * 256, 0);
+    for (int y = 0; y < 40; ++y)
+      std::fill_n(sheet.data() + (255 - (80 + y)) * 256 + 120, 40,
+                  y < 20 ? 0xffdf2020 : 0xff20df20);
+    std::ofstream image(spellSkin / "spells02.tga", std::ios::binary);
+    image.write(reinterpret_cast<const char*>(header.data()), header.size());
+    image.write(reinterpret_cast<const char*>(sheet.data()), sheet.size() * sizeof(sheet[0]));
+  }
   // Exercise every menu page and the binding picker, device subpage and RPG art.
   for (int preview=0;preview<14;++preview) {
   int page=preview<9?preview:preview==9?2:7;padListening=preview==12;padKeyListening=preview==13;if(padListening)BeginGamepadInputCapture();if(padKeyListening){CancelGamepadInputCapture();BeginGamepadKeyboardCapture();}padDevicePage=preview==10;padPicker=preview==11;padCategory=3;padPickerPage=0;padModifiers=pad::Control;
   device->Clear(0, nullptr, D3DCLEAR_TARGET|D3DCLEAR_ZBUFFER, 0xff253544, 1, 0);
   check(SUCCEEDED(device->BeginScene()));
-  check(canvas.Init(device));
+  check(canvas.Init(device, settingsRoot));
   canvas.Begin();
   cfg.x = 680;
   cfg.y = 30;
@@ -259,6 +280,12 @@ int main() {
   canvas.Text(mapCX, mapCY + mapR + 11, "3:24 PM", TextColor, 0, 1, true);
   canvas.Text(780, 400, "125", 0xffffcc5c, 2, 1, true);
   canvas.Text(780, 350, "+15%", 0xff35ef69, 1, 1, true);
+  if (preview == 0) {
+    check(canvas.SpellIcon(93, 640, 550, 18, 0xffffffff));
+    check(!canvas.SpellIcon(94, 640, 550, 18, 0xffffffff));
+    check(!canvas.SpellIcon(95, 640, 550, 18, 0xffffffff));
+    check(!canvas.SpellIcon(999, 640, 550, 18, 0xffffffff));
+  }
   canvas.Flush();
   check(SUCCEEDED(device->EndScene()));
   // Read the rendered pixels back before presentation, validating the real
@@ -278,6 +305,10 @@ int main() {
     std::memcpy(&value,static_cast<char*>(locked.pBits)+y*locked.Pitch+x*4,4);
     return value;
   };
+  if (preview == 0) {
+    check((pixel(649, 554) & 0xffffff) == 0xdf2020);
+    check((pixel(649, 563) & 0xffffff) == 0x20df20);
+  }
   const auto npcHp=pixel(690,474),npcMana=pixel(690,497),npcStamina=pixel(690,504);
   if(preview==9){
     check((pixel(690,474)&0xffffff)==0x55ddd0);check((pixel(720,474)&0xffffff)!=0x55ddd0);
@@ -447,6 +478,7 @@ int main() {
   CloseExternalMap();for(int i=0;i<200 && ExternalMapRunning();++i)Sleep(10);
   check(!ExternalMapRunning() && !ExternalMapWindow());
   canvas.Release();
+  std::filesystem::remove_all(settingsRoot);
   device->Release();
   api->Release();
   DestroyWindow(hwnd);

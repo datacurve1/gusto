@@ -4,6 +4,7 @@
 #include "gusto/client/rof2/server_select_model.hpp"
 #include "gusto/client/rof2/ui_cleanup.hpp"
 #include "gusto/client/rof2/ui_cleanup_policy.hpp"
+#include "gusto/client/rof2/mercenary_ui.hpp"
 #include "gusto/client/rof2/pvp_guard.hpp"
 
 #include <cstdio>
@@ -327,7 +328,14 @@ void ServerSelectTest(const Image& client, const ValidatedClient& token, const c
 
 std::map<std::pair<void*,std::string>,void*> uiChildren;
 int stringsMade = 0, stringsFreed = 0, windowsHidden = 0, pagesRemoved = 0;
+int journalOpened = 0, journalRaised = 0, popupsShown = 0;
 int __fastcall CaptureUiDraw(void*,void*) { return 77; }
+int __fastcall CaptureJournalShow(void*, void*, bool shown, bool top, bool layout) {
+    Check(shown && top && layout, "wrong native journal activation arguments");
+    return ++journalOpened;
+}
+void __fastcall CaptureJournalTop(void*, void*) { ++journalRaised; }
+void __fastcall CapturePopup(void*, void*, void*) { ++popupsShown; }
 void* __fastcall MakeUiString(void* field, void*, const char* name) {
     *static_cast<const char**>(field) = name; ++stringsMade; return field;
 }
@@ -355,6 +363,18 @@ void __fastcall RemoveUiPage(void* tab, void*, void* page) {
 void UiCleanupTest(const Image& image, const ValidatedClient& token) {
     ValidatedClient invalid;
     Check(!InitializeUiCleanup(image.module,invalid), "invalid client initialized UI cleanup");
+    // A private SEC_IMAGE mapping can land away from the preferred base and
+    // does not apply the loader's relocations for these absolute operands.
+    auto relocate = [&](std::uintptr_t operand, std::uintptr_t target) {
+        const auto resolved = reinterpret_cast<std::uintptr_t>(image.At(target));
+        std::uintptr_t actual = 0;
+        std::memcpy(&actual, image.At(operand, sizeof(actual)), sizeof(actual));
+        Check(actual == target || actual == resolved, "unexpected UI hook operand");
+        Write(image.At(operand, sizeof(resolved)), &resolved, sizeof(resolved));
+    };
+    relocate(0x4814f8, 0xf75790);
+    relocate(0x48150e, 0xf75790);
+    relocate(0x755353, 0x995d7c);
     Check(InitializeUiCleanup(image.module,token), "UI cleanup signature checks failed");
     Jump(image,0x805c20,reinterpret_cast<const void*>(&MakeUiString));
     Jump(image,0x805b20,reinterpret_cast<const void*>(&FreeUiString));
@@ -367,29 +387,70 @@ void UiCleanupTest(const Image& image, const ValidatedClient& token) {
     auto drawDelta=static_cast<std::uint32_t>(reinterpret_cast<std::uintptr_t>(&CaptureUiDraw)-reinterpret_cast<std::uintptr_t>(drawThunk)-sizeof(drawUnwind));
     std::memcpy(drawUnwind+4,&drawDelta,4);std::memcpy(drawThunk,drawUnwind,sizeof(drawUnwind));
     Jump(image,0x877608,drawThunk);
+    // The trampoline pushes two values before transferring to this continuation.
+    BYTE popupUnwind[]{0x83, 0xc4, 0x08, 0xe9, 0, 0, 0, 0};
+    auto* popupThunk = static_cast<BYTE*>(VirtualAlloc(nullptr, sizeof(popupUnwind),
+        MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE));
+    Check(popupThunk != nullptr, "popup thunk allocation failed");
+    const auto popupDelta = reinterpret_cast<std::uintptr_t>(&CapturePopup) -
+        reinterpret_cast<std::uintptr_t>(popupThunk) - sizeof(popupUnwind);
+    std::memcpy(popupUnwind + 4, &popupDelta, 4);
+    Write(popupThunk, popupUnwind, sizeof(popupUnwind));
+    Jump(image, 0x75535d, popupThunk);
+    struct PacketReader { const char* data; std::uint32_t size, cursor; };
+    auto popup = reinterpret_cast<void(__thiscall *)(void*, PacketReader*)>(image.At(0x755350));
+    auto sendPopup = [&](std::string_view message, std::uint32_t popupId) {
+        std::string packet;
+        auto addField = [&](std::string_view field) {
+            const std::uint32_t size = field.size() + 1;
+            packet.append(reinterpret_cast<const char*>(&size), sizeof(size));
+            packet.append(field);
+            packet.push_back('\0');
+        };
+        addField(""); addField(message); addField("Yes"); addField("No");
+        packet.append(14, '\0');
+        std::memcpy(packet.data() + packet.size() - 8, &popupId, sizeof(popupId));
+        PacketReader reader{packet.data(), static_cast<std::uint32_t>(packet.size()), 0};
+        popup(nullptr, &reader);
+    };
+    constexpr auto originText = "<c \"#F0F000\">Welcome to level 5.</c><br><br>"
+        "You have just been granted a new ability called '<c \"#F0F000\">Origin</c>'."
+        " Open the Alternate Advancement window.";
+    sendPopup(originText, 0);
+    Check(popupsShown == 0, "Origin tutorial popup reached the native handler");
+    sendPopup(originText, 123);
+    sendPopup("Welcome to level 10.", 0);
+    Check(popupsShown == 2, "ordinary or interactive popup was hidden");
     using Window = std::array<BYTE,0x240>;
-    std::array<Window,22> windows{};
+    constexpr int controlsStart = 7;
+    constexpr int ammoIndex = controlsStart + InventoryHiddenControls.size();
+    constexpr int destroyIndex = ammoIndex + 1;
+    constexpr int eqMainIndex = destroyIndex + 1;
+    constexpr int leadershipIndex = eqMainIndex + 1 + EqMainHiddenControls.size();
+    std::array<Window,leadershipIndex + 1> windows{};
     std::array<BYTE,0x164> vtable{};
     void* show = image.At(0x865290); std::memcpy(vtable.data()+0xd8,&show,4);
     for (auto& window : windows) {
         void* table = vtable.data(); std::memcpy(window.data(),&table,4); window[0x196] = 1;
     }
     auto root = windows[0].data(); auto tabs = windows[1].data();
-    void* gamePointer = windows[21].data();
-    std::vector<BYTE> eq(0x600); gamePointer = eq.data();
+    std::vector<BYTE> eq(0x600);
+    void* gamePointer = eq.data();
     int state = 0; std::memcpy(eq.data()+0x5c8,&state,4);
     Write(image.At(0xe67ccc,4),&gamePointer,4);
-    void* inventory = root; void* eqMain = windows[16].data();
+    void* inventory = root; void* eqMain = windows[eqMainIndex].data();
     Write(image.At(0xd1fc8c,4),&inventory,4); Write(image.At(0xf713c0,4),&eqMain,4);
+    void* leadership = windows[leadershipIndex].data();
+    Write(image.At(0xf73be8, 4), &leadership, 4);
     uiChildren[{root,"IW_Subwindows"}] = tabs;
     void* pages[] = {windows[2].data(),windows[3].data(),windows[4].data(),windows[5].data(),windows[6].data()};
     for (int i=0;i<3;++i) uiChildren[{root,InventoryRemovedPages[i]}] = pages[i+2];
     int count = 5; void* pageArray = pages;
     std::memcpy(tabs+0x1e0,&count,4); std::memcpy(tabs+0x1e4,&pageArray,4);
-    for (int i=0;i<int(InventoryHiddenControls.size());++i) uiChildren[{root,InventoryHiddenControls[i]}] = windows[7+i].data();
-    uiChildren[{root,"InvSlot22"}] = windows[14].data();
-    uiChildren[{root,"IW_Destroy"}] = windows[15].data();
-    for (int i=0;i<3;++i) uiChildren[{eqMain,EqMainHiddenControls[i]}] = windows[17+i].data();
+    for (int i=0;i<int(InventoryHiddenControls.size());++i) uiChildren[{root,InventoryHiddenControls[i]}] = windows[controlsStart+i].data();
+    uiChildren[{root,"InvSlot22"}] = windows[ammoIndex].data();
+    uiChildren[{root,"IW_Destroy"}] = windows[destroyIndex].data();
+    for (int i=0;i<int(EqMainHiddenControls.size());++i) uiChildren[{eqMain,EqMainHiddenControls[i]}] = windows[eqMainIndex+1+i].data();
     TickUiCleanup();
     Check(stringsMade == 0 && windowsHidden == 0, "cleanup touched login UI");
     state = 5; std::memcpy(eq.data()+0x5c8,&state,4);
@@ -397,9 +458,10 @@ void UiCleanupTest(const Image& image, const ValidatedClient& token) {
     std::memcpy(&count,tabs+0x1e0,4);
     Check(count == 2 && pages[0] == windows[2].data() && pages[1] == windows[3].data(), "Inventory/Stats tabs not retained");
     Check(pagesRemoved == 3, "requested inventory tabs were not removed");
-    for (int i=4;i<=13;++i) Check(!windows[i][0x196], "requested inventory control still visible");
-    for (int i=16;i<=19;++i) Check(!windows[i][0x196], "EQ/Marketplace panel control still visible");
-    for (int i : {0,2,3,14,15}) Check(windows[i][0x196], "unrelated inventory control hidden");
+    Check(!windows[leadershipIndex][0x196], "Leadership Abilities remained visible");
+    for (int i=4;i<ammoIndex;++i) Check(!windows[i][0x196], "requested inventory control still visible");
+    for (int i=eqMainIndex;i<leadershipIndex;++i) Check(!windows[i][0x196], "EQ/Marketplace panel control still visible");
+    for (int i : {0,2,3,ammoIndex,destroyIndex}) Check(windows[i][0x196], "unrelated inventory control hidden");
     Check(stringsMade == stringsFreed, "native lookup strings leaked");
     const int hidden = windowsHidden;
     TickUiCleanup();
@@ -410,6 +472,39 @@ void UiCleanupTest(const Image& image, const ValidatedClient& token) {
     for (auto& window : windows) window[0x196] = 1;
     TickUiCleanup();
     Check(pagesRemoved == 6 && stringsMade == stringsFreed, "cleanup did not reapply after UI reload");
+    Check(!windows[leadershipIndex][0x196], "reopened Leadership Abilities remained visible");
+    std::array<BYTE, 0x164> journalVtable{};
+    Jump(image, 0x8652c0, reinterpret_cast<const void*>(&CaptureJournalShow));
+    Jump(image, 0x85ce90, reinterpret_cast<const void*>(&CaptureJournalTop));
+    void* journalShow = image.At(0x8652c0);
+    std::memcpy(journalVtable.data() + 0xd8, &journalShow, 4);
+    Window journal{};
+    void* journalTable = journalVtable.data();
+    std::memcpy(journal.data(), &journalTable, 4);
+    void* journalPointer = journal.data();
+    Write(image.At(0xf75790, 4), &journalPointer, 4);
+    // Enter the native patched branch with ESI pointing to the parsed task.
+    BYTE journalEntry[]{0x56, 0x8b, 0x74, 0x24, 0x08, 0xe9, 0, 0, 0, 0};
+    auto* journalThunk = static_cast<BYTE*>(VirtualAlloc(nullptr, sizeof(journalEntry),
+        MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE));
+    Check(journalThunk != nullptr, "journal thunk allocation failed");
+    const auto journalDelta = reinterpret_cast<std::uintptr_t>(image.At(0x4814f6)) -
+        reinterpret_cast<std::uintptr_t>(journalThunk) - sizeof(journalEntry);
+    std::memcpy(journalEntry + 6, &journalDelta, 4);
+    Write(journalThunk, journalEntry, sizeof(journalEntry));
+    const BYTE returnFromJournal[]{0x5e, 0xc2, 0x04, 0x00};
+    Write(image.At(0x481517, sizeof(returnFromJournal)), returnFromJournal, sizeof(returnFromJournal));
+    auto openJournal = reinterpret_cast<void(__stdcall *)(const std::uint32_t*)>(journalThunk);
+    const std::uint32_t newBeginnings = 5745, otherQuest = 5746;
+    std::uint32_t zone = 202;
+    Write(image.At(0xddf8f0 + 0x354, 4), &zone, 4);
+    openJournal(&newBeginnings);
+    Check(journalOpened == 0 && journalRaised == 0, "New Beginnings opened the journal in PoK");
+    openJournal(&otherQuest);
+    zone = 21;
+    Write(image.At(0xddf8f0 + 0x354, 4), &zone, 4);
+    openJournal(&newBeginnings);
+    Check(journalOpened == 2 && journalRaised == 2, "unrelated task journal activation was blocked");
     inventory = nullptr; eqMain = nullptr;
     Write(image.At(0xd1fc8c,4),&inventory,4); Write(image.At(0xf713c0,4),&eqMain,4);
     TickUiCleanup();
@@ -429,8 +524,113 @@ void UiCleanupTest(const Image& image, const ValidatedClient& token) {
     Check(stringsMade==stringsFreed,"character cleanup leaked strings");
     select=nullptr;create=nullptr;Write(image.At(0xd1fc34,4),&select,4);Write(image.At(0xd1fc78,4),&create,4);
     VirtualFree(drawThunk,0,MEM_RELEASE);
+    VirtualFree(popupThunk, 0, MEM_RELEASE);
+    VirtualFree(journalThunk, 0, MEM_RELEASE);
     std::puts("PASS character-select pre-render cleanup: buy/gold/Drakkin hidden; Enter World and Human preserved");
     std::puts("PASS UI cleanup: three tabs, crystals/reclaim/plot/power-source, EQ/Marketplace panel, preserved ammo/Stats, UI reload and string lifecycle");
+    std::puts("PASS New Beginnings, Origin tutorial and Leadership Abilities suppression");
+}
+
+std::string mercSocialName, mercSocialLine, mercSwitchArgument;
+int mercSwitchCount = 0, mercUnsuspendCount = 0, mercWarnings = 0;
+
+int __cdecl CaptureMercSocial(const char* title, const char* line, int color, int slot, int replace)
+{
+    Check(color == 0 && slot == -1 && replace == 0, "native social arguments changed");
+    mercSocialName = title;
+    mercSocialLine = line;
+    return 42;
+}
+
+void __cdecl CaptureMercSwitch(void*, const char* argument)
+{
+    ++mercSwitchCount;
+    mercSwitchArgument = argument;
+}
+
+void __fastcall CaptureMercUnsuspend(void*, void*) { ++mercUnsuspendCount; }
+void __fastcall CaptureMercWarning(void*, void*, const char*, int, bool, bool) { ++mercWarnings; }
+
+void MercHotkeyTest(const Image& image, const ValidatedClient& token)
+{
+    Check(!InstallMercenaryHotkeys(image.module, {}), "invalid token installed mercenary hooks");
+    // SEC_IMAGE mappings do not apply these x86 loader relocations.
+    const auto managerGlobal = reinterpret_cast<std::uintptr_t>(image.At(0xe63e90));
+    const auto connection = reinterpret_cast<std::uintptr_t>(image.At(0xdd25ac));
+    Write(image.At(0x478ac2, 4), &managerGlobal, 4);
+    Write(image.At(0x565292, 4), &connection, 4);
+    Check(InstallMercenaryHotkeys(image.module, token), "mercenary hook signatures failed");
+    Check(InstallMercenaryHotkeys(image.module, token), "mercenary hook install repeated");
+    Jump(image, 0x4ea9f0, reinterpret_cast<const void*>(&CaptureMercSocial));
+    Jump(image, 0x478ac6, reinterpret_cast<const void*>(&CaptureMercSwitch));
+    Jump(image, 0x565290, reinterpret_cast<const void*>(&CaptureMercUnsuspend));
+    Jump(image, 0x51f1a0, reinterpret_cast<const void*>(&CaptureMercWarning));
+    auto* call = image.At(0x6e7019, 5);
+    std::uint32_t delta = 0;
+    Check(call[0] == 0xe8, "native social call instruction changed");
+    std::memcpy(&delta, call + 1, sizeof(delta));
+    auto create = reinterpret_cast<int(__cdecl *)(const char*, const char*, int, int, int)>(
+        reinterpret_cast<std::uintptr_t>(call + 5) + delta);
+    auto press = reinterpret_cast<void(__cdecl *)(void*, const char*)>(image.At(0x478ac0));
+    std::array<BYTE, 0x220> manager{};
+    std::array<std::array<BYTE, 0xd0>, 3> roster{};
+    int count = roster.size(), selected = 0, state = 5;
+    BYTE spawned = 1;
+    void* records = roster.data();
+    void* managerPointer = manager.data();
+    void* gamePointer = manager.data();
+    auto writeState = [&] {
+        std::memcpy(manager.data() + 0x1e8, &count, 4);
+        std::memcpy(manager.data() + 0x1ec, &records, 4);
+        std::memcpy(manager.data() + 0x1fc, &selected, 4);
+        std::memcpy(manager.data() + 0x110, &state, 4);
+        manager[0x10c] = spawned;
+    };
+    auto entry = [&](int row, std::uint32_t mercTemplate, const char* name) {
+        roster[row].fill(0);
+        std::memcpy(roster[row].data(), &mercTemplate, 4);
+        std::strcpy(reinterpret_cast<char*>(roster[row].data() + 0x39), name);
+    };
+    Write(image.At(0xe63e90, 4), &managerPointer, 4);
+    Write(image.At(0xe67ccc, 4), &gamePointer, 4);
+    writeState();
+    entry(0, 337, "Sareana");
+    entry(1, 337, "Miranda");
+    entry(2, 855, "");
+    auto make = [&](const char* title, const char* command) {
+        Check(create(title, command, 0, -1, 0) == 42, "native social result changed");
+        return mercSocialLine;
+    };
+    const auto first = make("Sareana", "/mercswitch 1");
+    const auto second = make("Miranda", "/mercswitch 2");
+    const auto unnamed = make("Healer", "/mercswitch 3");
+    Check(first.starts_with("/mercswitch @") && second.starts_with("/mercswitch @") &&
+          first != second && unnamed.starts_with("/mercswitch ~"), "wrong mercenary bindings");
+    auto cast = [&](const std::string& line) { press(nullptr, line.c_str() + 12); };
+    cast(first);
+    Check(mercSwitchCount == 0 && mercUnsuspendCount == 0, "active mercenary was toggled");
+    cast(second);
+    Check(mercSwitchCount == 1 && mercSwitchArgument == "2", "wrong mercenary switch row");
+    std::swap(roster[0], roster[1]); // Vanguard sends the newly active mercenary first.
+    cast(first);
+    Check(mercSwitchCount == 2 && mercSwitchArgument == "2", "hotkey kept its obsolete row");
+    spawned = 0;
+    state = 1;
+    writeState();
+    cast(second);
+    Check(mercUnsuspendCount == 1 && mercSwitchCount == 2, "selected suspended mercenary did not resume");
+    entry(2, 855, "Lina");
+    cast(unnamed);
+    Check(mercSwitchCount == 3 && mercSwitchArgument == "3", "unnamed mercenary binding did not survive naming");
+    entry(1, 337, "Miranda");
+    Check(make("Miranda", "/mercswitch 1") == "/mercwindows" && mercSocialName == "Mercenaries",
+          "ambiguous mercenary created a misleading hotkey");
+    cast(first);
+    cast(second);
+    Check(mercWarnings == 2 && mercSwitchCount == 3, "obsolete or ambiguous hotkey switched the wrong mercenary");
+    press(nullptr, "3");
+    Check(mercSwitchCount == 4 && mercSwitchArgument == "3", "legacy numeric command changed");
+    std::puts("PASS mercenary hotkeys follow roster reordering and preserve native switch, unsuspend and social behavior");
 }
 
 }
@@ -451,6 +651,7 @@ int main(int argc, char** argv)
         GateTest(image, token);
         if (argc == 3) ServerSelectTest(image, token, argv[2]);
         UiCleanupTest(image, token);
+        MercHotkeyTest(image, token);
         return 0;
     } catch (const std::exception& error) {
         std::fprintf(stderr, "FAIL: %s (Win32 error %lu)\n", error.what(), GetLastError());

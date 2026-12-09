@@ -1,6 +1,7 @@
 #include "gusto/client/rof2/initialization.hpp"
 
 #include "gusto/client/rof2/compatibility.hpp"
+#include "gusto/client/rof2/aa_tabs.hpp"
 #include "gusto/client/rof2/bank.hpp"
 #include "gusto/client/rof2/server_select.hpp"
 #include "gusto/client/rof2/mercenary_ui.hpp"
@@ -60,9 +61,11 @@ namespace gusto::client::rof2
 
         InstallInstanceGateHooks(module, g_validation);
 
+        InstallAaTabs(module, g_validation);
         InstallBankExpansion(module, g_validation);
 
         InstallMercenaryUiExpansion(module, g_validation);
+        InstallMercenaryHotkeys(module, g_validation);
 
         InitializeUiCleanup(module, g_validation);
         InitializeChatInput(module, g_validation);

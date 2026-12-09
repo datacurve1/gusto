@@ -9,6 +9,17 @@
 - Lower the remote heal-float threshold from 5% to 2% of maximum HP.
 - Performance: completion-based spawn/nameplate sweeps, cached InGame/zone/group/raid/tag snapshots, minimap vertex caching, bulk spawn/actor/pipe reads, reused D3D state blocks merged to one world-pass capture, throttled gamepad/pipe/UI-cleanup polling, batched string reads, and atomic client-state lookups.
 
+## 1.1.0-beta.5
+
+- Bind mercenary hotkeys to the owned mercenary across roster reordering. Use a Mercenaries window hotkey when the selected entry is ambiguous.
+- Suppress the New Beginnings Quest Journal popup, the level-5 Origin tutorial, and the Leadership Abilities window.
+- Display the matching RoF2 spell icon alongside floating spell damage.
+
+## 1.1.0-beta.4
+
+- Add five native RoF2 AA tabs for Vanguard's General, Archetype, Class, PoP Advancement, and PoP Ability groups.
+- Add a UI installer that extends the existing AA window and keeps a backup.
+
 ## 1.1.0-beta.3 — 2026-11-10
 
 - Hide HP bars for race 240 (Teleport Man / TPN_ACTORDEF) placeholder NPCs. Read-only live Nexus diagnostics identified Scion, Mystic Voice, spire and trap helpers that reported visible actor state despite having no visible body.

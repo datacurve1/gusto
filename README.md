@@ -1,4 +1,4 @@
-# Gusto 1.1.0-beta.3
+# Gusto 1.1.0-beta.5
 
 Gusto brings Zeal-inspired features to the **EverQuest Rain of Fear 2 (RoF2)**
 client, with a Hailstone-style minimap and native Windows/Wine controller support.
@@ -16,12 +16,14 @@ Character select hides Buy Slot, Gold membership/upgrade offers, and Drakkin rac
 
 Chat input supports Ctrl+A/C/X/V, arrow-key movement, Shift+arrow selection, and Home/End. Clipboard copy and paste preserve RoF2 item-link markup; diagnostics are written to `gusto-chat-input.log`.
 
+In Manage Mercenaries, select an owned mercenary and click **Make Hotkey** to create a key that follows that mercenary as the roster changes order. Recreate older mercenary hotkeys from this window because they store row numbers. If a roster entry has no unique identity, the button creates a **Mercenaries** hotkey that opens the management window.
+
 ## Download and install
 
 - [Verified Windows x86 build](https://github.com/datacurve1/gusto/raw/refs/heads/master/releases/windows-x86-build.zip) · [SHA256](releases/windows-x86-build.zip.sha256) · [Corresponding source](https://github.com/datacurve1/gusto/archive/cf16e962d81f591d35fba99083338a99a8bac708.zip)
 - [Beta.3 Windows package (Wine-tested)](https://github.com/datacurve1/gusto/raw/refs/heads/master/releases/GUSTO-1.1.0-beta.3-RoF2-Windows.zip) · [SHA256](releases/GUSTO-1.1.0-beta.3-RoF2-Windows.zip.sha256)
 - [Windows/Wine package with artwork, previews and documentation](https://github.com/datacurve1/gusto/raw/refs/heads/master/releases/GUSTO-1.1.0-beta.3-RoF2-Windows-Wine.zip) · [SHA256](releases/GUSTO-1.1.0-beta.3-RoF2-Windows-Wine.zip.sha256)
-- [Quarm guild/PvP instance-gate build](https://github.com/datacurve1/gusto/raw/refs/heads/master/GUSTO.asi) · [SHA256](GUSTO.asi.sha256)
+- [Current Vanguard ASI build](https://github.com/datacurve1/gusto/raw/refs/heads/master/GUSTO.asi) · [SHA256](GUSTO.asi.sha256)
 
 For Quarm guild/PvP instances, place `GUSTO.asi` beside `eqgame.exe`. Click the instance book once: Gusto answers the server's one-use verification challenge silently, then retries that same book once after confirmation. Challenge and confirmation text are hidden from chat; verification errors remain visible. Bare markers, bracketed markers, and RoF2 clickable-link markers are supported. `gusto-instance-gate.log` records the exchange for troubleshooting.
 
@@ -73,6 +75,28 @@ registration fixes for relocated Windows clients.
 
 The Windows x86 package is built from beta.3 with both relocation fixes. The
 separate Wine-tested packages are listed above.
+
+### Vanguard AA tabs
+
+The current Vanguard ASI adds native support for five tabs in RoF2's
+Alternate Advancement window. The server's AA types 1–5 appear under
+General, Archetype, Class, PoP Advancement, and PoP Ability. The standard
+Train and Hotkey buttons and list filters work with the fifth tab.
+
+With EverQuest closed, install the current `GUSTO.asi` beside `eqgame.exe`
+and use the included early loader. Run the [AA layout installer](tools/install_aa_tabs.py)
+with Python 3.9 or later to update your existing UI:
+
+```sh
+python3 tools/install_aa_tabs.py /path/to/rof2
+```
+
+Pass `--skin <name>` for a custom UI with its own AA window. The installer
+keeps the existing layout and saves the first version it replaces as
+`EQUI_AAWindow.xml.gusto-aa.bak`. Restart EverQuest and open Alternate
+Advancement to see the new tabs. The fifth tab needs both the updated ASI
+and the fifth page in the active UI. On non-Vanguard servers, tab contents
+depend on the AA types sent by the server.
 
 ## Features
 

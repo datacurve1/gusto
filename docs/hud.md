@@ -37,6 +37,11 @@ Own/pet outgoing damage and damage incoming to you are enabled by default;
 unrelated combat is off. Big-hit highlighting uses a configurable threshold,
 not an inferred critical-hit flag from the native packet.
 
+Spell damage floats show the matching icon beside the number. Gusto reads
+spell IDs and icon indices from the client's `spells_us.txt` and uses the
+RoF2 spell sheets in `uifiles/default`. An unavailable icon leaves the
+damage number visible.
+
 Hold a single left click on the minimap to preview the expanded map; releasing
 hides the preview. Double-click and hold to move the minimap, then release to
 finish. Only that move gesture captures the cursor. Ordinary menu clicks and
@@ -219,7 +224,7 @@ routing, zoning, native combat packet delivery and device resets. Previously
 confirmed 3D tagging remains a separate feature.
 
 This is not a complete port of every Zeal subsystem: no map editor/internal
-map database, native `/find` trail, spell-icon atlas,
+map database, native `/find` trail,
 or replacement right-click menus have been added. Floating text uses
 successful-hit damage/miss events and sampled HP gains. The requested menu is implemented as
 a settings menu for the new features.
