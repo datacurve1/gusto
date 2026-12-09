@@ -15,6 +15,7 @@
 #include "gusto/client/rof2/hud_overlay.hpp"
 
 #include <windows.h>
+#include <atomic>
 
 namespace gusto::client::rof2
 {
@@ -22,7 +23,10 @@ namespace gusto::client::rof2
     {
         SRWLOCK g_lock = SRWLOCK_INIT;
 
-        InitializationStatus g_status =
+        // Atomic so the hot getters below avoid SRW lock acquisition on
+        // every call; writers still publish under g_lock, and the Ready
+        // store happens-after g_clientState is assigned.
+        std::atomic<InitializationStatus> g_status =
             InitializationStatus::NotStarted;
 
         ValidationReport g_report{};
@@ -85,23 +89,14 @@ namespace gusto::client::rof2
 
     InitializationStatus GetInitializationStatus()
     {
-        AcquireSRWLockShared(&g_lock);
-        const InitializationStatus status = g_status;
-        ReleaseSRWLockShared(&g_lock);
-        return status;
+        return g_status.load();
     }
 
     const ClientState* GetClientState()
     {
-        AcquireSRWLockShared(&g_lock);
-
-        const ClientState* clientState =
-            g_status == InitializationStatus::Ready
-                ? g_clientState
-                : nullptr;
-
-        ReleaseSRWLockShared(&g_lock);
-        return clientState;
+        return g_status.load() == InitializationStatus::Ready
+            ? g_clientState
+            : nullptr;
     }
 
     bool GetValidationReport(ValidationReport& report)

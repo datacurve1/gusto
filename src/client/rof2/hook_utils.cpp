@@ -424,4 +424,34 @@ namespace gusto::client::rof2
         return valid;
     }
 
+    IDirect3DStateBlock9* CaptureDeviceStateBlock(IDirect3DDevice9* device)
+    {
+        static IDirect3DDevice9* cachedDevice = nullptr;
+        static IDirect3DStateBlock9* block = nullptr;
+        if (!device) return nullptr;
+        if (block && cachedDevice != device)
+        {
+            block->Release();
+            block = nullptr;
+            cachedDevice = nullptr;
+        }
+        for (int attempt = 0; attempt < 2; ++attempt)
+        {
+            if (!block)
+            {
+                if (FAILED(device->CreateStateBlock(D3DSBT_ALL, &block)))
+                {
+                    block = nullptr;
+                    continue;
+                }
+                cachedDevice = device;
+            }
+            if (SUCCEEDED(block->Capture())) return block;
+            block->Release();
+            block = nullptr;
+            cachedDevice = nullptr;
+        }
+        return nullptr;
+    }
+
 }

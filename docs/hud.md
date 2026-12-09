@@ -47,7 +47,9 @@ down hooks prevent the cursor-hiding/mouselook path, and the HUD supplies the
 arrow cursor for its client area. The OS double-click time and distance
 settings are respected. Right-click toggles rotation; Alt+right-click opens the
 menu. The wheel and +/- still zoom. `/minimap full` or the menu's Expanded map
-switch opens a persistent map; Escape closes it.
+switch opens a persistent map; Escape closes it. The expanded map has a
+fully transparent background — only the zone lines, labels and arrows are
+drawn over the game view, with no panel or captions.
 
 The settings menu has nine pages: **Map, Combat, Bars, Nameplates,
 Camera, Tags, Death / FD, Gamepad and Pipes**. See [death/FD models and sound](life_effects.md). Every feature setting is exposed there; Slow Turn and
@@ -60,7 +62,7 @@ the cursor.
 
 Healing floats follow Zeal's HP-update approach: green `+N` for your observed
 HP gains, and `+N%` for other entities. The bounded spawn snapshot is refreshed
-at 100 ms intervals. Small remote player/pet gains below 5% are suppressed,
+at 100 ms intervals. Small remote player/pet gains below 2% are suppressed,
 as in Zeal, to reduce regeneration noise. New spawns, reused IDs/objects,
 changes in maximum HP, zoning and resurrection do not produce an initial
 healing float. These are observed HP gains, not spell-event attribution;
@@ -69,7 +71,9 @@ can be missed. Healing has its own Combat-page switch.
 
 Health (green), mana (blue) and stamina/endurance (gold) bars render above
 player/NPC/pet heads. Each resource and each entity category, self, target-only
-mode and maximum distance have menu controls. A known empty resource draws an
+mode and maximum distance have menu controls. The maximum distance is
+measured from your character, extended by the camera distance when zoomed
+out, so bars stay attached to visible players/NPCs at full zoom-out. A known empty resource draws an
 empty bar; absent/invalid maximums are hidden. NPCs (including pets) only show
 HP. Mana is restricted to your own character and grouped player characters;
 nongroup player mana is hidden. Player endurance remains available where known.
@@ -91,8 +95,12 @@ Changing a setting refreshes live NPC tints; changing targets/attack state also
 refreshes the affected text.
 
 All loaded player characters can appear on the minimap and expanded map, using
-stable per-ID colors and heading arrows. Group members retain their player arrow colors without a surrounding ring. Pets have standard light brown
-heading arrows. Player, pet and group displays each have a menu switch. Corpses
+stable per-ID colors and heading arrows. Group members retain their player arrow colors without a surrounding ring. Raid members (matched by name
+against the client raid roster) can be shown with the Map page's **Show raid
+player arrows** switch, independently of all-players and group arrows. Only
+pets whose owner is a player receive the standard light brown heading
+arrows; enemy/NPC pets are excluded. Player, pet, group and raid displays
+each have a menu switch. Corpses
 and ordinary NPCs do not receive map arrows. The local player's arrow stays
 blue. Player and pet arrows use base size 7, with local size 9. The Map page's
 **Arrow size** slider adjusts these from 50% to 300% and saves the setting.
@@ -102,8 +110,9 @@ not capture the game's cursor. Updates are limited to entities already known to 
 Owned NPCs use a standard owner line within the **native nameplate**, such as
 `(Aggatha's pet)`, instead of a separately positioned overlay caption. The
 current `MasterID` resolves the actual player name; changing charm ownership
-replaces that line and breaking charm removes it. Ordinary subtitles and tag
-text are preserved. Attack brackets enclose the NPC name alone. The native
+replaces that line and breaking charm removes it. Ordinary subtitles are
+preserved; tag text is drawn with the tag icon instead of in the sprite.
+Attack brackets enclose the NPC name alone. The native
 sprite sets placement, font, tint and visibility. Ownership is checked every
 500 ms, with forced caption refreshes only when needed. The Nameplates page
 retains the **Pet owner names** switch. Unknown owners do not get a guessed name.
@@ -258,14 +267,27 @@ the current player HP style until customized. New INI keys are
 
 NPC and pet HP bars now depth-test against the current world depth buffer at
 the projected head depth. Opaque meshes in front cover the obscured portions
-of the bar. Bars do not write depth; player bars and the map/menu remain normal
-HUD overlays. Transparent materials only occlude if the game writes their depth.
+of the bar. Bars do not write depth. Transparent materials only occlude if
+the game writes their depth.
 
 Preview18 draws NPC/pet bars in the world-complete callback before the game's
-first label/UI primitive pass, alongside the existing 3D tag rendering. The
-later HUD callback draws player bars only. This keeps NPC depth tests on the
-world buffer before UI rendering can clear or replace it. The regression now
-clears depth between the world and UI phases and verifies that an occluded NPC
-bar does not reappear during the UI phase. Live scene confirmation is pending.
+first label/UI primitive pass, alongside the existing 3D tag rendering. This
+keeps NPC depth tests on the world buffer before UI rendering can clear or
+replace it. The regression clears depth between the world and UI phases and
+verifies that an occluded NPC bar does not reappear during the UI phase. Live
+scene confirmation is pending.
+
+**Bars → All player bars layer** chooses where *all* player bar stacks (HP,
+mana and stamina together, per player) render: **Under UI** (the default)
+draws them in the world pass, so native windows, menus and labels paint over
+them; **Over UI** draws them in the later overlay pass on top of the UI, as
+before. The setting persists as `PlayerBarsOverlay` in `hud.ini`. Pet bars
+are lifted by one extra nameplate line when pet owner names are on, so they
+clear the `(owner's pet)` line instead of crossing it. On spawns with a
+visible tag icon the bar stack is lifted above the icon's projected top
+(plus a small gap), so bars remain visible without covering the icon at
+any distance. Tag text is drawn in the larger font just under its icon,
+not inside the nameplate sprite, where stacked lines would overlap
+the name and lines such as a pet's `(owner's pet)` caption.
 
 NPC/pet bars also require a model definition, positive actor alpha, no native invisible flag, and visibility in the current DPVS frame. Race 127 (Invisible Man) and race 240 (Teleport Man / TPN_ACTORDEF) placeholder NPCs have no bars. The latter was verified on the invisible Nexus helpers. Player bars retain their existing visibility behavior.

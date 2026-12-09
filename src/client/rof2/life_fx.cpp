@@ -1,5 +1,6 @@
 #include "gusto/client/rof2/life_fx.hpp"
 #include "gusto/client/rof2/life_art.hpp"
+#include "gusto/client/rof2/hook_utils.hpp"
 #include <algorithm>
 #include <cmath>
 #include <windows.h>
@@ -43,7 +44,7 @@ bool ObserveLifeSample(const life::Sample& sample,std::uint64_t now,bool nearby)
 void ForgetLifeSpawn(std::uint32_t id){Guard guard;tracker.Forget(id);}
 void ResetLifeEffects(){Guard guard;tracker.Clear();events.clear();lastLaugh=0;}
 std::size_t LifeEffectCount(){Guard guard;return events.size();}
-HRESULT DrawLifeEffects(IDirect3DDevice9* device,const D3DMATRIX& vp,hud::Point camera,std::uint64_t now) {
+HRESULT DrawLifeEffects(IDirect3DDevice9* device,const D3DMATRIX& vp,hud::Point camera,std::uint64_t now,IDirect3DStateBlock9* outerSaved) {
   std::vector<life::Event> active;LifeOptions config;
   {
     Guard guard;config=options;
@@ -53,9 +54,10 @@ HRESULT DrawLifeEffects(IDirect3DDevice9* device,const D3DMATRIX& vp,hud::Point 
   if(active.empty())return S_FALSE;
   if(!device)return E_POINTER;
   for(const auto& row:vp.m)for(float f:row)if(!std::isfinite(f))return E_INVALIDARG;
-  IDirect3DStateBlock9* saved=nullptr;
-  auto hr=device->CreateStateBlock(D3DSBT_ALL,&saved);if(FAILED(hr))return hr;
-  hr=saved->Capture();if(FAILED(hr)){saved->Release();return hr;}
+  IDirect3DStateBlock9* saved=outerSaved;
+  bool ownSaved=false;
+  if(!saved){saved=CaptureDeviceStateBlock(device);if(!saved)return E_FAIL;ownSaved=true;}
+  HRESULT hr=S_OK;
   D3DMATRIX world{},view{},projection{},identity{};
   const bool transforms=SUCCEEDED(device->GetTransform(D3DTS_WORLD,&world)) &&
     SUCCEEDED(device->GetTransform(D3DTS_VIEW,&view)) && SUCCEEDED(device->GetTransform(D3DTS_PROJECTION,&projection));
@@ -99,8 +101,8 @@ HRESULT DrawLifeEffects(IDirect3DDevice9* device,const D3DMATRIX& vp,hud::Point 
     hr=device->DrawPrimitiveUP(D3DPT_TRIANGLELIST,UINT(vertices.size()/3),vertices.data(),sizeof(life_art::Vertex));
     if(FAILED(hr))break;
   }
-  saved->Apply();
+  if(ownSaved)saved->Apply();
   if(transforms){device->SetTransform(D3DTS_WORLD,&world);device->SetTransform(D3DTS_VIEW,&view);device->SetTransform(D3DTS_PROJECTION,&projection);}
-  saved->Release();return hr;
+  return hr;
 }
 }

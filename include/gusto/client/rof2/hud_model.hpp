@@ -43,6 +43,7 @@ bool ShowStaminaBar(bool player);
 std::string PetOwnerCaption(std::string_view ownerName);
 std::string PetNameplate(std::string_view base, std::string_view ownerName);
 std::string AttackNameplate(std::string_view base, bool attacking);
+std::string StripTagText(std::string_view base, std::string_view tag);
 float ArrowScaleFromSlider(float x, float left, float width);
 bool AttackFlashWhite(std::uint64_t elapsedMs, float changesPerSecond);
 std::uint32_t PlayerArrowColor(std::uint32_t id);

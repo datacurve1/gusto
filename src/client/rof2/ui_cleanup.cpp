@@ -23,6 +23,9 @@ using DrawFn = int(__thiscall *)(void*);
 DrawFn originalDrawWindows = nullptr;
 void* lastInventory = nullptr;
 void* lastEqMain = nullptr;
+void* lastSelect = nullptr;
+void* lastCreate = nullptr;
+ULONGLONG lastCleanupTick = 0;
 void Trace(const char* message) {
   if (auto* f = std::fopen("gusto-ui-cleanup.log", "a")) {
     std::fprintf(f, "%lu %s\n", GetTickCount(), message); std::fclose(f);
@@ -118,11 +121,24 @@ bool InitializeUiCleanup(HMODULE module, const ValidatedClient& validation) {
 }
 void TickUiCleanup() {
   if (!game || !token.IsValidFor(game)) return;
+  // Called on every UI draw; the pointer/state reads below are gated to
+  // 10Hz (the detailed child lookups inside are further throttled).
+  static ULONGLONG lastEntryTick = 0;
+  const ULONGLONG entryNow = GetTickCount64();
+  if (lastEntryTick && entryNow - lastEntryTick < 100) return;
+  lastEntryTick = entryNow;
   int state = 0;
   if (!Read(Global(0xe67ccc), 0x5c8, state)) return;
+  // This runs on every UI draw. The Child() lookups below allocate an EQ
+  // CXStr and search the window tree each, so repeat them at most 4x/sec
+  // (or immediately when the window roots change, e.g. a UI reload).
+  const ULONGLONG now = GetTickCount64();
   if (state == 1) {
     auto* select = Global(0xd1fc34, 0x220);
     auto* create = Global(0xd1fc78, 0x220);
+    if (select == lastSelect && create == lastCreate && now - lastCleanupTick < 250)
+      return;
+    lastSelect = select; lastCreate = create; lastCleanupTick = now;
     for (const auto* control : CharacterSelectHiddenControls) Hide(Child(select, control));
     for (const auto* control : CharacterCreateHiddenControls) Hide(Child(create, control));
     return;
@@ -131,6 +147,9 @@ void TickUiCleanup() {
   // CDisplay::CreateWindows stores these roots at 498b86 and 498a13.
   auto* inventory = Global(0xd1fc8c, 0x220);
   auto* eqMain = Global(0xf713c0, 0x220);
+  if (inventory == lastInventory && eqMain == lastEqMain && now - lastCleanupTick < 250)
+    return;
+  lastCleanupTick = now;
   if (inventory) {
     bool removed = false;
     auto* tabs = Child(inventory, "IW_Subwindows");

@@ -131,13 +131,41 @@ template <class T> bool Read(const void *object, std::size_t offset, T &value) {
 }
 bool Text(const char *source, std::string &out, std::size_t max = 512) {
   out.clear();
-  for (std::size_t i = 0; i < max; ++i) {
-    char c;
-    if (!Read(source, i, c))
+  if (!source)
+    return false;
+  // Copy in whole VM-region chunks: one VirtualQuery per region instead
+  // of one per character (chat lines are read several times per message).
+  std::size_t i = 0;
+  while (i < max) {
+    const auto address =
+        reinterpret_cast<std::uintptr_t>(source) + i;
+    MEMORY_BASIC_INFORMATION info{};
+    if (!VirtualQuery(reinterpret_cast<const void *>(address), &info,
+                      sizeof(info)) ||
+        info.State != MEM_COMMIT ||
+        (info.Protect & (PAGE_NOACCESS | PAGE_GUARD)))
       return false;
-    if (!c)
+    const auto protection = info.Protect & 255;
+    if (protection != PAGE_READONLY && protection != PAGE_READWRITE &&
+        protection != PAGE_WRITECOPY && protection != PAGE_EXECUTE_READ &&
+        protection != PAGE_EXECUTE_READWRITE &&
+        protection != PAGE_EXECUTE_WRITECOPY)
+      return false;
+    const std::uintptr_t regionEnd =
+        reinterpret_cast<std::uintptr_t>(info.BaseAddress) + info.RegionSize;
+    if (regionEnd <= address)
+      return false;
+    const std::size_t chunk = static_cast<std::size_t>(
+        (std::min)(regionEnd, reinterpret_cast<std::uintptr_t>(source) + max) -
+        address);
+    const char *nul =
+        static_cast<const char *>(std::memchr(source + i, '\0', chunk));
+    if (nul) {
+      out.append(source + i, nul - (source + i));
       return true;
-    out += c;
+    }
+    out.append(source + i, chunk);
+    i += chunk;
   }
   out.clear();
   return false;
@@ -148,8 +176,16 @@ void *Global(addresses::Global global, std::size_t size = sizeof(void *)) {
              : ResolvePointer(module, validation, global, size);
 }
 bool InGame() {
+  if (!ready.load()) return false;
+  static ULONGLONG cachedAt = 0;
+  static bool cached = false, has = false;
+  const auto now = GetTickCount64();
+  if (has && now - cachedAt < 16) return cached;
   int state = 0;
-  return ready && Read(Global(EverQuest), 0x5c8, state) && state == 5;
+  cached = Read(Global(EverQuest), 0x5c8, state) && state == 5;
+  has = true;
+  cachedAt = now;
+  return cached;
 }
 struct Spawn {
   void *object = nullptr;
@@ -414,17 +450,25 @@ void __fastcall GameStateHook(void *self, void *, int state) {
 // The getter at graphics + 0x54560 returns actor + 0x114. Unlike the
 // gameplay Y/X fields, these are the coordinates consumed by the renderer.
 bool ActorPosition(void *actor, float (&position)[3]) {
-  const auto graphics = GetModuleHandleA("EQGraphicsDX9.dll");
-  if (!graphics)
-    return false;
-  const auto getter = reinterpret_cast<std::uintptr_t>(graphics) + 0x54560;
-  constexpr BYTE expected[] = {0x8d, 0x81, 0x14, 0x01, 0, 0, 0xc3};
+  // Cache the validated getter address: GetModuleHandleA + signature check
+  // per tag per frame is wasteful, and EQGraphicsDX9 stays loaded.
+  static std::uintptr_t getter = 0;
+  if (!getter) {
+    const auto graphics = GetModuleHandleA("EQGraphicsDX9.dll");
+    if (!graphics)
+      return false;
+    const auto candidate =
+        reinterpret_cast<std::uintptr_t>(graphics) + 0x54560;
+    constexpr BYTE expected[] = {0x8d, 0x81, 0x14, 0x01, 0, 0, 0xc3};
+    if (!Readable(reinterpret_cast<void *>(candidate), sizeof(expected)) ||
+        std::memcmp(reinterpret_cast<void *>(candidate), expected,
+                    sizeof(expected)))
+      return false;
+    getter = candidate;
+  }
   void *table = nullptr;
   void *function = nullptr;
-  if (!Readable(reinterpret_cast<void *>(getter), sizeof(expected)) ||
-      std::memcmp(reinterpret_cast<void *>(getter), expected,
-                  sizeof(expected)) ||
-      !Read(actor, 0, table) || !Read(table, 0x7c, function) ||
+  if (!Read(actor, 0, table) || !Read(table, 0x7c, function) ||
       reinterpret_cast<std::uintptr_t>(function) != getter ||
       !Read(actor, 0x114, position))
     return false;
@@ -432,7 +476,7 @@ bool ActorPosition(void *actor, float (&position)[3]) {
                      [](float f) { return std::isfinite(f); });
 }
 
-void DrawTagModels() {
+void DrawTagModels(IDirect3DStateBlock9 *outerSaved = nullptr) {
   if (!showModels || !InGame())
     return;
   const auto entries = Entries();
@@ -459,17 +503,15 @@ void DrawTagModels() {
         RenderFailure("invalid camera", E_INVALIDARG);
         return;
       }
-  IDirect3DStateBlock9 *saved = nullptr;
-  result = device->CreateStateBlock(D3DSBT_ALL, &saved);
-  if (FAILED(result)) {
-    RenderFailure("create state", result);
-    return;
-  }
-  result = saved->Capture();
-  if (FAILED(result)) {
-    RenderFailure("capture state", result);
-    saved->Release();
-    return;
+  IDirect3DStateBlock9 *saved = outerSaved;
+  bool ownSaved = false;
+  if (!saved) {
+    saved = CaptureDeviceStateBlock(device);
+    if (!saved) {
+      RenderFailure("create state", E_FAIL);
+      return;
+    }
+    ownSaved = true;
   }
   D3DMATRIX world{}, view{}, projection{};
   // Pure devices can reject GetTransform. D3DSBT_ALL still restores the
@@ -486,8 +528,7 @@ void DrawTagModels() {
   result = device->SetFVF(D3DFVF_XYZ | D3DFVF_DIFFUSE);
   if (FAILED(result)) {
     RenderFailure("vertex format", result);
-    saved->Apply();
-    saved->Release();
+    if (ownSaved) saved->Apply();
     return;
   }
   // User-memory draws cannot inherit the engine's instancing stream flags.
@@ -520,8 +561,7 @@ void DrawTagModels() {
     result = device->SetTransform(D3DTS_PROJECTION, &viewProjection);
   if (FAILED(result)) {
     RenderFailure("camera transform", result);
-    saved->Apply();
-    saved->Release();
+    if (ownSaved) saved->Apply();
     return;
   }
   renderStage = "no drawable tags";
@@ -559,7 +599,7 @@ void DrawTagModels() {
     }
     transform.m[3][0] = position[0];
     transform.m[3][1] = position[1];
-    transform.m[3][2] = position[2] + spawn.height + 1.5f;
+    transform.m[3][2] = position[2] + spawn.height + kTagIconBaseOffset;
     float clip[4]{};
     for (int c = 0; c < 4; ++c)
       clip[c] = transform.m[3][0] * viewProjection.m[0][c] +
@@ -585,13 +625,12 @@ void DrawTagModels() {
     } else
       renderStage = "draw failed";
   }
-  saved->Apply();
+  if (ownSaved) saved->Apply();
   if (haveTransforms) {
     device->SetTransform(D3DTS_WORLD, &world);
     device->SetTransform(D3DTS_VIEW, &view);
     device->SetTransform(D3DTS_PROJECTION, &projection);
   }
-  saved->Release();
 }
 // Keep the early callback for frame identity; draw only once the world is
 // complete, before C2DPrimitiveManager emits its first label/UI pass.
@@ -611,12 +650,18 @@ void __fastcall PrimitiveRenderHook(void *self, void *, bool firstPass,
     IDirect3DDevice9* device=nullptr;D3DMATRIX matrix{};hud::Point camera{};void* activeCamera=nullptr;
     if(Read(hookedRender,DeviceOffset,device) && Read(hookedRender,0x16c0,matrix)) {
       Read(Global(addresses::Display),0x118,activeCamera);Read(activeCamera,0xbc,camera);
-      DrawLifeEffects(device,matrix,camera,GetTickCount64());
+      // One state capture for the whole world pass (life effects, tag
+      // models, NPC/pet bars + tag texts) instead of one per draw.
+      // World depth is still bound here. Later 2D/UI passes may clear or
+      // replace it, so depth-tested NPC bars must precede those passes.
+      IDirect3DStateBlock9* saved=CaptureDeviceStateBlock(device);
+      DrawLifeEffects(device,matrix,camera,GetTickCount64(),saved);
+      DrawTagModels(saved);
+      DrawHudWorldBars(device,hookedRender,saved);
+      if(saved)saved->Apply();
+    } else {
+      DrawTagModels(nullptr);
     }
-    DrawTagModels();
-    // World depth is still bound here. Later 2D/UI passes may clear or
-    // replace it, so depth-tested NPC bars must precede those passes.
-    if(device)DrawHudWorldBars(device,hookedRender);
   }
   if (originalPrimitives)
     originalPrimitives(self, firstPass, deferredPass);
@@ -770,20 +815,74 @@ void TickTags() {
     renderStage = "callback changed";
   }
 }
+const std::unordered_map<void *, std::string> &TagTextsByActor() {
+  // Built once per 16ms window: GetActorTagText runs per nameplate
+  // sprite set, and Lookup per entry per call was the expensive part.
+  static std::unordered_map<void *, std::string> cached;
+  static ULONGLONG cachedAt = 0;
+  const auto now = GetTickCount64();
+  if (now - cachedAt < 16)
+    return cached;
+  cached.clear();
+  if (showText && ready.load()) {
+    for (const auto &[id, entry] : Entries()) {
+      if (entry.text.empty())
+        continue;
+      Spawn spawn;
+      if (Lookup(id, spawn) && spawn.actor && spawn.type == 1 &&
+          entry.name == NormalizeTagName(spawn.name))
+        cached.emplace(spawn.actor, entry.text);
+    }
+  }
+  cachedAt = now;
+  return cached;
+}
 std::string GetActorTagText(void *actor) {
-  if (!showText || !actor || !InGame())
+  if (!showText || !actor || !ready.load())
     return {};
+  const auto &texts = TagTextsByActor();
+  const auto it = texts.find(actor);
+  return it == texts.end() ? std::string{} : it->second;
+}
+float SpawnTagIconHeight(void *actor) {
+  // Callers (overhead bars) already only run in game; checking the atomic
+  // avoids a resolved-pointer read per bar candidate per frame.
+  if (!showModels || !actor || !ready.load())
+    return 0;
   for (const auto &[id, entry] : Entries()) {
-    if (entry.text.empty())
+    if (entry.color == TagOff)
       continue;
     Spawn spawn;
-    if (Lookup(id, spawn) && spawn.actor == actor && spawn.type == 1 &&
-        entry.name == NormalizeTagName(spawn.name))
-      return entry.text;
+    if (Lookup(id, spawn) && spawn.actor == actor &&
+        entry.name == NormalizeTagName(spawn.name)) {
+      // Heights mirror the meshes in tag_models.cpp (local Z extent).
+      return entry.color == TagPaw    ? 2.3f
+             : entry.color == TagStop ? 2.5f
+                                      : 4.f;
+    }
   }
-  return {};
+  return 0;
 }
 
+std::unordered_map<void *, std::string> GetSpawnTagTexts() {
+  return TagTextsByActor();
+}
+std::unordered_map<void *, float> GetSpawnTagIconHeights() {
+  std::unordered_map<void *, float> result;
+  if (!showModels || !ready.load())
+    return result;
+  for (const auto &[id, entry] : Entries()) {
+    if (entry.color == TagOff)
+      continue;
+    Spawn spawn;
+    if (Lookup(id, spawn) && spawn.actor &&
+        entry.name == NormalizeTagName(spawn.name))
+      result.emplace(spawn.actor, entry.color == TagPaw    ? 2.3f
+                                              : entry.color == TagStop ? 2.5f
+                                                                       : 4.f);
+  }
+  return result;
+}
 TagDisplayOptions GetTagDisplayOptions() {
   AcquireSRWLockShared(&lock);
   TagDisplayOptions o{tags.enabled, showModels.load(), showText.load(),

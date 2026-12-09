@@ -15,6 +15,7 @@
 #include <unordered_set>
 #include <unordered_map>
 #include <array>
+#include <vector>
 #include <cstdint>
 #include <climits>
 #include <cstdio>
@@ -205,6 +206,51 @@ namespace gusto::client::rof2
             return true;
         }
 
+        // Length of the NUL-terminated string at `text` if it terminates
+        // within maxLen readable bytes. One VirtualQuery per VM region
+        // instead of one per character.
+        bool ReadableStringLength(const char* text, std::size_t maxLen, std::size_t& length)
+        {
+            length = 0;
+            if (!text) return false;
+            while (length < maxLen)
+            {
+                const auto* source = text + length;
+                MEMORY_BASIC_INFORMATION info{};
+                if (!VirtualQuery(source, &info, sizeof(info)) ||
+                    info.State != MEM_COMMIT ||
+                    (info.Protect & (PAGE_NOACCESS | PAGE_GUARD)))
+                    return false;
+                const DWORD protection = info.Protect & 0xFF;
+                const bool readable =
+                    protection == PAGE_READONLY ||
+                    protection == PAGE_READWRITE ||
+                    protection == PAGE_WRITECOPY ||
+                    protection == PAGE_EXECUTE_READ ||
+                    protection == PAGE_EXECUTE_READWRITE ||
+                    protection == PAGE_EXECUTE_WRITECOPY;
+                if (!readable)
+                    return false;
+                const auto regionBase = reinterpret_cast<std::uintptr_t>(info.BaseAddress);
+                if (info.RegionSize > std::numeric_limits<std::uintptr_t>::max() - regionBase)
+                    return false;
+                const auto regionEnd = regionBase + static_cast<std::uintptr_t>(info.RegionSize);
+                const auto address = reinterpret_cast<std::uintptr_t>(source);
+                if (regionEnd <= address)
+                    return false;
+                const std::size_t chunk = static_cast<std::size_t>(
+                    (std::min)(regionEnd, reinterpret_cast<std::uintptr_t>(text) + maxLen) - address);
+                const char* nul = static_cast<const char*>(std::memchr(source, '\0', chunk));
+                if (nul)
+                {
+                    length += static_cast<std::size_t>(nul - source);
+                    return true;
+                }
+                length += chunk;
+            }
+            return false;
+        }
+
 
 
 
@@ -357,11 +403,30 @@ namespace gusto::client::rof2
                 npcLevel))
                 return;
 
-            void* localPlayer = ResolvePointer(
-                g_module,
-                g_validation,
-                addresses::LocalPlayer,
-                addresses::PlayerClientReferenceSize);
+            // Local player pointer/level changes only on zone or level
+            // events; cache the resolved pointer briefly (the level
+            // byte itself is still read fresh below).
+            static void* cachedLocalPlayer = nullptr;
+            static ULONGLONG cachedLocalAt = 0;
+            void* localPlayer = nullptr;
+            {
+                const auto nowTick = GetTickCount64();
+                if (cachedLocalPlayer && nowTick - cachedLocalAt < 250)
+                    localPlayer = cachedLocalPlayer;
+                else
+                {
+                    localPlayer = ResolvePointer(
+                        g_module,
+                        g_validation,
+                        addresses::LocalPlayer,
+                        addresses::PlayerClientReferenceSize);
+                    if (localPlayer)
+                    {
+                        cachedLocalPlayer = localPlayer;
+                        cachedLocalAt = nowTick;
+                    }
+                }
+            }
 
             if (!localPlayer)
                 return;
@@ -395,10 +460,20 @@ namespace gusto::client::rof2
             void* tintFunction = nullptr;
             const auto* slots = reinterpret_cast<void* const*>(vtable);
             if (!ReadValue(slots + (0x18C / sizeof(void*)), nameFunction) ||
-                !ReadValue(slots + (0x190 / sizeof(void*)), tintFunction) ||
-                !IsExecutableAddress(nameFunction) ||
-                !IsExecutableAddress(tintFunction))
+                !ReadValue(slots + (0x190 / sizeof(void*)), tintFunction))
                 return;
+            // Actor class vtables are stable; validate each distinct
+            // function pointer once (VirtualQuery per call otherwise).
+            static void* lastNameFunction = nullptr;
+            static void* lastTintFunction = nullptr;
+            if (nameFunction != lastNameFunction || tintFunction != lastTintFunction)
+            {
+                if (!IsExecutableAddress(nameFunction) ||
+                    !IsExecutableAddress(tintFunction))
+                    return;
+                lastNameFunction = nameFunction;
+                lastTintFunction = tintFunction;
+            }
             auto** nameSlot =
                 reinterpret_cast<void**>(vtable) + (0x18C / sizeof(void*));
             InstallActorNameHook(nameSlot, nameFunction);
@@ -409,9 +484,15 @@ namespace gusto::client::rof2
 
             void* functionAddress = nullptr;
 
-            if (!ReadValue(slotAddress, functionAddress) ||
-                !IsExecutableAddress(functionAddress))
+            if (!ReadValue(slotAddress, functionAddress))
                 return;
+            static void* lastSlotFunction = nullptr;
+            if (functionAddress != lastSlotFunction)
+            {
+                if (!IsExecutableAddress(functionAddress))
+                    return;
+                lastSlotFunction = functionAddress;
+            }
 
             const ClientState* clientState = GetClientState();
             const bool isTarget =
@@ -505,16 +586,16 @@ namespace gusto::client::rof2
             std::string formatted;
             if (outputText) {
                 std::size_t length=0;
-                while (length<480 && IsReadableRange(outputText+length,1) && outputText[length]) ++length;
-                if (length<480 && IsReadableRange(outputText+length,1)) {
+                if (ReadableStringLength(outputText,480,length)) {
                     const auto* state=GetClientState();
                     void* target=state?state->GetTarget():nullptr;
                     void* targetActor=nullptr;
                     bool matches=target && ReadValue(static_cast<const BYTE*>(target)+kPlayerActorOffset,targetActor) && targetActor==actor;
-                    auto base=std::string_view(outputText,length);
-                    const auto prefix=tag+"\n";
-                    if (!tag.empty() && base.starts_with(prefix)) base.remove_prefix(prefix.size());
-                    std::string body(base);
+                    // Tag text is drawn with the tag icon, not in the
+                    // sprite; strip any legacy embedded form so the pet
+                    // owner-line dedup below still recognizes the caption.
+                    std::string body=hud::StripTagText(
+                        std::string_view(outputText,length),tag);
                     void* contextActor=nullptr; BYTE contextType=255;
                     if (currentNameSpawn &&
                         ReadValue(static_cast<const BYTE*>(currentNameSpawn)+kPlayerActorOffset,contextActor) && contextActor==actor &&
@@ -525,23 +606,15 @@ namespace gusto::client::rof2
                 }
             }
 
-            std::string tagged;
-            if (!tag.empty() && replacement) {
-                std::size_t length = 0;
-                while (length < 480 && IsReadableRange(replacement + length, 1) && replacement[length]) ++length;
-                if (length < 480 && IsReadableRange(replacement + length, 1) && !replacement[length]) {
-                    const std::string prefix = tag + "\n";
-                    if (std::strncmp(replacement, prefix.c_str(), prefix.size()) != 0) {
-                        tagged = prefix + replacement;
-                        replacement = tagged.c_str();
-                    }
-                }
-            }
             original(actor, arg1, text, replacement);
         }
 
         bool InstallActorNameHook(void** slot, void* original)
         {
+            // Fast path: once installed, skip the readable/executable
+            // validation reads on every ApplyNpcConColor call.
+            if (InterlockedCompareExchange(&g_actorNameHookState, 0, 0) == 2)
+                return true;
             if (!slot || !original ||
                 !IsReadableRange(slot, sizeof(void*)) ||
                 !IsExecutableAddress(original))
@@ -661,8 +734,7 @@ namespace gusto::client::rof2
             NameplateScope scope(self);
             if (bone!=kNameSpriteBone || !text) { original(self,bone,text); return; }
             std::size_t length=0;
-            while (length<480 && IsReadableRange(text+length,1) && text[length]) ++length;
-            if (length==480 || !IsReadableRange(text+length,1)) { original(self,bone,text); return; }
+            if (!ReadableStringLength(text,480,length)) { original(self,bone,text); return; }
             BYTE type=255;
             std::string result(text,length);
             if (ReadValue(static_cast<const BYTE*>(self)+kCharacterTypeOffset,type) && type==1)
@@ -696,29 +768,63 @@ namespace gusto::client::rof2
         void* target=state->GetTarget();
         static void* oldTarget=nullptr;
         static bool oldAttack=false;
-        const bool attacking=IsAttackingTargetNpc(target);
+        static ULONGLONG lastAttackApply=0;
+        // Attack-state validation costs several VirtualQuerys; sample it
+        // at 20Hz instead of every frame (tint application below still
+        // reads the live state when it runs).
+        static ULONGLONG attackCheckAt=0;
+        static bool cachedAttacking=false;
+        const auto attackNow=GetTickCount64();
+        if (attackNow-attackCheckAt>=50) {
+            cachedAttacking=IsAttackingTargetNpc(target);
+            attackCheckAt=attackNow;
+        }
+        const bool attacking=cachedAttacking;
         const bool changed=nameOptionsDirty.exchange(false);
         static ULONGLONG petTick=0;
         static std::unordered_map<void*,std::pair<std::uint32_t,std::uint32_t>> owners;
         const auto now=GetTickCount64();
         const bool checkPets=now-petTick>=500;
-        if (checkPets) petTick=now;
         const bool targetChanged=target!=oldTarget || attacking!=oldAttack;
-        if (changed || targetChanged || checkPets) {
+        // A target/attack change only needs the affected nameplates
+        // refreshed, not a walk of the whole spawn list.
+        auto refreshOne=[&](void* object){
+            if (!object) return;
+            BYTE type=255;
+            if (!ReadValue(static_cast<const BYTE*>(object)+kCharacterTypeOffset,type) || type!=kNpcType) return;
+            if (g_originalTint) g_originalTint(object);
+            ApplyNpcConColor(object);
+            if (g_originalState) InvokeNameState(object,true);
+        };
+        if (targetChanged && target) {
+            // Only the current target is refreshed here: it is live by
+            // definition. The previous target may already be despawned, so
+            // it is left to the live-list sweep below (spawn==oldTarget),
+            // which repaints it within one sweep interval.
+            refreshOne(target);
+        }
+        if (changed || checkPets) {
             // Only invoke native code on objects still in the live spawn list.
             void* manager=ResolvePointer(g_module,g_validation,
                 {0xe641d0,addresses::Storage::PointerStorage},0x18);
             void* spawn=nullptr;
             if (manager) ReadValue(static_cast<const BYTE*>(manager)+8,spawn);
-            std::unordered_set<void*> seen;
-            while (spawn && seen.size()<4096 && seen.insert(spawn).second &&
+            static thread_local std::vector<void*> seen;
+            seen.clear();
+            while (spawn && seen.size()<4096 &&
                    IsReadableRange(spawn,addresses::PlayerClientReferenceSize)) {
+                if (std::find(seen.begin(),seen.end(),spawn)!=seen.end()) break;
+                seen.push_back(spawn);
+                // The full object range was just validated above, so the
+                // fields below can be copied directly instead of paying a
+                // VirtualQuery per field via ReadValue.
+                const auto* bytes=static_cast<const BYTE*>(spawn);
                 void* next=nullptr;
-                if (!ReadValue(static_cast<const BYTE*>(spawn)+8,next)) break;
-                BYTE type=255; ReadValue(static_cast<const BYTE*>(spawn)+kCharacterTypeOffset,type);
+                std::memcpy(&next,bytes+8,sizeof(next));
+                BYTE type=255; std::memcpy(&type,bytes+kCharacterTypeOffset,sizeof(type));
                 std::uint32_t id=0,owner=0;
-                ReadValue(static_cast<const BYTE*>(spawn)+0x148,id);
-                ReadValue(static_cast<const BYTE*>(spawn)+0x38c,owner);
+                std::memcpy(&id,bytes+0x148,sizeof(id));
+                std::memcpy(&owner,bytes+0x38c,sizeof(owner));
                 const auto identity=std::make_pair(id,owner);
                 const auto old=owners.find(spawn);
                 const bool ownerChanged=type==kNpcType &&
@@ -733,10 +839,20 @@ namespace gusto::client::rof2
                 }
                 spawn=next;
             }
-            std::erase_if(owners,[&](const auto& pair){return !seen.contains(pair.first);});
+            std::erase_if(owners,[&](const auto& pair){
+                return std::find(seen.begin(),seen.end(),pair.first)==seen.end();});
+            // Completion-based throttle: an overrunning sweep waits a full
+            // interval after finishing instead of re-running next frame.
+            petTick=GetTickCount64();
         }
         oldTarget=target; oldAttack=attacking;
-        if (target && IsAttackingTargetNpc(target)) ApplyNpcConColor(target);
+        // Attack-flash tint only changes at the flash rate (<=16/sec);
+        // reapplying it at most every 30ms avoids ~15 validated reads
+        // every single frame while attacking.
+        if (target && attacking && now-lastAttackApply>=30) {
+            ApplyNpcConColor(target);
+            lastAttackApply=now;
+        }
     }
 
     std::uint32_t GetNameplateTagColor(void* spawn)

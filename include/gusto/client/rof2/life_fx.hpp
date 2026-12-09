@@ -15,5 +15,6 @@ void ForgetLifeSpawn(std::uint32_t id);
 void ResetLifeEffects();
 std::size_t LifeEffectCount();
 HRESULT DrawLifeEffects(IDirect3DDevice9* device,const D3DMATRIX& viewProjection,
-                       hud::Point camera,std::uint64_t now);
+                       hud::Point camera,std::uint64_t now,
+                       IDirect3DStateBlock9* outerSaved=nullptr);
 }

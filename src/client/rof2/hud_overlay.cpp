@@ -45,12 +45,15 @@ struct Guard {
 };
 struct Settings {
   bool minimap = true, rotate = false, autoZ = true, group = true,
-       labels = true, floating = true;
+       raid = true, labels = true, floating = true;
   bool melee = true, spells = true, self = true, others = false, camera = false;
   bool healing = true, players = true, pets = true, petOwnerNames = true;
   bool hpBars = true, manaBars = true, staminaBars = true;
   bool barPlayers = true, barNpcs = true, barPets = true, barSelf = true;
   bool barsTargetOnly = false;
+  // Player bars layer: false = drawn in the world pass (under native UI
+  // menus/labels); true = drawn in the overlay pass (over UI, legacy).
+  bool playerBarsOverlay = false;
   float barRange = 250, arrowScale = 1,barWidth=48,barHeight=4;
   std::array<float,4> barWidths{48,48,48,48},barHeights{6,4,4,6};bool barRpg=true;
   std::uint32_t hpColor=0xff35d85b,manaColor=0xff468dff,staminaColor=0xffffd45e,npcHpColor=0xff35d85b;
@@ -73,10 +76,14 @@ std::shared_ptr<const hud::Map> externalMapData;
 std::vector<hud::FloatEffect> effects;
 struct HudSpawn {
   void *object = nullptr;
+  void *actor = nullptr;
   std::uint32_t id = 0, owner = 0;
   BYTE type = 0;
   Point position{};
-  float heading = 0;
+  float heading = 0, height = 0;
+  int race = 0;
+  char name[64]{};
+  bool ownerIsPlayer = false;
   int hp = -1, hpMax = 0, mana = -1, manaMax = 0, stamina = -1, staminaMax = 0;
 };
 std::vector<HudSpawn> hudSpawns;
@@ -159,8 +166,18 @@ template <class T> bool Read(const void *p, std::size_t off, T &out) {
          got == sizeof(out);
 }
 bool InGame() {
+  if (!initialized) return false;
+  // Called per window message and per frame from many hooks; the game
+  // state cannot change meaningfully within a 16ms window.
+  static ULONGLONG cachedAt = 0;
+  static bool cached = false, has = false;
+  const auto now = GetTickCount64();
+  if (has && now - cachedAt < 16) return cached;
   int state = 0;
-  return initialized && Read(Global(EverQuest), 0x5c8, state) && state == 5;
+  cached = Read(Global(EverQuest), 0x5c8, state) && state == 5;
+  has = true;
+  cachedAt = now;
+  return cached;
 }
 std::uintptr_t VA(std::uintptr_t va, std::size_t n = 4) {
   return token.IsValidFor(game) ? ResolvePreferredVA(game, va, n) : 0;
@@ -200,6 +217,7 @@ void Save() {
   put(L"BarWidth",cfg.barWidth);put(L"BarHeight",cfg.barHeight);
   put(L"NPCHPBarColor",cfg.npcHpColor&0xffffffu);put(L"HPBarColor",cfg.hpColor&0xffffffu);put(L"ManaBarColor",cfg.manaColor&0xffffffu);put(L"StaminaBarColor",cfg.staminaColor&0xffffffu);
   put(L"BarSelf",cfg.barSelf); put(L"BarsTargetOnly",cfg.barsTargetOnly); put(L"BarRange",cfg.barRange);
+  put(L"PlayerBarsOverlay",cfg.playerBarsOverlay);
   auto names=GetNameplateOptions();
   put(L"ConColors",names.conColors); put(L"PinkTarget",names.pinkTarget);
   put(L"Brackets",names.brackets); put(L"AttackFlash",names.attackFlash);
@@ -212,6 +230,7 @@ void Save() {
   put(L"Rotate", cfg.rotate);
   put(L"AutoZ", cfg.autoZ);
   put(L"Group", cfg.group);
+  put(L"Raid", cfg.raid);
   put(L"Labels", cfg.labels);
   put(L"Floating", cfg.floating);
   put(L"Melee", cfg.melee);
@@ -274,6 +293,7 @@ void Load() {
   cfg.hpBars=get(L"HPBars",1)!=0; cfg.manaBars=get(L"ManaBars",1)!=0; cfg.staminaBars=get(L"StaminaBars",1)!=0;
   cfg.barPlayers=get(L"BarPlayers",1)!=0; cfg.barNpcs=get(L"BarNPCs",1)!=0; cfg.barPets=get(L"BarPets",1)!=0;
   cfg.barSelf=get(L"BarSelf",1)!=0; cfg.barsTargetOnly=get(L"BarsTargetOnly",0)!=0;
+  cfg.playerBarsOverlay=get(L"PlayerBarsOverlay",0)!=0;
   cfg.barWidth=number(L"BarWidth",48,24,160);cfg.barHeight=number(L"BarHeight",4,2,12);
   const wchar_t* widths[]={L"HPBarWidth",L"ManaBarWidth",L"StaminaBarWidth",L"NPCHPBarWidth"};
   const wchar_t* heights[]={L"HPBarHeight",L"ManaBarHeight",L"StaminaBarHeight",L"NPCHPBarHeight"};
@@ -292,6 +312,7 @@ void Load() {
   cfg.rotate = get(L"Rotate", 0) != 0;
   cfg.autoZ = get(L"AutoZ", 1) != 0;
   cfg.group = get(L"Group", 1) != 0;
+  cfg.raid = get(L"Raid", 1) != 0;
   cfg.labels = get(L"Labels", 1) != 0;
   cfg.floating = get(L"Floating", 1) != 0;
   cfg.melee = get(L"Melee", 1) != 0;
@@ -337,6 +358,7 @@ class Canvas {
   IDirect3DTexture9 *atlas = nullptr;
   float widths[3][96]{};
   std::vector<Vertex> vertices;
+  unsigned flushCount=0;
   float vertexDepth=0;bool depthEnabled=false;
 
 public:
@@ -464,12 +486,22 @@ public:
   void Flush() {
     if (vertices.empty())
       return;
+    ++flushCount;
     auto hr =
         device->DrawPrimitiveUP(D3DPT_TRIANGLELIST, UINT(vertices.size() / 3),
                                 vertices.data(), sizeof(Vertex));
     if (FAILED(hr))
       lastError = "HUD DrawPrimitiveUP failed";
     vertices.clear();
+  }
+  std::size_t VertexCount() const { return vertices.size(); }
+  unsigned FlushCount() const { return flushCount; }
+  void AppendCachedVertices(const std::vector<Vertex>& cached) {
+    vertices.insert(vertices.end(), cached.begin(), cached.end());
+  }
+  std::vector<Vertex> ExtractVertices(std::size_t begin) const {
+    return std::vector<Vertex>(vertices.begin() + static_cast<long>(begin),
+                                vertices.end());
   }
   void Depth(bool enabled,float z=0){
     if(enabled!=depthEnabled){Flush();depthEnabled=enabled;
@@ -633,6 +665,9 @@ void Action(int a) {
   case 7:
     cfg.group = !cfg.group;
     break;
+  case 37:
+    cfg.raid = !cfg.raid;
+    break;
   case 8:
     cfg.floating = !cfg.floating;
     break;
@@ -775,6 +810,7 @@ void Action(int a) {
   case 210:case 211:barEdit=(barEdit+(a==210?3:1))%4;break;
   case 213:case 214:cfg.npcHpColor=barColors[(std::max(0,BarColorIndex(cfg.npcHpColor))+(a==213?8:1))%9];break;
   case 212:cfg.barRpg=!cfg.barRpg;break;
+  case 215:cfg.playerBarsOverlay=!cfg.playerBarsOverlay;break;
   case 300:padPicker=true;padPickerPage=0;padCategory=1;padModifiers=GetGamepadOptions().bindings[padInput]<pad::MouseLeft?std::max(0,GetGamepadOptions().bindings[padInput])&0x700:0;break;
   case 386:case 387:case 388:padModifiers^=a==386?pad::Control:a==387?pad::Alt:pad::Shift;padPickerPage=0;break;
   case 301:padPicker=false;break;
@@ -841,11 +877,23 @@ LRESULT CALLBACK HudWndProc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp) {
   if (InGame()) {
     Guard guard;
     POINT p{};
-    GetCursorPos(&p);
-    ScreenToClient(hwnd, &p);
-    mouse = p;
-    float x = float(p.x), y = float(p.y);
-    const bool mappingMouse=GamepadKeyboardCaptureBlocking() &&
+    // Only mouse/cursor/wheel messages need the cursor position;
+    // keyboard and focus messages skip two user32 calls per message.
+    const bool needsPoint =
+        message == WM_MOUSEMOVE || message == WM_MOUSEWHEEL ||
+        message == WM_SETCURSOR || message == WM_LBUTTONDOWN ||
+        message == WM_LBUTTONUP || message == WM_LBUTTONDBLCLK ||
+        message == WM_RBUTTONDOWN || message == WM_RBUTTONUP ||
+        message == WM_RBUTTONDBLCLK || message == WM_MBUTTONDOWN ||
+        message == WM_MBUTTONUP || message == WM_MBUTTONDBLCLK;
+    if (needsPoint) {
+      GetCursorPos(&p);
+      ScreenToClient(hwnd, &p);
+      mouse = p;
+    }
+    float x = needsPoint ? float(p.x) : 0, y = needsPoint ? float(p.y) : 0;
+    const bool kbCapture=GamepadKeyboardCaptureBlocking();
+    const bool mappingMouse=kbCapture &&
       (message==WM_LBUTTONDOWN||message==WM_LBUTTONUP||message==WM_LBUTTONDBLCLK||
        message==WM_RBUTTONDOWN||message==WM_RBUTTONUP||message==WM_RBUTTONDBLCLK||
        message==WM_MBUTTONDOWN||message==WM_MBUTTONUP||message==WM_MBUTTONDBLCLK);
@@ -853,9 +901,9 @@ LRESULT CALLBACK HudWndProc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp) {
       const int key=(message==WM_LBUTTONDOWN||message==WM_LBUTTONUP||message==WM_LBUTTONDBLCLK)?VK_LBUTTON:
         (message==WM_RBUTTONDOWN||message==WM_RBUTTONUP||message==WM_RBUTTONDBLCLK)?VK_RBUTTON:VK_MBUTTON;
       FeedGamepadKeyboardCapture(key,message!=WM_LBUTTONUP&&message!=WM_RBUTTONUP&&message!=WM_MBUTTONUP);consumed=true;
-    } else if(GamepadKeyboardCaptureBlocking() && (message==WM_KEYDOWN||message==WM_SYSKEYDOWN||message==WM_KEYUP||message==WM_SYSKEYUP)){
+    } else if(kbCapture && (message==WM_KEYDOWN||message==WM_SYSKEYDOWN||message==WM_KEYUP||message==WM_SYSKEYUP)){
       FeedGamepadKeyboardCapture(int(wp),message==WM_KEYDOWN||message==WM_SYSKEYDOWN);consumed=true;
-    } else if(GamepadKeyboardCaptureBlocking() && (message==WM_CHAR||message==WM_SYSCHAR)){
+    } else if(kbCapture && (message==WM_CHAR||message==WM_SYSCHAR)){
       consumed=true;
     } else if (message == WM_SETCURSOR && LOWORD(lp)==HTCLIENT && OwnedPoint(x,y)) {
       arrowCursor=true;
@@ -961,15 +1009,43 @@ bool WorldPosition(void *spawn, Point &p, float &height) {
   return std::isfinite(p.x) && std::isfinite(p.y) && std::isfinite(p.z) &&
          std::isfinite(height) && height >= 0 && height < 1000;
 }
-std::unordered_set<std::uint32_t> GroupPlayerIds() {
-  std::unordered_set<std::uint32_t> ids;
+const std::unordered_set<std::uint32_t>& GroupPlayerIds() {
+  // Called several times per frame (both bar passes, minimap, external
+  // map); group membership does not change at that timescale.
+  static std::unordered_set<std::uint32_t> cached;
+  static ULONGLONG cachedAt=0;
+  if(GetTickCount64()-cachedAt<32)return cached;
+  cached.clear();
   void *group=nullptr;
   if (Read(Global(LocalPC),0x31cc,group) && group)
     for (int i=0;i<6;++i) {
       void *member=nullptr,*spawn=nullptr; std::uint32_t id=0;
-      if (Read(group,4+i*4,member)&&Read(member,0x28,spawn)&&Read(spawn,0x148,id)&&id) ids.insert(id);
+      if (Read(group,4+i*4,member)&&Read(member,0x28,spawn)&&Read(spawn,0x148,id)&&id) cached.insert(id);
     }
-  return ids;
+  cachedAt=GetTickCount64();
+  return cached;
+}
+const std::unordered_set<std::string>& RaidPlayerNames() {
+  // Raid roster is name-keyed in the client raid object (72 slots at
+  // +0x218 used flags, names at +0x260 + i*0x94; same layout the pipe
+  // snapshot uses). Roster changes are infrequent, so cache 250ms.
+  static std::unordered_set<std::string> cached;
+  static ULONGLONG cachedAt=0;
+  if(GetTickCount64()-cachedAt<250)return cached;
+  cached.clear();
+  void* raid=reinterpret_cast<void*>(VA(0xdd2690,0x3964));
+  if(raid){
+    for(int i=0;i<72;++i){
+      BYTE used=0;
+      if(!Read(raid,0x218+i,used)||!used)continue;
+      char text[64]{};
+      if(!Read(raid,0x260+i*0x94,text))continue;
+      text[63]='\0';
+      if(text[0])cached.emplace(text);
+    }
+  }
+  cachedAt=GetTickCount64();
+  return cached;
 }
 bool ProfileResource(void *pc,std::size_t offset,int& value) {
   void *vbtable=nullptr,*list=nullptr;
@@ -978,11 +1054,22 @@ bool ProfileResource(void *pc,std::size_t offset,int& value) {
     return false;
   const std::size_t manager=std::size_t(displacement)+12;
   if (!Read(pc,manager,list)||!Read(pc,manager+4,type)) return false;
+  // The profile list is stable for a character session; cache the
+  // resolved profile node per kind instead of walking it every refresh.
+  // A changed list head (zone/character change) invalidates the cache.
+  static void* cachedListHead=nullptr;
+  static std::unordered_map<int,void*> cachedProfiles;
+  if(list!=cachedListHead){cachedListHead=list;cachedProfiles.clear();}
+  if(auto hit=cachedProfiles.find(type);hit!=cachedProfiles.end())
+    return Read(hit->second,offset,value) && value>=0;
   std::unordered_set<void*> seen;
   while (list && seen.size()<64 && seen.insert(list).second) {
     int kind=-1; void *profile=nullptr,*next=nullptr;
     if (!Read(list,0,kind)||!Read(list,4,profile)||!Read(list,12,next)) return false;
-    if (kind==type) return Read(profile,offset,value) && value>=0;
+    if (kind==type) {
+      cachedProfiles[type]=profile;
+      return Read(profile,offset,value) && value>=0;
+    }
     list=next;
   }
   return false;
@@ -1038,37 +1125,60 @@ void PlaySkeletonLaugh() {
   using WaveFn=void(__thiscall*)(void*,int,void*);
   reinterpret_cast<WaveFn>(address)(manager,skeletonLaughId,nullptr);
 }
-void CaptureLifeSample(void* spawn,const std::array<BYTE,0x498>& data,ULONGLONG now) {
-  if(!InGame())return;
+void CaptureLifeSample(void* spawn,const BYTE* data,ULONGLONG now,bool inGame) {
+  if(!inGame)return;
   life::Sample sample;
-  auto field=[&]<class T>(std::size_t offset,T& value){std::memcpy(&value,data.data()+offset,sizeof(value));};
+  auto field=[&]<class T>(std::size_t offset,T& value){std::memcpy(&value,data+offset,sizeof(value));};
   field(0x148,sample.id);field(0x125,sample.type);field(0x35c,sample.stand);
   field(0x2e4,sample.hp);field(0x2dc,sample.maximum);sample.identity=reinterpret_cast<std::uintptr_t>(spawn);
   Point position;field(0x68,position.x);field(0x64,position.y);field(0x6c,position.z);
   const bool nearby=lifeViewerValid && std::isfinite(position.x)&&std::isfinite(position.y)&&std::isfinite(position.z) &&
     std::hypot(std::hypot(position.x-lifeViewer.x,position.y-lifeViewer.y),position.z-lifeViewer.z)<=cfg.life.range;
-  if(nearby && (cfg.life.npc||cfg.life.player||cfg.life.feign))
-    sample.positionValid=WorldPosition(spawn,sample.position,sample.height);
+  if(nearby && (cfg.life.npc||cfg.life.player||cfg.life.feign)){
+    // Height is already in the copied spawn block; only the actor pointer
+    // and its graphics position need fresh reads.
+    float height=0;field(0x13c,height);
+    void* actor=nullptr;Point graphics{};
+    if(Read(spawn,0x101c,actor)&&actor&&Read(actor,0x114,graphics)&&
+       std::isfinite(graphics.x)&&std::isfinite(graphics.y)&&std::isfinite(graphics.z)&&
+       std::isfinite(height)&&height>=0&&height<1000){
+      sample.position=graphics;sample.height=height;sample.positionValid=true;
+    }
+  }
   if(ObserveLifeSample(sample,now,nearby))PlaySkeletonLaugh();
 }
 void RefreshHudSpawns(ULONGLONG now) {
   if (spawnTick && now-spawnTick<100) return;
-  spawnTick=now;
+  // Timestamp at completion (end of function): if this walk overruns the
+  // 100ms interval on Windows it must not immediately re-run next frame.
+  const bool inGame=InGame();
   hudSpawns.clear();
-  std::unordered_set<void*> seen;
-  std::unordered_map<std::uint32_t,hud::HealthSample> health;
+  static thread_local std::vector<void*> seen;seen.clear();
+  static thread_local std::vector<std::uint32_t> seenHealth;seenHealth.clear();
   void *spawn=nullptr;
   // PlayerManagerClient adds a vptr before PlayerManagerBase; TList starts +8.
   Read(Global(SpawnManager),8,spawn);
-  while (spawn && seen.size()<4096 && seen.insert(spawn).second) {
+  while (spawn && seen.size()<4096) {
+    if(std::find(seen.begin(),seen.end(),spawn)!=seen.end())break;
+    seen.push_back(spawn);
     HudSpawn e; e.object=spawn;
-    // One checked copy avoids a separate process-memory call for every field.
-    std::array<BYTE,0x498> bytes{};
-    if (!Read(spawn,0,bytes)) break;
-    CaptureLifeSample(spawn,bytes,now);
+    // One checked copy avoids a separate process-memory call for every
+    // field. Copy the prefix covering actor (+0x101c) and race (+0xeb4)
+    // in that single read; fall back to the smaller copy plus separate
+    // reads if a spawn object is truncated at a page boundary.
+    std::array<BYTE,0x1028> bigBytes{};
+    const bool bigOk=Read(spawn,0,bigBytes);
+    std::array<BYTE,0x498> smallBytes{};
+    const BYTE* dataPtr=nullptr;
+    std::size_t dataSize=0;
+    if(bigOk){dataPtr=bigBytes.data();dataSize=bigBytes.size();}
+    else{
+      if(!Read(spawn,0,smallBytes))break;
+      dataPtr=smallBytes.data();dataSize=smallBytes.size();
+    }
+    CaptureLifeSample(spawn,dataPtr,now,inGame);
     auto field=[&]<class T>(std::size_t offset,T& out) {
-      static_assert(sizeof(T)<=0x498);
-      if (offset<=bytes.size()-sizeof(T)) std::memcpy(&out,bytes.data()+offset,sizeof(T));
+      if (offset+sizeof(T)<=dataSize) std::memcpy(&out,dataPtr+offset,sizeof(T));
     };
     void *next=nullptr; field(8,next); // vptr-adjusted TListNode::m_pNext.
     field(0x148,e.id); field(0x125,e.type);
@@ -1077,6 +1187,18 @@ void RefreshHudSpawns(ULONGLONG now) {
     field(0x2e4,e.hp); field(0x2dc,e.hpMax);
     field(0x494,e.mana); field(0x354,e.manaMax);
     field(0x1a0,e.stamina); field(0x3c4,e.staminaMax);
+    field(0x13c,e.height);
+    std::memcpy(e.name,dataPtr+0xa4,sizeof(e.name));
+    e.name[sizeof(e.name)-1]='\0';
+    // Cached at refresh rate so per-frame bar drawing needs one bulk
+    // actor read instead of several per-field reads per spawn.
+    if(bigOk){
+      std::memcpy(&e.actor,dataPtr+0x101c,sizeof(e.actor));
+      std::memcpy(&e.race,dataPtr+0xeb4,sizeof(e.race));
+    }else{
+      Read(spawn,0x101c,e.actor);
+      Read(spawn,0xeb4,e.race);
+    }
     if (e.id && e.type<=1 && std::isfinite(e.position.x) &&
         std::isfinite(e.position.y) && std::isfinite(e.position.z) && std::isfinite(e.heading)) {
       if (e.id==localId) {
@@ -1100,16 +1222,30 @@ void RefreshHudSpawns(ULONGLONG now) {
           effects.push_back(effect);
         }
       }
-      health.emplace(e.id,h);
+      // Update the persistent health map in place instead of rebuilding
+      // (and freeing) a fresh unordered_map of nodes every 100ms.
+      if(old!=previousHealth.end())old->second=h;else previousHealth.emplace(e.id,h);
+      seenHealth.push_back(e.id);
       hudSpawns.push_back(e);
     }
     spawn=next;
   }
-  previousHealth=std::move(health);
+  // Resolve pet ownership against the snapshot itself: only pets whose
+  // owner is a player get arrows (enemy/NPC pets are excluded).
+  for(auto& e:hudSpawns){
+    if(!e.owner)continue;
+    for(const auto& o:hudSpawns){
+      if(o.id==e.owner){e.ownerIsPlayer=(o.type==0);break;}
+    }
+  }
+  for(auto it=previousHealth.begin();it!=previousHealth.end();){
+    if(std::find(seenHealth.begin(),seenHealth.end(),it->first)==seenHealth.end())it=previousHealth.erase(it);else ++it;
+  }
+  spawnTick=GetTickCount64();
 }
-bool ScreenHead(void *spawn,const D3DMATRIX& vp,const D3DVIEWPORT9& view,float &x,float &y,float* depth=nullptr) {
-  Point p; float height=0;
-  if (!WorldPosition(spawn,p,height)) return false;
+bool ScreenHeadPoint(Point p,float height,const D3DMATRIX& vp,const D3DVIEWPORT9& view,float &x,float &y,float* depth=nullptr) {
+  if (!std::isfinite(p.x)||!std::isfinite(p.y)||!std::isfinite(p.z)||
+      !std::isfinite(height)||height<0||height>=1000) return false;
   p.z+=height+1.5f;
   float clip[4]{};
   for (int c=0;c<4;++c)
@@ -1121,36 +1257,82 @@ bool ScreenHead(void *spawn,const D3DMATRIX& vp,const D3DVIEWPORT9& view,float &
   if(depth)*depth=view.MinZ+nz*(view.MaxZ-view.MinZ);
   return true;
 }
+bool ScreenHead(void *spawn,const D3DMATRIX& vp,const D3DVIEWPORT9& view,float &x,float &y,float* depth=nullptr) {
+  Point p; float height=0;
+  if (!WorldPosition(spawn,p,height)) return false;
+  return ScreenHeadPoint(p,height,vp,view,x,y,depth);
+}
+
+// One bulk actor copy covers every field bar drawing needs per frame:
+// graphics position (+0x114), DPVS frame (+0x44), alpha (+0x48),
+// visibility flags (+0x13c) and model definition (+0x174).
+struct ActorFields {
+  void* definition=nullptr;
+  float alpha=0;
+  unsigned flags=0, visibleFrame=0;
+  Point position{};
+};
+bool ReadActorFields(void* actor,ActorFields& out){
+  if(!actor)return false;
+  std::array<BYTE,0x178> bytes{};
+  if(!Read(actor,0,bytes))return false;
+  auto field=[&]<class T>(std::size_t offset,T& value){std::memcpy(&value,bytes.data()+offset,sizeof(value));};
+  field(0x44,out.visibleFrame);field(0x48,out.alpha);field(0x114,out.position);
+  field(0x13c,out.flags);field(0x174,out.definition);
+  return true;
+}
 struct NpcVisibilityContext {unsigned frame=0,invisibleMask=0;bool ready=false;};
 NpcVisibilityContext ReadNpcVisibility(){
- NpcVisibilityContext out;auto graphics=GetModuleHandleA("EQGraphicsDX9.dll");if(!graphics)return out;
- // Audited RoF2 actor getters: definition +0x174, alpha +0x48,
- // IsInvisible uses actorData (+0xe0) flags +0x5c, and DPVS compares
- // actor +0x44 with the graphics engine's current visibility index.
- constexpr BYTE definition[]={0x8b,0x81,0x74,0x01,0,0,0xc3},alpha[]={0xd9,0x41,0x48,0xc3};
- BYTE def[7]{},a[4]{},dpvs[19]{},invisible[12]{};void* engine=nullptr;
- if(!Read(graphics,0x526b0,def)||std::memcmp(def,definition,7)||
-    !Read(graphics,0x56460,a)||std::memcmp(a,alpha,4)||
-    !Read(graphics,0x39f70,dpvs)||!Read(graphics,0xc4010,invisible))return out;
- constexpr BYTE dpvsHead[]={0x8b,0x41,0x44,0x8b,0x0d},dpvsTail[]={0x3b,0x81,0xe4,0xaf,0,0,0x0f,0x94,0xc0,0xc3};
- constexpr BYTE hiddenTail[]={0x85,0x41,0x5c,0x0f,0x95,0xc0,0xc3};
- std::uintptr_t engineStorage=0,maskStorage=0;
- std::memcpy(&engineStorage,dpvs+5,4);std::memcpy(&maskStorage,invisible+1,4);
- if(std::memcmp(dpvs,dpvsHead,5)||std::memcmp(dpvs+9,dpvsTail,10)||invisible[0]!=0xa1||
-    std::memcmp(invisible+5,hiddenTail,7)||engineStorage!=reinterpret_cast<std::uintptr_t>(graphics)+0x17910c||
-    maskStorage!=reinterpret_cast<std::uintptr_t>(graphics)+0x174ba4)return out;
+ NpcVisibilityContext out;
+ // Cache the validated code-derived storages after the first successful
+ // probe (the graphics DLL stays loaded); frame/mask values stay live.
+ // A failed probe is not cached, so it retries on the next call.
+ static std::uintptr_t engineStorage=0,maskStorage=0;
+ if(!engineStorage){
+  auto graphics=GetModuleHandleA("EQGraphicsDX9.dll");if(!graphics)return out;
+  // Audited RoF2 actor getters: definition +0x174, alpha +0x48,
+  // IsInvisible uses actorData (+0xe0) flags +0x5c, and DPVS compares
+  // actor +0x44 with the graphics engine's current visibility index.
+  constexpr BYTE definition[]={0x8b,0x81,0x74,0x01,0,0,0xc3},alpha[]={0xd9,0x41,0x48,0xc3};
+  BYTE def[7]{},a[4]{},dpvs[19]{},invisible[12]{};
+  if(!Read(graphics,0x526b0,def)||std::memcmp(def,definition,7)||
+     !Read(graphics,0x56460,a)||std::memcmp(a,alpha,4)||
+     !Read(graphics,0x39f70,dpvs)||!Read(graphics,0xc4010,invisible))return out;
+  constexpr BYTE dpvsHead[]={0x8b,0x41,0x44,0x8b,0x0d},dpvsTail[]={0x3b,0x81,0xe4,0xaf,0,0,0x0f,0x94,0xc0,0xc3};
+  constexpr BYTE hiddenTail[]={0x85,0x41,0x5c,0x0f,0x95,0xc0,0xc3};
+  std::uintptr_t foundEngine=0,foundMask=0;
+  std::memcpy(&foundEngine,dpvs+5,4);std::memcpy(&foundMask,invisible+1,4);
+  if(std::memcmp(dpvs,dpvsHead,5)||std::memcmp(dpvs+9,dpvsTail,10)||invisible[0]!=0xa1||
+     std::memcmp(invisible+5,hiddenTail,7)||foundEngine!=reinterpret_cast<std::uintptr_t>(graphics)+0x17910c||
+     foundMask!=reinterpret_cast<std::uintptr_t>(graphics)+0x174ba4)return out;
+  engineStorage=foundEngine;maskStorage=foundMask;
+ }
+ void* engine=nullptr;
  out.ready=Read(reinterpret_cast<void*>(engineStorage),0,engine)&&Read(engine,0xafe4,out.frame)&&
    Read(reinterpret_cast<void*>(maskStorage),0,out.invisibleMask)&&out.invisibleMask!=0;
  return out;
 }
-bool NpcModelVisible(void* spawn,const NpcVisibilityContext& visibility){
- void* actor=nullptr;void* definition=nullptr;float alpha=0;unsigned flags=0,visibleFrame=0;int race=0;
- return visibility.ready&&Read(spawn,0x101c,actor)&&actor&&Read(actor,0x174,definition)&&definition&&
-   Read(actor,0x48,alpha)&&std::isfinite(alpha)&&alpha>0&&Read(actor,0x13c,flags)&&
-   !(flags&visibility.invisibleMask)&&Read(actor,0x44,visibleFrame)&&visibleFrame==visibility.frame&&
+const std::unordered_map<void*,std::string>& TagTextsCached(){
+  static std::unordered_map<void*,std::string> cached;
+  static ULONGLONG cachedAt=0;
+  const auto now=GetTickCount64();
+  if(now-cachedAt>=16){cached=GetSpawnTagTexts();cachedAt=now;}
+  return cached;
+}
+const std::unordered_map<void*,float>& TagIconHeightsCached(){
+  static std::unordered_map<void*,float> cached;
+  static ULONGLONG cachedAt=0;
+  const auto now=GetTickCount64();
+  if(now-cachedAt>=16){cached=GetSpawnTagIconHeights();cachedAt=now;}
+  return cached;
+}
+bool NpcModelVisible(const HudSpawn& spawn,const ActorFields& actor,const NpcVisibilityContext& visibility){
+ return visibility.ready&&actor.definition&&
+   std::isfinite(actor.alpha)&&actor.alpha>0&&
+   !(actor.flags&visibility.invisibleMask)&&actor.visibleFrame==visibility.frame&&
    // Race 240 is Teleport Man / TPN_ACTORDEF: Nexus helpers report
    // visible DPVS/alpha and have a definition, but no visible body.
-   Read(spawn,0xeb4,race)&&race!=127&&race!=240;
+   spawn.race!=127&&spawn.race!=240;
 }
 void DrawOverheadBars(void *render,const D3DVIEWPORT9& view,const PlayerSnapshot& player,int pass=0,const NpcVisibilityContext* fixtureVisibility=nullptr) {
   if (!cfg.hpBars && !cfg.manaBars && !cfg.staminaBars) return;
@@ -1158,20 +1340,55 @@ void DrawOverheadBars(void *render,const D3DVIEWPORT9& view,const PlayerSnapshot
   if (!Read(render,0x16c0,vp)) return;
   auto state=GetClientState();
   void *target=state?state->GetTarget():nullptr;
-  const auto grouped=GroupPlayerIds();
+  const auto& grouped=GroupPlayerIds();
   const float s=cfg.scale;
   const auto visibility=fixtureVisibility?*fixtureVisibility:ReadNpcVisibility();
+  const auto& tagIconHeights=TagIconHeightsCached();
+  // Zooming the camera out reveals models beyond barRange from the
+  // character; extend the effective range by the camera's distance
+  // from the local player so their bars stay attached when zoomed out.
+  // (Both distances are Euclidean magnitudes, so the gameplay/graphics
+  // axis conventions involved need not match.)
+  float effectiveRange=cfg.barRange;
+  {
+    void* display=Global(addresses::Display);
+    void* camObj=nullptr;Point camPos{};
+    if(display&&Read(display,0x118,camObj)&&camObj&&Read(camObj,0xbc,camPos)&&
+       std::isfinite(camPos.x)&&std::isfinite(camPos.y)&&std::isfinite(camPos.z)){
+      for(const auto& s:hudSpawns){
+        if(s.id!=localId||!s.actor)continue;
+        ActorFields localFields;
+        if(ReadActorFields(s.actor,localFields)){
+          const float d=std::hypot(std::hypot(camPos.x-localFields.position.x,
+                                              camPos.y-localFields.position.y),
+                                   camPos.z-localFields.position.z);
+          if(std::isfinite(d))effectiveRange+=d;
+        }
+        break;
+      }
+    }
+  }
   for (const auto &e:hudSpawns) {
-    if((pass==1 && e.type==0)||(pass==2 && e.type!=0))continue;
-    if(e.type!=0 && !NpcModelVisible(e.object,visibility))continue;
+    // Pass 1 is the world pass (before native labels/UI), pass 2 is the
+    // overlay pass (after UI). Player bars follow the layer setting;
+    // NPC/pet bars always stay in the world pass. Pass 0 draws everything.
+    if((pass==1 && e.type==0 && cfg.playerBarsOverlay)||
+       (pass==2 && e.type!=0)||
+       (pass==2 && e.type==0 && !cfg.playerBarsOverlay))continue;
+    // Range/category filters first: the visibility test below costs
+    // several process-memory reads per NPC.
     if ((e.id==localId && !cfg.barSelf) ||
         (e.owner ? !cfg.barPets : e.type==0 ? !cfg.barPlayers : !cfg.barNpcs) ||
         (cfg.barsTargetOnly && e.object!=target) ||
-        std::hypot(std::hypot(e.position.x-player.x,e.position.y-player.y),e.position.z-player.z)>cfg.barRange)
+        std::hypot(std::hypot(e.position.x-player.x,e.position.y-player.y),e.position.z-player.z)>effectiveRange)
       continue;
     std::uint32_t actual=0;
+    if(!Read(e.object,0x148,actual)||actual!=e.id)continue;
+    ActorFields actorFields;
+    if(!ReadActorFields(e.actor,actorFields))continue;
+    if(e.type!=0 && !NpcModelVisible(e,actorFields,visibility))continue;
     float x=0,y=0,depth=0;
-    if (!Read(e.object,0x148,actual)||actual!=e.id||!ScreenHead(e.object,vp,view,x,y,&depth)) continue;
+    if(!ScreenHeadPoint(actorFields.position,e.height,vp,view,x,y,&depth))continue;
     canvas.Depth(e.type!=0,depth);
     const bool allowMana=cfg.manaBars && hud::ShowManaBar(e.type==0,e.id==localId,grouped.contains(e.id));
     const bool allowStamina=cfg.staminaBars && hud::ShowStaminaBar(e.type==0);
@@ -1179,7 +1396,30 @@ void DrawOverheadBars(void *render,const D3DVIEWPORT9& view,const PlayerSnapshot
     auto account=[&](int resource,bool enabled,int current,int maximum){if(enabled && hud::ResourceRatio(current,maximum)>=0){stack+=cfg.barHeights[resource]+gap;++rows;}};
     const int hpResource=e.type==0?0:3;
     account(hpResource,cfg.hpBars,e.hp,e.hpMax);account(1,allowMana,e.mana,e.manaMax);account(2,allowStamina,e.stamina,e.staminaMax);
-    if(rows)stack-=gap;y-=std::max(36.f,stack+2)*s;
+    if(rows)stack-=gap;
+    float lift=std::max(36.f,stack+2);
+    // Pet nameplates carry an extra "(owner's pet)" line under the
+    // (possibly >>bracketed<<) name; lift pet bars by one line so the
+    // bar clears both lines instead of crossing the owner caption.
+    if(e.owner && cfg.petOwnerNames)lift+=16.f;
+    // Bars stay visible on tagged spawns but never cover the tag icon:
+    // lift the stack above the icon's projected top (plus a small gap).
+    {
+      const auto iconIt=tagIconHeights.find(e.actor);
+      const float iconHeight=iconIt==tagIconHeights.end()?0:iconIt->second;
+      if(iconHeight>0){
+        const float topZ=actorFields.position.z+e.height+kTagIconBaseOffset+iconHeight;
+        float clip[4]{};
+        for(int c=0;c<4;++c)
+          clip[c]=actorFields.position.x*vp.m[0][c]+actorFields.position.y*vp.m[1][c]+topZ*vp.m[2][c]+vp.m[3][c];
+        if(std::isfinite(clip[1])&&std::isfinite(clip[3])&&clip[3]>0.01f){
+          const float topY=view.Y+(1.f-clip[1]/clip[3])*float(view.Height)*0.5f;
+          const float neededPx=(y-topY)+8.f;
+          if(neededPx>lift*s)lift=neededPx/s;
+        }
+      }
+    }
+    y-=lift*s;
     auto bar=[&](int resource,bool enabled,int value,int maximum,std::uint32_t color) {
       const float w=cfg.barWidths[resource]*s,h=cfg.barHeights[resource]*s;
       const float ratio=hud::ResourceRatio(value,maximum);
@@ -1201,6 +1441,25 @@ void DrawOverheadBars(void *render,const D3DVIEWPORT9& view,const PlayerSnapshot
     bar(2,cfg.staminaBars && hud::ShowStaminaBar(e.type==0),e.stamina,e.staminaMax,cfg.staminaColor);
   }
   canvas.Depth(false);
+}
+// Tag text rides with the tag icon: drawn in the larger font just
+// under the icon mesh in the world pass, instead of inside the
+// nameplate sprite where stacked lines overlap the name.
+void DrawTagTexts(void* render,const D3DVIEWPORT9& view){
+  const auto& texts=TagTextsCached();
+  if(texts.empty())return;
+  D3DMATRIX vp{};
+  if(!Read(render,0x16c0,vp))return;
+  for(const auto& e:hudSpawns){
+    if(e.type!=1)continue;
+    const auto it=texts.find(e.actor);
+    if(it==texts.end())continue;
+    ActorFields actorFields;
+    if(!ReadActorFields(e.actor,actorFields))continue;
+    float x=0,y=0;
+    if(!ScreenHeadPoint(actorFields.position,e.height,vp,view,x,y))continue;
+    canvas.Text(x,y+4.f*cfg.scale,it->second,0xffffffffu,2,cfg.scale,true);
+  }
 }
 void LoadMap(const std::string &name) {
   map = {};
@@ -1243,11 +1502,14 @@ void PublishExternalMap(const PlayerSnapshot& player,bool force) {
   out.player={player.x,player.y,player.z}; out.heading=player.heading;
   out.arrowScale=cfg.arrowScale;out.layers=cfg.layers;out.labels=cfg.labels;
   out.autoZ=cfg.autoZ;out.above=float(cfg.above);out.below=float(cfg.below);
-  auto group=GroupPlayerIds();
+  const auto& group=GroupPlayerIds();
+  const auto& raidNames=RaidPlayerNames();
   for (const auto& e:hudSpawns) {
     if (e.id==localId) continue;
     const bool pet=e.owner!=0;
-    if (pet?!cfg.pets:(e.type!=0 || (!cfg.players && !(cfg.group && group.contains(e.id))))) continue;
+    if (pet ? (!cfg.pets || !e.ownerIsPlayer)
+            : (e.type!=0 || (!cfg.players && !(cfg.group && group.contains(e.id)) &&
+                              !(cfg.raid && raidNames.contains(e.name))))) continue;
     out.markers.push_back({{-e.position.x,-e.position.y,e.position.z},e.heading,
       pet?0xffc9a477u:hud::PlayerArrowColor(e.id)});
   }
@@ -1257,8 +1519,13 @@ void DrawZone(float cx, float cy, float radius, float range,
               const PlayerSnapshot &player, bool rotating, bool circle,
               float halfW = 0, float halfH = 0) {
   const Point me{player.x, player.y, player.z};
+  // Precompute the rotation once per frame instead of cos/sin per map line.
+  const float projScale = radius / std::max(range, 1.f);
+  const float projAngle = rotating ? player.heading * 2 * hud::Pi / 512.f : 0;
+  const float projCos = std::cos(projAngle), projSin = std::sin(projAngle);
   auto project = [&](Point p) {
-    return hud::ProjectMap(p, me, player.heading, radius, range, rotating);
+    float px = (p.x + me.x) * projScale, py = (p.y + me.y) * projScale;
+    return Point{px * projCos - py * projSin, px * projSin + py * projCos, p.z};
   };
   auto clip = [&](Point &a, Point &b) {
     return circle ? hud::ClipCircle(a, b, radius)
@@ -1268,6 +1535,42 @@ void DrawZone(float cx, float cy, float radius, float range,
     return circle ? std::hypot(p.x, p.y) < radius - 5
                   : std::fabs(p.x) < halfW - 5 && std::fabs(p.y) < halfH - 5;
   };
+  // Cache the static line/label vertices keyed by the quantized view
+  // (position step chosen so a cache step is sub-pixel at this range).
+  // Player/pet arrows below are drawn live and are not cached.
+  struct ZoneCache {
+    bool valid=false;
+    float cx=0,cy=0,radius=0,range=0,halfW=0,halfH=0,scale=0;
+    long long qx=0,qy=0,qz=0;
+    int headingQ=0,layers=0,above=0,below=0;
+    bool rotating=false,circle=false,labels=false,autoZ=false;
+    std::string zone;
+    std::size_t lineCount=0,labelCount=0;
+    std::vector<Vertex> vertices;
+  };
+  static ZoneCache zoneCache;
+  const float posStep=std::max(range/150.f,0.5f);
+  const long long qx=std::llround(player.x/posStep);
+  const long long qy=std::llround(player.y/posStep);
+  const long long qz=std::llround(player.z/5.f);
+  const int headingQ=rotating?int(std::llround(player.heading)):0;
+  const bool cacheHit=zoneCache.valid&&zoneCache.cx==cx&&zoneCache.cy==cy&&
+    zoneCache.radius==radius&&zoneCache.range==range&&
+    zoneCache.halfW==halfW&&zoneCache.halfH==halfH&&zoneCache.scale==cfg.scale&&
+    zoneCache.qx==qx&&zoneCache.qy==qy&&zoneCache.qz==qz&&
+    zoneCache.headingQ==headingQ&&zoneCache.layers==cfg.layers&&
+    zoneCache.above==cfg.above&&zoneCache.below==cfg.below&&
+    zoneCache.rotating==rotating&&zoneCache.circle==circle&&
+    zoneCache.labels==cfg.labels&&zoneCache.autoZ==cfg.autoZ&&
+    zoneCache.zone==mapZone&&zoneCache.lineCount==map.lines.size()&&
+    zoneCache.labelCount==map.labels.size();
+  const std::size_t vertsBegin=canvas.VertexCount();
+  const unsigned flushesBegin=canvas.FlushCount();
+  bool cached=false;
+  if(cacheHit){
+    canvas.AppendCachedVertices(zoneCache.vertices);
+    cached=true;
+  } else {
   for (const auto &l : map.lines) {
     if (!(cfg.layers & (1 << l.layer)))
       continue;
@@ -1295,7 +1598,27 @@ void DrawZone(float cx, float cy, float radius, float range,
                   Alpha((l.color & 0xffffff) ? l.color : TextColor, alpha), 0,
                   cfg.scale, true);
     }
-  const auto groupIds=GroupPlayerIds();
+  } // else (cache miss: lines/labels drawn above)
+  if(!cached){
+    if(canvas.FlushCount()==flushesBegin&&canvas.VertexCount()>=vertsBegin){
+      zoneCache={};
+      zoneCache.valid=true;zoneCache.cx=cx;zoneCache.cy=cy;
+      zoneCache.radius=radius;zoneCache.range=range;
+      zoneCache.halfW=halfW;zoneCache.halfH=halfH;zoneCache.scale=cfg.scale;
+      zoneCache.qx=qx;zoneCache.qy=qy;zoneCache.qz=qz;
+      zoneCache.headingQ=headingQ;zoneCache.layers=cfg.layers;
+      zoneCache.above=cfg.above;zoneCache.below=cfg.below;
+      zoneCache.rotating=rotating;zoneCache.circle=circle;
+      zoneCache.labels=cfg.labels;zoneCache.autoZ=cfg.autoZ;
+      zoneCache.zone=mapZone;zoneCache.lineCount=map.lines.size();
+      zoneCache.labelCount=map.labels.size();
+      zoneCache.vertices=canvas.ExtractVertices(vertsBegin);
+    }else{
+      zoneCache.valid=false;
+    }
+  }
+  const auto& groupIds=GroupPlayerIds();
+  const auto& raidNames=RaidPlayerNames();
   auto arrow=[&](Point p,float heading,std::uint32_t color,float size) {
     auto v=hud::HeadingArrow({cx+p.x,cy+p.y},heading-(rotating?player.heading:0),size);
     canvas.Tri(canvas.V(v[0].x,v[0].y,color),canvas.V(v[1].x,v[1].y,color),canvas.V(v[2].x,v[2].y,color));
@@ -1303,7 +1626,9 @@ void DrawZone(float cx, float cy, float radius, float range,
   for (const auto &e:hudSpawns) {
     if (e.id==localId) continue;
     const bool pet=e.owner!=0;
-    if (pet ? !cfg.pets : (e.type!=0 || (!cfg.players && !(cfg.group && groupIds.contains(e.id))))) continue;
+    if (pet ? (!cfg.pets || !e.ownerIsPlayer)
+            : (e.type!=0 || (!cfg.players && !(cfg.group && groupIds.contains(e.id)) &&
+                              !(cfg.raid && raidNames.contains(e.name))))) continue;
     auto p=project({-e.position.x,-e.position.y,e.position.z});
     if (!pointInside(p)) continue;
     auto color=pet ? 0xffc9a477u : hud::PlayerArrowColor(e.id);
@@ -1376,17 +1701,13 @@ void DrawFullMap(const PlayerSnapshot &player, const D3DVIEWPORT9 &view) {
         h = std::min(580.f * s, float(view.Height) - 40),
         x = (view.Width - w) / 2, y = (view.Height - h) / 2;
   fullMapBounds = {x, y, w, h, 0};
-  canvas.Rect(x, y, w, h, 0xf20d1015);
-  canvas.Line(x, y, x + w, y, Accent, 2);
-  canvas.Text(x + 16, y + 8, zoneName, TextColor, 1, s);
-  canvas.Text(x + w - 20, y + 8, "X", Danger, 1, s);
+  // Fully transparent expanded map: no panel, border or captions, just
+  // the zone lines/labels and arrows over the game view. The invisible
+  // close button area (top-right) and Escape still close it.
   buttons.push_back({x + w - 40, y, 40, 32 * s, 40});
   DrawZone(x + w / 2, y + h / 2 + 12 * s, std::min(w, h) / 2 - 30 * s,
            hud::MapRanges[cfg.zoom] * 2, player, false, false, w / 2 - 14 * s,
            h / 2 - 42 * s);
-  canvas.Text(x + w / 2, y + h - 24 * s,
-              "Hold minimap: preview   Double-click and hold: move", 0xffa8b8cc, 0, s,
-              true);
 }
 void DrawMenu(const D3DVIEWPORT9 &view) {
   const float s=std::min(cfg.scale,std::max(.5f,(float(view.Height)-20)/600.f));
@@ -1428,7 +1749,8 @@ void DrawMenu(const D3DVIEWPORT9 &view) {
   if (menuPage==0) {
     row("Show minimap",cfg.minimap,4); row("Rotate with player",cfg.rotate,5);
     row("Auto Z fade",cfg.autoZ,6); row("All player arrows",cfg.players,42);
-    row("Pet arrows (light brown)",cfg.pets,43); row("Show group player arrows",cfg.group,7);
+    row("Friendly pet arrows",cfg.pets,43); row("Show group player arrows",cfg.group,7);
+    row("Show raid player arrows",cfg.raid,37);
     row("Map labels (expanded map)",cfg.labels,21);
     for (int i=0;i<4;++i) { auto label="Layer "+std::to_string(i); row(label.c_str(),cfg.layers&(1<<i),30+i); }
     adjust("Auto Z above: "+std::to_string(cfg.above),19,18);
@@ -1456,6 +1778,7 @@ void DrawMenu(const D3DVIEWPORT9 &view) {
     row("Player bars",cfg.barPlayers,47); row("NPC bars",cfg.barNpcs,48);
     row("Pet bars",cfg.barPets,49); row("My own bars",cfg.barSelf,50);
     row("Target only",cfg.barsTargetOnly,51);
+    adjust(std::string("All player bars layer: ")+(cfg.playerBarsOverlay?"Over UI":"Under UI"),215,215);
     adjust("Maximum distance: "+std::to_string(int(cfg.barRange)),52,53);
     const char* resources[]={"Player HP","Mana","Stamina","NPC HP"};
     adjust(std::string("Edit bar: ")+resources[barEdit],210,211);
@@ -1571,10 +1894,14 @@ void DrawEffects(void *render, const D3DVIEWPORT9 &viewport, ULONGLONG now) {
     return;
   std::erase_if(effects, [&](const auto &e) { return e.Life(now) >= 1; });
   for (const auto &e : effects) {
-    auto target=Spawn(e.target);
+    // Resolve through the 100ms spawn snapshot instead of a native
+    // GetSpawnById call per effect per frame. Effects for spawns not
+    // yet in the snapshot appear within one refresh interval.
+    void* target=nullptr;
+    for (const auto& s : hudSpawns)
+      if (s.id==e.target && reinterpret_cast<std::uintptr_t>(s.object)==e.identity) { target=s.object; break; }
     float x=0,y=0;
-    if (reinterpret_cast<std::uintptr_t>(target)!=e.identity ||
-        !ScreenHead(target,vp,viewport,x,y)) continue;
+    if (!target || !ScreenHead(target,vp,viewport,x,y)) continue;
     x+=e.x; y+=e.y-e.Rise(now);
     auto color = e.healing ? 0xff35ef69 : e.target == localId ? 0xffff5757
                  : e.critical        ? 0xffffcc5c
@@ -1674,6 +2001,12 @@ bool FocusedWindowEditsText(void* focusedWindow,bool& editing){
  return true;
 }
 void PollHudGamepad(){
+  // PollGamepad itself throttles hardware polls to 16ms; skip its
+  // chat/focus pre-reads on the redundant second call per frame too.
+  static ULONGLONG lastPollHud=0;
+  const auto pollNow=GetTickCount64();
+  if(lastPollHud&&pollNow-lastPollHud<16)return;
+  lastPollHud=pollNow;
   bool chat=true;int chatMode=0;void* manager=nullptr;void* focusedWindow=nullptr;
   const bool ready=InGame() && Global(LocalPC)!=nullptr;
   // Native GetFocusWnd (0x875eb0) reads +0x64. ManagerMode +0xa4 is
@@ -1766,6 +2099,12 @@ void __fastcall RightHook(void *self, void *, int x, int y) {
     originalRight(self, x, y);
 }
 void __fastcall CameraHook(void *camera, void *) {
+  // With camera enhancements off (and no owned FOV to restore) the hook
+  // only needs to call through; skip its per-frame memory reads.
+  if (!cfg.camera && !ownedFov) {
+    if (originalCamera) originalCamera(camera);
+    return;
+  }
   void *activeCamera = nullptr;
   const bool active = Read(Global(addresses::Display), 0x118, activeCamera) &&
                       activeCamera == camera;
@@ -1912,21 +2251,49 @@ void TickHudHooks() {
                            reinterpret_cast<void **>(&originalCamera)))
     lastError = "Camera matrix hook unavailable";
 }
-void DrawHudWorldBars(IDirect3DDevice9* device,void* render){
+// Player snapshot shared by the world-bar and overlay passes in the
+// same frame (16ms cache): position/heading/name reads otherwise run
+// twice per frame.
+bool CachedPlayerSnapshot(PlayerSnapshot& out){
+  static ULONGLONG cachedAt=0;
+  static PlayerSnapshot cached;
+  static bool valid=false;
+  const auto now=GetTickCount64();
+  if(valid&&now-cachedAt<16){out=cached;return true;}
+  const auto* state=GetClientState();
+  if(!state||!state->GetPlayerSnapshot(cached))return false;
+  valid=true;cachedAt=now;out=cached;
+  return true;
+}
+// Zone identity changes only on zone transitions; cache the snapshot
+// (three string reads) for 250ms instead of rebuilding it every frame.
+bool CachedZoneSnapshot(ZoneSnapshot& out){
+  static ULONGLONG cachedAt=0;
+  static ZoneSnapshot cached;
+  static bool valid=false;
+  const auto now=GetTickCount64();
+  if(valid&&now-cachedAt<250){out=cached;return true;}
+  const auto* state=GetClientState();
+  if(!state||!state->GetZoneSnapshot(cached))return false;
+  valid=true;cachedAt=now;out=cached;
+  return true;
+}
+void DrawHudWorldBars(IDirect3DDevice9* device,void* render,IDirect3DStateBlock9* outerSaved){
   if(!InGame()||!device)return;
   Guard guard;
   auto state=GetClientState();PlayerSnapshot player;
-  if(!state||!state->GetPlayerSnapshot(player)||!player.positionValid)return;
+  if(!state||!CachedPlayerSnapshot(player)||!player.positionValid)return;
   Read(state->GetLocalPlayer(),0x148,localId);
   RefreshHudSpawns(GetTickCount64());
-  IDirect3DStateBlock9* saved=nullptr;
-  if(FAILED(device->CreateStateBlock(D3DSBT_ALL,&saved)))return;
-  if(FAILED(saved->Capture())){saved->Release();return;}
+  if(!cfg.hpBars && !cfg.manaBars && !cfg.staminaBars && TagTextsCached().empty())return;
+  IDirect3DStateBlock9* saved=outerSaved;
+  bool ownSaved=false;
+  if(!saved){saved=CaptureDeviceStateBlock(device);if(!saved)return;ownSaved=true;}
   D3DVIEWPORT9 view{};
   if(SUCCEEDED(device->GetViewport(&view))&&canvas.Init(device)){
-    canvas.Begin();DrawOverheadBars(render,view,player,1);canvas.Flush();
+    canvas.Begin();DrawOverheadBars(render,view,player,1);DrawTagTexts(render,view);canvas.Flush();
   }
-  saved->Apply();saved->Release();
+  if(ownSaved)saved->Apply();
 }
 void DrawHudOverlay(IDirect3DDevice9 *device, void *render) {
   TickInstanceGate();
@@ -1939,8 +2306,8 @@ void DrawHudOverlay(IDirect3DDevice9 *device, void *render) {
   const auto *state = GetClientState();
   PlayerSnapshot player;
   ZoneSnapshot zone;
-  if (!state || !state->GetPlayerSnapshot(player) || !player.positionValid ||
-      !player.headingValid || !state->GetZoneSnapshot(zone) ||
+  if (!state || !CachedPlayerSnapshot(player) || !player.positionValid ||
+      !player.headingValid || !CachedZoneSnapshot(zone) ||
       !zone.shortNameValid)
     return;
   Read(state->GetLocalPlayer(), 0x148, localId);
@@ -1960,33 +2327,35 @@ void DrawHudOverlay(IDirect3DDevice9 *device, void *render) {
   if (mapZone != zone.shortName)
     LoadMap(zone.shortName);
   PublishExternalMap(player);
-  D3DDEVICE_CREATION_PARAMETERS creation{};
-  if (SUCCEEDED(device->GetCreationParameters(&creation)) &&
-      creation.hFocusWindow && window != creation.hFocusWindow) {
-    window = creation.hFocusWindow;
-    SetLastError(0);
-    auto previous = SetWindowLongPtrW(window, GWLP_WNDPROC,
-                                      reinterpret_cast<LONG_PTR>(&HudWndProc));
-    if (previous)
-      previousWndProc = reinterpret_cast<WNDPROC>(previous);
-    else
-      window = nullptr;
+  if (!window) {
+    // Creation parameters are immutable for a device; only query them
+    // until the focus window is hooked (retry while that keeps failing).
+    D3DDEVICE_CREATION_PARAMETERS creation{};
+    if (SUCCEEDED(device->GetCreationParameters(&creation)) &&
+        creation.hFocusWindow) {
+      window = creation.hFocusWindow;
+      SetLastError(0);
+      auto previous = SetWindowLongPtrW(window, GWLP_WNDPROC,
+                                        reinterpret_cast<LONG_PTR>(&HudWndProc));
+      if (previous)
+        previousWndProc = reinterpret_cast<WNDPROC>(previous);
+      else
+        window = nullptr;
+    }
   }
   if (window) {
     GetCursorPos(&mouse);
     ScreenToClient(window, &mouse);
   }
-  IDirect3DStateBlock9 *saved = nullptr;
-  if (FAILED(device->CreateStateBlock(D3DSBT_ALL, &saved)))
+  if (!cfg.minimap && !menu && !fullMap && !mapGesture.preview &&
+      !cfg.floating && !cfg.hpBars && !cfg.manaBars && !cfg.staminaBars)
     return;
-  if (FAILED(saved->Capture())) {
-    saved->Release();
+  IDirect3DStateBlock9 *saved = CaptureDeviceStateBlock(device);
+  if (!saved)
     return;
-  }
   D3DVIEWPORT9 viewport{};
   if (FAILED(device->GetViewport(&viewport)) || !canvas.Init(device)) {
     lastError = "HUD font atlas or viewport unavailable";
-    saved->Release();
     return;
   }
   canvas.Begin();
@@ -2004,12 +2373,11 @@ void DrawHudOverlay(IDirect3DDevice9 *device, void *render) {
     DrawMenu(viewport);
   canvas.Flush();
   saved->Apply();
-  saved->Release();
 }
 void RemoveHudSpawn(std::uint32_t id,void* object) {
   if (!id) return;
   Guard guard;
-  if(object){std::array<BYTE,0x498> bytes{};if(Read(object,0,bytes))CaptureLifeSample(object,bytes,GetTickCount64());}
+  if(object){std::array<BYTE,0x498> bytes{};if(Read(object,0,bytes))CaptureLifeSample(object,bytes.data(),GetTickCount64(),InGame());}
   ForgetLifeSpawn(id);
   previousHealth.erase(id);
   std::erase_if(hudSpawns,[&](const auto& e){ return e.id==id; });

@@ -84,6 +84,9 @@ int main()
     Check(HandleHudCommand("/minimap on", hudReply) && !hudReply.empty(), "Unavailable HUD reports failure without reading client memory");
     Check(HandleHudCommand("/gusto bank", hudReply) && hudReply.find("disabled") != std::string::npos,
         "Bank status reports unavailable hooks without native memory access");
+    Check(SpawnTagIconHeight(nullptr)==0.f, "No tag icon height for a null actor before client validation");
+    Check(GetSpawnTagTexts().empty(), "No tag icon texts before client validation");
+    Check(GetSpawnTagIconHeights().empty(), "No tag icon heights before client validation");
     TickHudHooks();
     TickTags();
     Check(GetActorTagText(nullptr).empty(), "Ignore tags before client validation");

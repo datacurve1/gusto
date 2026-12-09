@@ -120,7 +120,9 @@ namespace gusto::client::rof2
 
             const auto address = base + offset;
 
-            for (std::size_t i = 0; i < N; ++i)
+            // Copy in whole VM-region chunks: one VirtualQuery per region
+            // instead of one per character.
+            for (std::size_t i = 0; i < N;)
             {
                 if (i >
                     std::numeric_limits<std::uintptr_t>::max() - address)
@@ -129,17 +131,53 @@ namespace gusto::client::rof2
                 const auto* source =
                     reinterpret_cast<const void*>(address + i);
 
-                char value = '\0';
+                MEMORY_BASIC_INFORMATION info{};
 
-                if (!IsReadableRange(source, sizeof(value)))
+                if (!VirtualQuery(source, &info, sizeof(info)) ||
+                    info.State != MEM_COMMIT ||
+                    (info.Protect & (PAGE_NOACCESS | PAGE_GUARD)))
                     return false;
 
-                std::memcpy(&value, source, sizeof(value));
+                const DWORD protection = info.Protect & 0xFF;
+                const bool readable =
+                    protection == PAGE_READONLY ||
+                    protection == PAGE_READWRITE ||
+                    protection == PAGE_WRITECOPY ||
+                    protection == PAGE_EXECUTE_READ ||
+                    protection == PAGE_EXECUTE_READWRITE ||
+                    protection == PAGE_EXECUTE_WRITECOPY;
 
-                destination[i] = value;
+                if (!readable)
+                    return false;
 
-                if (value == '\0')
-                    return true;
+                const auto regionBase =
+                    reinterpret_cast<std::uintptr_t>(info.BaseAddress);
+
+                if (info.RegionSize >
+                    std::numeric_limits<std::uintptr_t>::max() - regionBase)
+                    return false;
+
+                const auto regionEnd =
+                    regionBase + static_cast<std::uintptr_t>(info.RegionSize);
+
+                if (regionEnd <= address + i)
+                    return false;
+
+                const std::size_t chunk = static_cast<std::size_t>(
+                    (std::min)(regionEnd, address + N) - (address + i));
+
+                if (!chunk)
+                    return false;
+
+                std::memcpy(destination + i, source, chunk);
+
+                for (std::size_t j = 0; j < chunk; ++j)
+                {
+                    if (destination[i + j] == '\0')
+                        return true;
+                }
+
+                i += chunk;
             }
 
             destination[0] = '\0';

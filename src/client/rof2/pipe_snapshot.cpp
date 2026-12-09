@@ -8,6 +8,7 @@
 #include "gusto/third_party/json.hpp"
 #include <algorithm>
 #include <array>
+#include <cstring>
 #include <cmath>
 #include <sstream>
 #include <unordered_map>
@@ -32,7 +33,22 @@ std::string Utf8(std::string_view text){
 }
 std::string Name(const void* ptr,std::size_t off){std::array<char,64> text{};if(!Read(ptr,off,text))return {};text.back()=0;return Utf8(text.data());}
 std::optional<PipeEntity> Entity(void* ptr){
- PipeEntity e;if(!Read(ptr,0x148,e.id)||!e.id)return {};
+ PipeEntity e;
+ // One bulk copy covers every field (through cls at +0xeb8); fall back
+ // to per-field reads if the object is truncated at a page boundary.
+ std::array<BYTE,0xEC0> bytes{};
+ if(Read(ptr,0,bytes)){
+  auto field=[&]<class T>(std::size_t off,T& v){std::memcpy(&v,bytes.data()+off,sizeof(v));};
+  field(0x148,e.id);if(!e.id)return {};
+  char text[64]{};std::memcpy(text,bytes.data()+0xa4,sizeof(text));text[63]='\0';e.name=Utf8(text);
+  field(0x2e4,e.hp);field(0x2dc,e.maxHP);
+  BYTE byte=0;field(0x250,byte);e.level=byte;field(0x125,byte);e.type=byte;field(0xeb8,byte);e.cls=byte;
+  field(0xeb4,e.race);
+  field(0x68,e.x);field(0x64,e.y);field(0x6c,e.z);field(0x80,e.heading);
+  e.position=std::isfinite(e.x)&&std::isfinite(e.y)&&std::isfinite(e.z)&&std::isfinite(e.heading);
+  return e;
+ }
+ if(!Read(ptr,0x148,e.id)||!e.id)return {};
  e.name=Name(ptr,0xa4);Read(ptr,0x2e4,e.hp);Read(ptr,0x2dc,e.maxHP);
  BYTE byte=0;if(Read(ptr,0x250,byte))e.level=byte;if(Read(ptr,0x125,byte))e.type=byte;
  if(Read(ptr,0xeb8,byte))e.cls=byte;Read(ptr,0xeb4,e.race);
@@ -62,13 +78,36 @@ void Snapshot(){
   m.rank=leader?"Raid Leader":groupLeader?"Group Leader":"";roster.push_back(m);
  }
  // Resolve pet and raid members by walking only while a consumer needs a snapshot.
- std::unordered_map<std::string,PipeEntity> byName;std::unordered_set<void*> seen;
+ // One bulk copy per spawn (next/id/name all lie in the first 0x498 bytes)
+ // instead of a full Entity() read for every spawn in the zone.
+ std::unordered_map<std::string_view,int> rosterByName;
+ for(int i=0;i<int(roster.size());++i)rosterByName.emplace(roster[i].entity.name,i);
+ std::vector<PipeEntity> matched(roster.size());
+ std::vector<char> hasMatched(roster.size(),0);
+ static thread_local std::vector<void*> seen;seen.clear();
  void* spawn=nullptr;if(s.pet || !roster.empty())Read(Global(0xe641d0),8,spawn);
- while(spawn && seen.size()<8192 && seen.insert(spawn).second){
-  if(auto e=Entity(spawn)){if(e->id==s.pet)s.petEntity=*e;if(!roster.empty())byName.emplace(e->name,*e);}
-  void* next=nullptr;if(!Read(spawn,8,next))break;spawn=next;
+ while(spawn && seen.size()<8192){
+  if(std::find(seen.begin(),seen.end(),spawn)!=seen.end())break;
+  seen.push_back(spawn);
+  std::array<BYTE,0x498> bytes{};
+  void* next=nullptr;
+  if(!Read(spawn,0,bytes)){if(!Read(spawn,8,next))break;spawn=next;continue;}
+  std::memcpy(&next,bytes.data()+8,sizeof(next));
+  std::uint32_t id=0;std::memcpy(&id,bytes.data()+0x148,sizeof(id));
+  if(id && s.pet && id==s.pet){if(auto e=Entity(spawn))s.petEntity=*e;}
+  if(id && !rosterByName.empty()){
+   const char* raw=reinterpret_cast<const char*>(bytes.data()+0xa4);
+   const char* nul=static_cast<const char*>(std::memchr(raw,'\0',64));
+   if(nul){
+    auto found=rosterByName.find(std::string_view(raw,std::size_t(nul-raw)));
+    if(found!=rosterByName.end() && !hasMatched[found->second]){
+     if(auto e=Entity(spawn)){matched[found->second]=*e;hasMatched[found->second]=1;}
+    }
+   }
+  }
+  spawn=next;
  }
- for(auto& m:roster){if(auto found=byName.find(m.entity.name);found!=byName.end())m.entity=found->second;s.raid.push_back(m);}
+ for(int i=0;i<int(roster.size());++i){auto& m=roster[i];if(hasMatched[i])m.entity=matched[i];s.raid.push_back(m);}
  for(const auto& [type,data]:BuildPipeMessages(s,options.verbose))Publish(static_cast<PipeType>(type),data);
 }
 }
@@ -81,7 +120,12 @@ void TickPipes(){
  if(!options.enabled || !validation.IsValidFor(module) || GetInitializationStatus()!=InitializationStatus::Ready)return;
  try{
   if(!started)started=server.Start(L"\\\\.\\pipe\\gusto_"+std::to_wstring(GetCurrentProcessId()));
-  if(!started)return;server.Tick();
+  if(!started)return;
+   static ULONGLONG lastTick=0;
+   const auto tickNow=GetTickCount64();
+   if(lastTick&&tickNow-lastTick<16)return;
+   lastTick=tickNow;
+   server.Tick();
   if(options.zealAlias && !zealStarted)zealStarted=zealServer.Start(L"\\\\.\\pipe\\zeal_"+std::to_wstring(GetCurrentProcessId()));
   if(zealStarted)zealServer.Tick();
   auto now=GetTickCount64();

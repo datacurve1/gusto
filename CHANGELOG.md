@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+- Add adjustable player-bar layer (under/over native UI; under by default) covering all player bar stacks, and extend bar range by camera zoom distance so bars stay attached when zoomed out.
+- Draw tag text with the tag icon (larger font, under the icon) instead of inside the nameplate sprite; lift bar stacks above tag icons so bars never cover them. Pet bars clear the owner-name line.
+- Make the expanded map fully transparent (zone lines/labels/arrows only, no panel or captions).
+- Add raid-player map arrows (client raid roster by name, cached) and exclude enemy/NPC pets from map arrows (friendly pets only).
+- Lower the remote heal-float threshold from 5% to 2% of maximum HP.
+- Performance: completion-based spawn/nameplate sweeps, cached InGame/zone/group/raid/tag snapshots, minimap vertex caching, bulk spawn/actor/pipe reads, reused D3D state blocks merged to one world-pass capture, throttled gamepad/pipe/UI-cleanup polling, batched string reads, and atomic client-state lookups.
+
 ## 1.1.0-beta.3 — 2026-11-10
 
 - Hide HP bars for race 240 (Teleport Man / TPN_ACTORDEF) placeholder NPCs. Read-only live Nexus diagnostics identified Scion, Mystic Voice, spire and trap helpers that reported visible actor state despite having no visible body.

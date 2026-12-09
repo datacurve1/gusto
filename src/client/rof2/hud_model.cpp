@@ -72,8 +72,9 @@ Point ProjectMap(Point p, Point player, float heading, float radius,
                  float range, bool rotate) {
   float x = (p.x + player.x) * radius / std::max(range, 1.f),
         y = (p.y + player.y) * radius / std::max(range, 1.f);
-  const float a = rotate ? heading * 2 * Pi / 512.f : 0, cs = std::cos(a),
-              sn = std::sin(a);
+  if (!rotate)
+    return {x, y, p.z};
+  const float a = heading * 2 * Pi / 512.f, cs = std::cos(a), sn = std::sin(a);
   return {x * cs - y * sn, x * sn + y * cs, p.z};
 }
 bool ClipCircle(Point &a, Point &b, float r) {
@@ -173,6 +174,24 @@ std::string AttackNameplate(std::string_view base,bool attack) {
   if (split!=base.npos) result+=base.substr(split);
   return result;
 }
+std::string StripTagText(std::string_view base,std::string_view tag) {
+  // Tag text is drawn with the tag icon, not in the nameplate sprite
+  // (stacked sprite lines overlap the name). Strip every legacy form
+  // in which it was embedded in the sprite text.
+  if (tag.empty())
+    return std::string(base);
+  auto text=base;
+  const std::string prefix=std::string(tag)+"\n";
+  const std::string inlinePrefix=std::string(tag)+" ";
+  if (text.starts_with(prefix))
+    text.remove_prefix(prefix.size());
+  else if (text.starts_with(inlinePrefix))
+    text.remove_prefix(inlinePrefix.size());
+  const std::string suffix=" "+std::string(tag);
+  if (text.size()>suffix.size() && text.ends_with(suffix))
+    text.remove_suffix(suffix.size());
+  return std::string(text);
+}
 float ArrowScaleFromSlider(float x,float left,float width) {
   if (!std::isfinite(x)||!std::isfinite(left)||!std::isfinite(width)||width<=0) return 1;
   return .5f+std::clamp((x-left)/width,0.f,1.f)*2.5f;
@@ -218,8 +237,10 @@ HealingGain DetectHealing(const HealthSample &a, const HealthSample &b) {
   if (b.self) return {b.current-a.current, false};
   const int delta = int((std::int64_t(b.current)*100)/b.maximum -
                         (std::int64_t(a.current)*100)/a.maximum);
-  // Zeal suppresses small remote-player/pet changes that can be regeneration.
-  if (delta <= 0 || ((b.player || b.pet) && delta < 5)) return {};
+  // Suppress sub-2% remote-player/pet changes that can be regeneration.
+  // (Zeal uses 5% on its HP-update packets; with 100ms snapshots a real
+  // heal that moves a large pool by 2-4% is otherwise invisible.)
+  if (delta <= 0 || ((b.player || b.pet) && delta < 2)) return {};
   return {delta, true};
 }
 bool MinimapGesture::Press(float x, float y, std::uint64_t now,

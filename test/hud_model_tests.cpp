@@ -103,10 +103,10 @@ int main() {
   Check(DetectHealing(hp,next).amount==0,"max HP changes are not healing");
   next=hp; next.current=30;
   Check(DetectHealing(hp,next).amount==0,"damage cannot produce a heal float");
-  hp.player=true; next=hp; next.current=44;
-  Check(DetectHealing(hp,next).amount==0,"suppress small remote-player regen");
-  next.current=45;
-  Check(DetectHealing(hp,next).amount==5,"remote player heal at threshold");
+  hp.player=true; next=hp; next.current=41;
+  Check(DetectHealing(hp,next).amount==0,"suppress sub-2% remote-player regen");
+  next.current=42;
+  Check(DetectHealing(hp,next).amount==2,"remote player heal at threshold");
   hp.self=true; hp.maximum=10000; hp.current=5000; next=hp; next.current=6000;
   gain=DetectHealing(hp,next);
   Check(gain.amount==1000 && !gain.percent,"self healing uses real hit points");
@@ -153,6 +153,11 @@ int main() {
   Check(PetNameplate("a wolf\n(Quest)","Aggatha")=="a wolf\n(Quest)\n(Aggatha's pet)","preserve ordinary subtitle lines");
   Check(AttackNameplate("a wolf\n(Aggatha's pet)",true)==">>a wolf<<\n(Aggatha's pet)","attack brackets decorate only NPC name");
   Check(AttackNameplate(">>a wolf<<\n(Aggatha's pet)",false)=="a wolf\n(Aggatha's pet)","stopping attack preserves owner subtitle");
+  Check(StripTagText("CC\n>>a wolf<<\n(Aggatha's pet)","CC")==">>a wolf<<\n(Aggatha's pet)","own-line tag is stripped from the sprite text");
+  Check(StripTagText("CC >>a wolf<<\n(Aggatha's pet)","CC")==">>a wolf<<\n(Aggatha's pet)","inline legacy tag is stripped from the sprite text");
+  Check(StripTagText(">>a wolf<<\n(Aggatha's pet) CC","CC")==">>a wolf<<\n(Aggatha's pet)","appended legacy tag is stripped from the sprite text");
+  Check(StripTagText("a wolf","CC")=="a wolf","untagged nameplate is unchanged");
+  Check(StripTagText("a wolf","")=="a wolf","empty tag leaves nameplate unchanged");
   Check(Near(ArrowScaleFromSlider(10,10,100),.5f)&&Near(ArrowScaleFromSlider(110,10,100),3),"slider endpoints");
   Check(Near(ArrowScaleFromSlider(-10,10,100),.5f)&&Near(ArrowScaleFromSlider(200,10,100),3),"slider clamps outside its track");
   Check(Near(ArrowScaleFromSlider(30,10,100),1),"slider normal size at twenty percent of track");

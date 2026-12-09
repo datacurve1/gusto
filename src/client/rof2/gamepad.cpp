@@ -35,7 +35,7 @@ bool NativeBinding(int binding,bool down){
  return true;
 }
 pad::MouseMotion mouseMotion;pad::StickDirections stickDirections;
-ULONGLONG lastPoll=0;
+ULONGLONG lastPoll=0,lastHardwarePoll=0;
 bool injectedButtons[3]{};
 using GetState=DWORD(WINAPI*)(DWORD,XINPUT_STATE*);
 GetState getState=nullptr;
@@ -153,9 +153,20 @@ void ReleaseGamepad(bool ready){
  for(int i=0;i<256;++i)if(injectedKeys[i])KeyButton(i,false);
  mouseEdges.Step({},options,false,[&](int id,bool down){MouseButton(id,down);});
  for(int i=0;i<3;++i)if(injectedButtons[i])MouseButton(pad::MouseLeft+i,false);
- mouseMotion.Reset();stickDirections.Reset();lastPoll=0;
+ mouseMotion.Reset();stickDirections.Reset();lastPoll=0;lastHardwarePoll=0;
 }
 void PollGamepad(bool allowed,bool ready,HWND window,bool mouseAllowed,unsigned gateReasons){
+ // Polling hardware at frame rate (twice per frame from two call sites) is
+ // pure cost on Windows when the feature is off, and redundant when on:
+ // one poll per 16ms is enough for input, capture and stick-mouse motion.
+ const bool capturing=captureInput.load()||GamepadKeyboardCaptureBlocking();
+ if(!options.enabled && !capturing){
+  if(connected){ReleaseGamepad(ready);connected=false;}
+  return;
+ }
+ const auto hwNow=GetTickCount64();
+ if(lastHardwarePoll && hwNow-lastHardwarePoll<16)return;
+ lastHardwarePoll=hwNow;
  XINPUT_STATE state{};int source=0;
  if(options.backend!=2 && options.slot<4 && getState && getState(options.slot,&state)==ERROR_SUCCESS)source=1;
  if(!source && options.backend!=1){state={};if(ReadJoystick(state))source=2;}

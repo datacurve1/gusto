@@ -3,6 +3,7 @@
 // include/gusto/client/rof2/hook_utils.hpp
 
 #include <windows.h>
+#include <d3d9.h>
 
 #include <cstddef>
 #include <cstdint>
@@ -66,5 +67,14 @@ namespace gusto::client::rof2
         std::span<const CodePatch> patches,
         std::span<const CodeRange> guardedRanges = {},
         std::span<const std::uintptr_t> zeroGlobals = {});
+
+    // Returns a borrowed, cached D3DSBT_ALL state block captured from
+    // `device`'s current state, or nullptr on failure. The block is
+    // reused across frames (re-created on device change or repeated
+    // capture failure), avoiding per-frame Create/Release allocation.
+    // Callers Apply() it when done and must NOT Release() it. Render
+    // thread only; captures must not nest.
+    IDirect3DStateBlock9* CaptureDeviceStateBlock(IDirect3DDevice9* device);
+
 
 }
