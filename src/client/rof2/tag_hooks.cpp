@@ -727,6 +727,21 @@ void TickInstanceGate() {
 
 void TickTags() {
   PerfScope perf(PerfSection::TickTags);
+  // EQ calls SetNameSpriteState (and therefore this) hundreds of times a
+  // second, even with tagging off and alone in a zone. The bootstrap
+  // below -- instance-gate drain, camera/render hook attach checks --
+  // only needs periodic revalidation once attached, and the instance
+  // gate also runs per frame from DrawHudOverlay/RenderTags. Throttle
+  // the full body to 4Hz unless tag options changed; the pipe tick
+  // (internally throttled to 16ms) still runs on every call.
+  static ULONGLONG lastFullTick = 0;
+  const auto tickNow = GetTickCount64();
+  if (!optionsDirty.load() && !clearRequested.load() && lastFullTick &&
+      tickNow - lastFullTick < 250) {
+    TickPipes();
+    return;
+  }
+  lastFullTick = tickNow;
   TickInstanceGate();
   // Bootstrap only after the initialization worker has finished installing
   // game hooks; two patching threads must never suspend one another.
