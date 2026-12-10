@@ -7,6 +7,9 @@ namespace {
 HMODULE proxy = nullptr, systemInput = nullptr;
 INIT_ONCE systemOnce = INIT_ONCE_STATIC_INIT, gustoOnce = INIT_ONCE_STATIC_INIT;
 void Trace(const char* text) {
+  // Same opt-in switch as the plugin logs (GUSTO_VERBOSE_LOG=1).
+  char value[8]{};
+  if (GetEnvironmentVariableA("GUSTO_VERBOSE_LOG", value, sizeof(value)) == 0 || value[0] == '0') return;
   if (auto* f = std::fopen("gusto-loader.log", "a")) {
     std::fprintf(f, "%lu %s\n", GetTickCount(), text); std::fclose(f);
   }

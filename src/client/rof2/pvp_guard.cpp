@@ -13,6 +13,7 @@ ValidatedClient token;
 using SendFn = void(__thiscall *)(void*, int, const char*, const char*, int);
 SendFn originalSend = nullptr;
 void Trace(const char* message) {
+  if (!GustoVerboseLogEnabled()) return;
   if (auto* f=std::fopen("gusto-pvp-guard.log","a")) {
     std::fprintf(f,"%lu %s\n",GetTickCount(),message);std::fclose(f);
   }

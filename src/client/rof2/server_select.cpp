@@ -19,6 +19,7 @@ SRWLOCK serviceLock = SRWLOCK_INIT;
 HMODULE clientModule = nullptr;
 ValidatedClient clientValidation;
 void Trace(const char* text) {
+  if (!GustoVerboseLogEnabled()) return;
   if (auto* f = std::fopen("gusto-server-select.log", "a")) {
     std::fprintf(f, "%lu %s\n", GetTickCount(), text); std::fclose(f);
   }
@@ -103,12 +104,22 @@ void __fastcall RefreshHook(void* window, void*) {
 }
 DWORD WINAPI Worker(void*) {
   bool failed = false;
-  while (WaitForSingleObject(stopping, 250) == WAIT_TIMEOUT) {
+  // Poll fast only until the hooks are in. Once installed, eqmain only
+  // needs a slow re-check in case it reloads -- server-list data arrives
+  // on a roughly minute-long cycle, so a 5s check cannot miss a refresh.
+  // A failed install backs off to 1s instead of re-running the
+  // signature checks (and any thread-suspending detour attempt) 4x/sec
+  // for the whole session.
+  DWORD waitMs = 250;
+  while (WaitForSingleObject(stopping, waitMs) == WAIT_TIMEOUT) {
     // Hold the DLL while checking/installing. The game unloads it on entering a world.
     HMODULE frontend = nullptr;
     if (!GetModuleHandleExA(0, "eqmain.dll", &frontend)) continue;
-    if (!InstallServerSelectHook(clientModule, clientValidation, frontend) && !failed) {
-      Trace("frontend signature/hook check failed"); failed = true;
+    if (InstallServerSelectHook(clientModule, clientValidation, frontend)) {
+      waitMs = 5000;
+    } else {
+      if (!failed) { Trace("frontend signature/hook check failed"); failed = true; }
+      waitMs = 1000;
     }
     FreeLibrary(frontend);
   }

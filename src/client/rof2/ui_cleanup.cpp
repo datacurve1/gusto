@@ -37,6 +37,7 @@ void* lastSelect = nullptr;
 void* lastCreate = nullptr;
 ULONGLONG lastCleanupTick = 0;
 void Trace(const char* message) {
+  if (!GustoVerboseLogEnabled()) return;
   if (auto* f = std::fopen("gusto-ui-cleanup.log", "a")) {
     std::fprintf(f, "%lu %s\n", GetTickCount(), message); std::fclose(f);
   }

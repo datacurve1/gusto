@@ -10,6 +10,7 @@
 #include <array>
 #include <cstring>
 #include <cmath>
+#include <cstdio>
 #include <sstream>
 #include <unordered_map>
 #include <unordered_set>
@@ -57,6 +58,7 @@ std::optional<PipeEntity> Entity(void* ptr){
 }
 void Publish(PipeType type,const std::string& data){auto packet=PipeEnvelope(type,data,character);server.Publish(packet);if(options.zealAlias)zealServer.Publish(packet);}
 void Snapshot(){
+ const ULONGLONG started=GetTickCount64();
  const auto* state=GetClientState();ZoneSnapshot zone;
  if(!state || !state->GetZoneSnapshot(zone))return;
  auto self=Entity(state->GetLocalPlayer());if(!self)return;
@@ -84,11 +86,10 @@ void Snapshot(){
  for(int i=0;i<int(roster.size());++i)rosterByName.emplace(roster[i].entity.name,i);
  std::vector<PipeEntity> matched(roster.size());
  std::vector<char> hasMatched(roster.size(),0);
- static thread_local std::vector<void*> seen;seen.clear();
+ static thread_local std::unordered_set<void*> seen;seen.clear();
  void* spawn=nullptr;if(s.pet || !roster.empty())Read(Global(0xe641d0),8,spawn);
  while(spawn && seen.size()<8192){
-  if(std::find(seen.begin(),seen.end(),spawn)!=seen.end())break;
-  seen.push_back(spawn);
+  if(!seen.insert(spawn).second)break;
   std::array<BYTE,0x498> bytes{};
   void* next=nullptr;
   if(!Read(spawn,0,bytes)){if(!Read(spawn,8,next))break;spawn=next;continue;}
@@ -109,6 +110,11 @@ void Snapshot(){
  }
  for(int i=0;i<int(roster.size());++i){auto& m=roster[i];if(hasMatched[i])m.entity=matched[i];s.raid.push_back(m);}
  for(const auto& [type,data]:BuildPipeMessages(s,options.verbose))Publish(static_cast<PipeType>(type),data);
+ const ULONGLONG took=GetTickCount64()-started;
+ if(took>100){
+  static ULONGLONG lastPerfLog=0;const ULONGLONG perfNow=GetTickCount64();
+  if(perfNow-lastPerfLog>=5000){lastPerfLog=perfNow;if(auto* f=std::fopen("gusto-perf.log","a")){std::fprintf(f,"%lu pipe snapshot took %llu ms (%zu spawns)\n",(unsigned long)perfNow,(unsigned long long)took,seen.size());std::fclose(f);}}
+ }
 }
 }
 bool InitializePipes(HMODULE game,const ValidatedClient& token){if(!token.IsValidFor(game))return false;module=game;validation=token;return true;}
@@ -129,7 +135,11 @@ void TickPipes(){
   if(options.zealAlias && !zealStarted)zealStarted=zealServer.Start(L"\\\\.\\pipe\\zeal_"+std::to_wstring(GetCurrentProcessId()));
   if(zealStarted)zealServer.Tick();
   auto now=GetTickCount64();
-  if((server.Clients()+zealServer.Clients()) && options.delay>0 && now-lastOutput>=std::uint64_t(options.delay)){lastOutput=now;Snapshot();server.Tick();if(zealStarted)zealServer.Tick();}
+  // Completion-based like the other spawn sweeps: timestamp after the
+  // snapshot so a slow walk (crowded zone, Wine read costs) waits a full
+  // delay afterwards instead of rerunning back-to-back and pegging the
+  // game thread.
+  if((server.Clients()+zealServer.Clients()) && options.delay>0 && now-lastOutput>=std::uint64_t(options.delay)){Snapshot();lastOutput=GetTickCount64();server.Tick();if(zealStarted)zealServer.Tick();}
  }catch(const std::exception&){server.Stop();zealServer.Stop();started=zealStarted=false;}
 }
 void ShutdownPipes(){server.Stop();zealServer.Stop();started=zealStarted=false;character.clear();lastOutput=0;}

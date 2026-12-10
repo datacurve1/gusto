@@ -70,6 +70,7 @@ struct GateBook {
 GateBook gateLastBook, gateBook;
 bool gateAwaitingAck = false, gateReplayPending = false;
 void GateTrace(const char *event) {
+  if (!GustoVerboseLogEnabled()) return;
   if (auto *file = std::fopen("gusto-instance-gate.log", "a")) {
     std::fprintf(file, "%lu %s\n", GetTickCount(), event);
     std::fclose(file);
@@ -645,6 +646,7 @@ void RenderTags() {
 }
 void __fastcall PrimitiveRenderHook(void *self, void *, bool firstPass,
                                     bool deferredPass) {
+  PerfScope perf(PerfSection::RenderTagsLate);
   ++latePasses;
   if (firstPass && !deferredPass && drawPending.exchange(false)) {
     IDirect3DDevice9* device=nullptr;D3DMATRIX matrix{};hud::Point camera{};void* activeCamera=nullptr;
@@ -724,6 +726,7 @@ void TickInstanceGate() {
 }
 
 void TickTags() {
+  PerfScope perf(PerfSection::TickTags);
   TickInstanceGate();
   // Bootstrap only after the initialization worker has finished installing
   // game hooks; two patching threads must never suspend one another.
@@ -823,9 +826,11 @@ const std::unordered_map<void *, std::string> &TagTextsByActor() {
   const auto now = GetTickCount64();
   if (now - cachedAt < 16)
     return cached;
+  PerfScope perf(PerfSection::TagTextRebuild);
   cached.clear();
   if (showText && ready.load()) {
     for (const auto &[id, entry] : Entries()) {
+      ++perf.aux;
       if (entry.text.empty())
         continue;
       Spawn spawn;
@@ -869,6 +874,7 @@ std::unordered_map<void *, std::string> GetSpawnTagTexts() {
 }
 std::unordered_map<void *, float> GetSpawnTagIconHeights() {
   std::unordered_map<void *, float> result;
+  PerfScope perf(PerfSection::TagIconRebuild);
   if (!showModels || !ready.load())
     return result;
   for (const auto &[id, entry] : Entries()) {
@@ -881,6 +887,7 @@ std::unordered_map<void *, float> GetSpawnTagIconHeights() {
                                               : entry.color == TagStop ? 2.5f
                                                                        : 4.f);
   }
+  perf.aux = result.size();
   return result;
 }
 TagDisplayOptions GetTagDisplayOptions() {

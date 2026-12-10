@@ -9,6 +9,7 @@
 #include <tlhelp32.h>
 
 #include <algorithm>
+#include <cstdio>
 #include <cstring>
 #include <vector>
 
@@ -240,6 +241,97 @@ namespace gusto::client::rof2
         }
     }
 
+    bool GustoVerboseLogEnabled()
+    {
+        static const bool enabled = [] {
+            char value[8]{};
+            const DWORD length = GetEnvironmentVariableA("GUSTO_VERBOSE_LOG", value, sizeof(value));
+            return length > 0 && value[0] != '0';
+        }();
+        return enabled;
+    }
+
+    namespace
+    {
+        struct PerfStats { long long totalUs = 0, maxUs = 0; unsigned long long calls = 0, aux = 0; };
+        PerfStats perfStats[int(PerfSection::Count)];
+        SRWLOCK perfLock = SRWLOCK_INIT;
+        long long perfWindowStartQpc = 0;
+        long long PerfFrequency()
+        {
+            static const long long freq = [] { LARGE_INTEGER f{}; QueryPerformanceFrequency(&f); return f.QuadPart; }();
+            return freq;
+        }
+        bool PerfEnabled()
+        {
+            static const bool enabled = [] {
+                char value[8]{};
+                const DWORD length = GetEnvironmentVariableA("GUSTO_PERF_LOG", value, sizeof(value));
+                return length == 0 || value[0] != '0';
+            }();
+            return enabled;
+        }
+        const char* PerfName(PerfSection section)
+        {
+            switch (section) {
+            case PerfSection::OverlayFrame: return "overlay-frame";
+            case PerfSection::WorldBarsFrame: return "worldbars-frame";
+            case PerfSection::OverlayGamepad: return "overlay-gamepad";
+            case PerfSection::NameplateOptions: return "nameplate-options";
+            case PerfSection::DrawBars: return "draw-bars";
+            case PerfSection::WorldTagTexts: return "world-tag-texts";
+            case PerfSection::OverlayEffects: return "overlay-effects";
+            case PerfSection::OverlayMinimap: return "overlay-minimap";
+            case PerfSection::OverlayFullMap: return "overlay-fullmap";
+            case PerfSection::OverlayMenu: return "overlay-menu";
+            case PerfSection::StateBlockCapture: return "stateblock-capture";
+            case PerfSection::CameraHook: return "camera-hook";
+            case PerfSection::TickTags: return "tick-tags";
+            case PerfSection::NameSpriteState: return "name-sprite-state";
+            case PerfSection::ApplyTint: return "apply-tint";
+            case PerfSection::TagTextRebuild: return "tag-text-rebuild";
+            case PerfSection::TagIconRebuild: return "tag-icon-rebuild";
+            case PerfSection::InstallDetour: return "install-detour";
+            case PerfSection::RenderTagsLate: return "render-tags-late";
+            default: return "?";
+            }
+        }
+    }
+
+    PerfScope::PerfScope(PerfSection section) : section(section)
+    {
+        LARGE_INTEGER now{}; QueryPerformanceCounter(&now); startQpc = now.QuadPart;
+    }
+    PerfScope::~PerfScope()
+    {
+        if (!PerfEnabled()) return;
+        LARGE_INTEGER nowQ{}; QueryPerformanceCounter(&nowQ);
+        long long us = (nowQ.QuadPart - startQpc) * 1000000 / PerfFrequency();
+        if (us < 0) us = 0;
+        PerfStats snapshot[int(PerfSection::Count)];
+        bool flush = false;
+        AcquireSRWLockExclusive(&perfLock);
+        auto& stats = perfStats[int(section)];
+        stats.totalUs += us; if (us > stats.maxUs) stats.maxUs = us; ++stats.calls; if (aux > stats.aux) stats.aux = aux;
+        if (!perfWindowStartQpc) perfWindowStartQpc = startQpc;
+        if (nowQ.QuadPart - perfWindowStartQpc >= PerfFrequency()) {
+            for (int i = 0; i < int(PerfSection::Count); ++i) { snapshot[i] = perfStats[i]; perfStats[i] = {}; }
+            perfWindowStartQpc = nowQ.QuadPart;
+            flush = true;
+        }
+        ReleaseSRWLockExclusive(&perfLock);
+        if (!flush) return;
+        if (auto* f = std::fopen("gusto-perf.log", "a")) {
+            for (int i = 0; i < int(PerfSection::Count); ++i) {
+                const auto& s = snapshot[i];
+                if (s.totalUs >= 50000 || s.maxUs >= 25000)
+                    std::fprintf(f, "%lu perf %-18s total=%lldms max=%lldms calls=%llu aux=%llu\n",
+                        (unsigned long)GetTickCount(), PerfName(PerfSection(i)), s.totalUs / 1000, s.maxUs / 1000, s.calls, s.aux);
+            }
+            std::fclose(f);
+        }
+    }
+
     bool InstallDetour(
         HMODULE module,
         const ValidatedClient& validation,
@@ -264,6 +356,7 @@ namespace gusto::client::rof2
         const void* hook,
         void** trampolineOut)
     {
+        PerfScope perf(PerfSection::InstallDetour); perf.aux = rva;
         if (!expectedBytes || !hook || !trampolineOut || length < 5 || length > 16)
             return false;
 
@@ -426,6 +519,7 @@ namespace gusto::client::rof2
 
     IDirect3DStateBlock9* CaptureDeviceStateBlock(IDirect3DDevice9* device)
     {
+        PerfScope perf(PerfSection::StateBlockCapture);
         static IDirect3DDevice9* cachedDevice = nullptr;
         static IDirect3DStateBlock9* block = nullptr;
         if (!device) return nullptr;

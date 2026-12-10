@@ -67,6 +67,7 @@ ReplaceSelectionFn g_replaceSelection = nullptr;
 volatile LONG g_installed = 0;
 
 void Trace(const char* message) {
+  if (!GustoVerboseLogEnabled()) return;
   if (auto* file = std::fopen("gusto-chat-input.log", "a")) {
     std::fprintf(file, "%lu %s\n", GetTickCount(), message);
     std::fclose(file);

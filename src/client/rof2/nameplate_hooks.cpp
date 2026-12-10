@@ -375,6 +375,7 @@ namespace gusto::client::rof2
 
         void ApplyNpcConColor(void* self)
         {
+            PerfScope perf(PerfSection::ApplyTint);
             if (!self || !g_module || !g_validation.IsValidFor(g_module))
                 return;
 
@@ -517,6 +518,7 @@ namespace gusto::client::rof2
         {
 
 
+            PerfScope perf(PerfSection::NameSpriteState);
             TickTags();
             return InvokeNameState(self,show);
         }
@@ -804,17 +806,17 @@ namespace gusto::client::rof2
             refreshOne(target);
         }
         if (changed || checkPets) {
+            const ULONGLONG sweepStart=GetTickCount64();
             // Only invoke native code on objects still in the live spawn list.
             void* manager=ResolvePointer(g_module,g_validation,
                 {0xe641d0,addresses::Storage::PointerStorage},0x18);
             void* spawn=nullptr;
             if (manager) ReadValue(static_cast<const BYTE*>(manager)+8,spawn);
-            static thread_local std::vector<void*> seen;
+            static thread_local std::unordered_set<void*> seen;
             seen.clear();
             while (spawn && seen.size()<4096 &&
                    IsReadableRange(spawn,addresses::PlayerClientReferenceSize)) {
-                if (std::find(seen.begin(),seen.end(),spawn)!=seen.end()) break;
-                seen.push_back(spawn);
+                if (!seen.insert(spawn).second) break;
                 // The full object range was just validated above, so the
                 // fields below can be copied directly instead of paying a
                 // VirtualQuery per field via ReadValue.
@@ -840,10 +842,14 @@ namespace gusto::client::rof2
                 spawn=next;
             }
             std::erase_if(owners,[&](const auto& pair){
-                return std::find(seen.begin(),seen.end(),pair.first)==seen.end();});
+                return !seen.contains(pair.first);});
             // Completion-based throttle: an overrunning sweep waits a full
             // interval after finishing instead of re-running next frame.
             petTick=GetTickCount64();
+            if(petTick-sweepStart>100){
+                static ULONGLONG lastPerfLog=0;
+                if(petTick-lastPerfLog>=5000){lastPerfLog=petTick;if(auto* f=std::fopen("gusto-perf.log","a")){std::fprintf(f,"%lu nameplate sweep took %llu ms (%zu spawns)\n",(unsigned long)petTick,(unsigned long long)(petTick-sweepStart),seen.size());std::fclose(f);}}
+            }
         }
         oldTarget=target; oldAttack=attacking;
         // Attack-flash tint only changes at the flash rate (<=16/sec);

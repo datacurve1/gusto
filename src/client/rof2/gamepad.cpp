@@ -46,12 +46,19 @@ JOYCAPSW joyCaps{};int capsSlot=-1,lastCapsSlot=-1,activeBackend=0;ULONGLONG cap
 const WORD canonicalButtons[]={XINPUT_GAMEPAD_A,XINPUT_GAMEPAD_B,XINPUT_GAMEPAD_X,XINPUT_GAMEPAD_Y,XINPUT_GAMEPAD_LEFT_SHOULDER,XINPUT_GAMEPAD_RIGHT_SHOULDER,XINPUT_GAMEPAD_BACK,XINPUT_GAMEPAD_START,XINPUT_GAMEPAD_LEFT_THUMB,XINPUT_GAMEPAD_RIGHT_THUMB,XINPUT_GAMEPAD_DPAD_UP,XINPUT_GAMEPAD_DPAD_DOWN,XINPUT_GAMEPAD_DPAD_LEFT,XINPUT_GAMEPAD_DPAD_RIGHT};
 bool ReadJoystick(XINPUT_STATE& state){
  if(!getJoy || !getJoyCaps)return false;
+ // capsTick is the next tick at which device caps may be (re)probed.
  auto now=GetTickCount64();
- if(capsSlot!=options.slot && lastCapsSlot==options.slot && now-capsTick<1000)return false;
- if(capsSlot!=options.slot || now-capsTick>=1000){
+ if(capsSlot!=options.slot && lastCapsSlot==options.slot && now<capsTick)return false;
+ if(capsSlot!=options.slot || now>=capsTick){
   lastCapsSlot=options.slot;
-  capsSlot=-1;capsTick=now;
-  if(getJoyCaps(options.slot,&joyCaps,sizeof(joyCaps))!=JOYERR_NOERROR)return false;
+  capsSlot=-1;
+  const bool capsOk=getJoyCaps(options.slot,&joyCaps,sizeof(joyCaps))==JOYERR_NOERROR;
+  // A connected device refreshes its caps at 1Hz (reconnect/recalibration).
+  // A missing device only needs a slow reprobe: re-calling joyGetDevCapsW
+  // every second forever -- the common gamepad-enabled-but-no-pad case --
+  // is pure overhead on Wine and Windows.
+  capsTick=now+(capsOk?1000:5000);
+  if(!capsOk)return false;
   capsSlot=options.slot;
  }
  if(capsSlot!=options.slot)return false;
