@@ -1,19 +1,10 @@
 // RoF2 imports DirectInput8 before login. Forward it to Windows and start Gusto
 // outside DllMain so server-select hooks are available before the first list.
 #include <windows.h>
-#include <cstdio>
 #include <string>
 namespace {
 HMODULE proxy = nullptr, systemInput = nullptr;
 INIT_ONCE systemOnce = INIT_ONCE_STATIC_INIT, gustoOnce = INIT_ONCE_STATIC_INIT;
-void Trace(const char* text) {
-  // Same opt-in switch as the plugin logs (GUSTO_VERBOSE_LOG=1).
-  char value[8]{};
-  if (GetEnvironmentVariableA("GUSTO_VERBOSE_LOG", value, sizeof(value)) == 0 || value[0] == '0') return;
-  if (auto* f = std::fopen("gusto-loader.log", "a")) {
-    std::fprintf(f, "%lu %s\n", GetTickCount(), text); std::fclose(f);
-  }
-}
 BOOL CALLBACK LoadSystem(PINIT_ONCE, PVOID, PVOID*) {
   wchar_t path[MAX_PATH]{};
   const UINT length = GetSystemDirectoryW(path, MAX_PATH);
@@ -36,11 +27,10 @@ BOOL CALLBACK LoadGusto(PINIT_ONCE, PVOID, PVOID*) {
   if (slash == name.npos) return FALSE;
   name.resize(slash + 1); name += L"GUSTO.asi";
   HMODULE gusto = LoadLibraryW(name.c_str());
-  if (!gusto) { Trace("ERROR: GUSTO.asi failed to load"); return FALSE; }
+  if (!gusto) return FALSE;
   const auto init = reinterpret_cast<void(__cdecl*)()>(GetProcAddress(gusto, "InitializeASI"));
-  if (!init) { Trace("ERROR: InitializeASI export missing"); return FALSE; }
+  if (!init) return FALSE;
   init();
-  Trace("Gusto loaded through DirectInput before login");
   return TRUE;
 }
 }

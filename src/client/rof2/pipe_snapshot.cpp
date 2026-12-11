@@ -10,7 +10,6 @@
 #include <array>
 #include <cstring>
 #include <cmath>
-#include <cstdio>
 #include <sstream>
 #include <unordered_map>
 #include <unordered_set>
@@ -58,7 +57,6 @@ std::optional<PipeEntity> Entity(void* ptr){
 }
 void Publish(PipeType type,const std::string& data){auto packet=PipeEnvelope(type,data,character);server.Publish(packet);if(options.zealAlias)zealServer.Publish(packet);}
 void Snapshot(){
- const ULONGLONG started=GetTickCount64();
  const auto* state=GetClientState();ZoneSnapshot zone;
  if(!state || !state->GetZoneSnapshot(zone))return;
  auto self=Entity(state->GetLocalPlayer());if(!self)return;
@@ -110,11 +108,6 @@ void Snapshot(){
  }
  for(int i=0;i<int(roster.size());++i){auto& m=roster[i];if(hasMatched[i])m.entity=matched[i];s.raid.push_back(m);}
  for(const auto& [type,data]:BuildPipeMessages(s,options.verbose))Publish(static_cast<PipeType>(type),data);
- const ULONGLONG took=GetTickCount64()-started;
- if(took>100){
-  static ULONGLONG lastPerfLog=0;const ULONGLONG perfNow=GetTickCount64();
-  if(perfNow-lastPerfLog>=5000){lastPerfLog=perfNow;if(auto* f=std::fopen("gusto-perf.log","a")){std::fprintf(f,"%lu pipe snapshot took %llu ms (%zu spawns)\n",(unsigned long)perfNow,(unsigned long long)took,seen.size());std::fclose(f);}}
- }
 }
 }
 bool InitializePipes(HMODULE game,const ValidatedClient& token){if(!token.IsValidFor(game))return false;module=game;validation=token;return true;}

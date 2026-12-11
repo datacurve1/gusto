@@ -1352,12 +1352,6 @@ void RefreshHudSpawns(ULONGLONG now) {
     if(!seenHealth.contains(it->first))it=previousHealth.erase(it);else ++it;
   }
   spawnTick=GetTickCount64();
-  // Surface pathological walks (crowded zone under Wine read costs) so a
-  // periodic freeze can be attributed instead of guessed at.
-  if(spawnTick-now>100){
-    static ULONGLONG lastPerfLog=0;
-    if(spawnTick-lastPerfLog>=5000){lastPerfLog=spawnTick;if(auto* f=std::fopen("gusto-perf.log","a")){std::fprintf(f,"%lu RefreshHudSpawns took %llu ms (%zu spawns)\n",(unsigned long)spawnTick,(unsigned long long)(spawnTick-now),seen.size());std::fclose(f);}}
-  }
 }
 bool ScreenHeadPoint(Point p,float height,const D3DMATRIX& vp,const D3DVIEWPORT9& view,float &x,float &y,float* depth=nullptr) {
   if (!std::isfinite(p.x)||!std::isfinite(p.y)||!std::isfinite(p.z)||
@@ -2222,7 +2216,6 @@ void __fastcall RightHook(void *self, void *, int x, int y) {
     originalRight(self, x, y);
 }
 void __fastcall CameraHook(void *camera, void *) {
-  PerfScope perf(PerfSection::CameraHook);
   // With camera enhancements off (and no owned FOV to restore) the hook
   // only needs to call through; skip its per-frame memory reads.
   if (!cfg.camera && !ownedFov) {
@@ -2403,30 +2396,28 @@ bool CachedZoneSnapshot(ZoneSnapshot& out){
   return true;
 }
 void DrawHudWorldBars(IDirect3DDevice9* device,void* render,IDirect3DStateBlock9* outerSaved){
-  PerfScope perfFrame(PerfSection::WorldBarsFrame);
   if(!InGame()||!device)return;
   Guard guard;
   auto state=GetClientState();PlayerSnapshot player;
   if(!state||!CachedPlayerSnapshot(player)||!player.positionValid)return;
   Read(state->GetLocalPlayer(),0x148,localId);
-  RefreshHudSpawns(GetTickCount64());
   if(!cfg.hpBars && !cfg.manaBars && !cfg.staminaBars && TagTextsCached().empty())return;
+  RefreshHudSpawns(GetTickCount64());
   IDirect3DStateBlock9* saved=outerSaved;
   bool ownSaved=false;
   if(!saved){saved=CaptureDeviceStateBlock(device);if(!saved)return;ownSaved=true;}
   D3DVIEWPORT9 view{};
   if(SUCCEEDED(device->GetViewport(&view))&&canvas.Init(device)){
-    canvas.Begin();{PerfScope perf(PerfSection::DrawBars);perf.aux=1;DrawOverheadBars(render,view,player,1);}{PerfScope perf(PerfSection::WorldTagTexts);DrawTagTexts(render,view);}canvas.Flush();
+    canvas.Begin();DrawOverheadBars(render,view,player,1);DrawTagTexts(render,view);canvas.Flush();
   }
   if(ownSaved)saved->Apply();
 }
 void DrawHudOverlay(IDirect3DDevice9 *device, void *render) {
-  PerfScope perfFrame(PerfSection::OverlayFrame);
   TickInstanceGate();
   if (!InGame() || !device)
     return;
-  { PerfScope perf(PerfSection::OverlayGamepad); PollHudGamepad(); }
-  { PerfScope perf(PerfSection::NameplateOptions); TickNameplateOptions(); }
+  PollHudGamepad();
+  TickNameplateOptions();
   Guard guard;
   ++hudFrames;
   const auto *state = GetClientState();
@@ -2486,17 +2477,17 @@ void DrawHudOverlay(IDirect3DDevice9 *device, void *render) {
   }
   canvas.Begin();
   buttons.clear();
-  { PerfScope perf(PerfSection::DrawBars); perf.aux=2; DrawOverheadBars(render,viewport,player,2); }
+  DrawOverheadBars(render,viewport,player,2);
   if (fullMap || mapGesture.preview)
-    { PerfScope perf(PerfSection::OverlayFullMap); DrawFullMap(player, viewport); }
+    DrawFullMap(player, viewport);
   if (cfg.floating)
-    { PerfScope perf(PerfSection::OverlayEffects); DrawEffects(render, viewport, GetTickCount64()); }
+    DrawEffects(render, viewport, GetTickCount64());
   else
     effects.clear();
   if (cfg.minimap)
-    { PerfScope perf(PerfSection::OverlayMinimap); DrawMinimap(player, viewport); }
+    DrawMinimap(player, viewport);
   if (menu)
-    { PerfScope perf(PerfSection::OverlayMenu); DrawMenu(viewport); }
+    DrawMenu(viewport);
   canvas.Flush();
   saved->Apply();
 }

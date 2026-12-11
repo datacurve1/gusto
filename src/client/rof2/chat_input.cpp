@@ -66,14 +66,6 @@ SetSelectionFn g_setSelection = nullptr;
 ReplaceSelectionFn g_replaceSelection = nullptr;
 volatile LONG g_installed = 0;
 
-void Trace(const char* message) {
-  if (!GustoVerboseLogEnabled()) return;
-  if (auto* file = std::fopen("gusto-chat-input.log", "a")) {
-    std::fprintf(file, "%lu %s\n", GetTickCount(), message);
-    std::fclose(file);
-  }
-}
-
 bool Readable(const void* address, size_t length) {
   auto current = reinterpret_cast<uintptr_t>(address);
   if (!current || !length || length > UINTPTR_MAX - current) return false;
@@ -459,7 +451,6 @@ bool InitializeChatInput(HMODULE module, const ValidatedClient& validation) {
   // Windows relocates the absolute exception-handler operand in this prologue.
   const auto handler = ResolvePreferredVA(module, 0x009a3c96, 1);
   if (!handler) {
-    Trace("ERROR: Chat input exception handler could not be resolved");
     return false;
   }
   const auto handlerOperand = static_cast<uint32_t>(handler);
@@ -473,7 +464,6 @@ bool InitializeChatInput(HMODULE module, const ValidatedClient& validation) {
   auto* replace = ResolveFunction(kReplaceSelection, replaceBytes,
       sizeof(replaceBytes));
   if (!keyboard || !constructor || !selection || !replace) {
-    Trace("ERROR: RoF2 chat input signatures did not match");
     return false;
   }
   g_construct = reinterpret_cast<CxStrConstructorFn>(constructor);
@@ -482,11 +472,9 @@ bool InitializeChatInput(HMODULE module, const ValidatedClient& validation) {
   if (!InstallDetour(module, validation, kHandleKeyboardMsg, keyboardBytes,
           sizeof(keyboardBytes), reinterpret_cast<void*>(&KeyboardHook),
           reinterpret_cast<void**>(&g_originalKeyboard))) {
-    Trace("ERROR: CXWndManager keyboard hook could not be installed");
     return false;
   }
   InterlockedExchange(&g_installed, 1);
-  Trace("Zeal-style chat copy/paste and selection keys initialized");
   return true;
 }
 

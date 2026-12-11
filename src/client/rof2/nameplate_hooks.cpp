@@ -375,7 +375,6 @@ namespace gusto::client::rof2
 
         void ApplyNpcConColor(void* self)
         {
-            PerfScope perf(PerfSection::ApplyTint);
             if (!self || !g_module || !g_validation.IsValidFor(g_module))
                 return;
 
@@ -389,20 +388,19 @@ namespace gusto::client::rof2
             BYTE characterType = 0;
             BYTE npcLevel = 0;
 
-            if (!ReadValue(
-                reinterpret_cast<const void*>(
-                    selfAddress + kCharacterTypeOffset),
-                characterType))
-                return;
+            // The whole PlayerClient range was validated above; copy the
+            // fields directly instead of a VirtualQuery per ReadValue.
+            std::memcpy(&characterType,
+                reinterpret_cast<const void*>(selfAddress + kCharacterTypeOffset),
+                sizeof(characterType));
 
             // Do not alter player characters or corpses.
             if (characterType != kNpcType)
                 return;
 
-            if (!ReadValue(
+            std::memcpy(&npcLevel,
                 reinterpret_cast<const void*>(selfAddress + kLevelOffset),
-                npcLevel))
-                return;
+                sizeof(npcLevel));
 
             // Local player pointer/level changes only on zone or level
             // events; cache the resolved pointer briefly (the level
@@ -445,11 +443,10 @@ namespace gusto::client::rof2
 
             void* actor = nullptr;
 
-            if (!ReadValue(
-                reinterpret_cast<const void*>(
-                    selfAddress + kPlayerActorOffset),
-                actor) ||
-                !actor)
+            std::memcpy(&actor,
+                reinterpret_cast<const void*>(selfAddress + kPlayerActorOffset),
+                sizeof(actor));
+            if (!actor)
                 return;
 
             void** vtable = nullptr;
@@ -459,10 +456,11 @@ namespace gusto::client::rof2
 
             void* nameFunction = nullptr;
             void* tintFunction = nullptr;
-            const auto* slots = reinterpret_cast<void* const*>(vtable);
-            if (!ReadValue(slots + (0x18C / sizeof(void*)), nameFunction) ||
-                !ReadValue(slots + (0x190 / sizeof(void*)), tintFunction))
+            const auto* slots = reinterpret_cast<const BYTE*>(vtable);
+            if (!IsReadableRange(slots, 0x194))
                 return;
+            std::memcpy(&nameFunction, slots + 0x18C, sizeof(nameFunction));
+            std::memcpy(&tintFunction, slots + 0x190, sizeof(tintFunction));
             // Actor class vtables are stable; validate each distinct
             // function pointer once (VirtualQuery per call otherwise).
             static void* lastNameFunction = nullptr;
@@ -518,7 +516,6 @@ namespace gusto::client::rof2
         {
 
 
-            PerfScope perf(PerfSection::NameSpriteState);
             TickTags();
             return InvokeNameState(self,show);
         }
@@ -806,7 +803,6 @@ namespace gusto::client::rof2
             refreshOne(target);
         }
         if (changed || checkPets) {
-            const ULONGLONG sweepStart=GetTickCount64();
             // Only invoke native code on objects still in the live spawn list.
             void* manager=ResolvePointer(g_module,g_validation,
                 {0xe641d0,addresses::Storage::PointerStorage},0x18);
@@ -846,10 +842,6 @@ namespace gusto::client::rof2
             // Completion-based throttle: an overrunning sweep waits a full
             // interval after finishing instead of re-running next frame.
             petTick=GetTickCount64();
-            if(petTick-sweepStart>100){
-                static ULONGLONG lastPerfLog=0;
-                if(petTick-lastPerfLog>=5000){lastPerfLog=petTick;if(auto* f=std::fopen("gusto-perf.log","a")){std::fprintf(f,"%lu nameplate sweep took %llu ms (%zu spawns)\n",(unsigned long)petTick,(unsigned long long)(petTick-sweepStart),seen.size());std::fclose(f);}}
-            }
         }
         oldTarget=target; oldAttack=attacking;
         // Attack-flash tint only changes at the flash rate (<=16/sec);

@@ -76,34 +76,7 @@ namespace gusto::client::rof2
     // thread only; captures must not nest.
     IDirect3DStateBlock9* CaptureDeviceStateBlock(IDirect3DDevice9* device);
 
-    // Verbose diagnostic logs (gusto-*.log beside eqgame.exe) are off by
-    // default: every write is an fopen/fprintf/fclose, usually on the game
-    // thread. Set the GUSTO_VERBOSE_LOG=1 environment variable before
-    // launching the client to re-enable them (and the perf log) for a
-    // session. Read once per process.
-    bool GustoVerboseLogEnabled();
 
-    // Aggregate timing for hot guest-side sections (overlay frame, sprite
-    // hooks, detour installs). Scopes accumulate per-section totals; once
-    // a second the window flushes to gusto-perf.log for any section that
-    // burned >=50ms in the window or had a single call >=25ms. Silent
-    // when nothing is slow. Set GUSTO_PERF_LOG=0 to disable entirely.
-    enum class PerfSection {
-        OverlayFrame, WorldBarsFrame, OverlayGamepad, NameplateOptions,
-        DrawBars, WorldTagTexts, OverlayEffects, OverlayMinimap,
-        OverlayFullMap, OverlayMenu, StateBlockCapture, CameraHook,
-        TickTags, NameSpriteState, ApplyTint, TagTextRebuild, TagIconRebuild,
-        InstallDetour, RenderTagsLate, Count
-    };
-    struct PerfScope {
-        explicit PerfScope(PerfSection section);
-        ~PerfScope();
-        PerfScope(const PerfScope&) = delete;
-        PerfScope& operator=(const PerfScope&) = delete;
-        PerfSection section;
-        unsigned long long aux = 0;
-        long long startQpc = 0;
-    };
 
 
 }

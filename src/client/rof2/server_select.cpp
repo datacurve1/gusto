@@ -18,12 +18,6 @@ HANDLE worker = nullptr, stopping = nullptr;
 SRWLOCK serviceLock = SRWLOCK_INIT;
 HMODULE clientModule = nullptr;
 ValidatedClient clientValidation;
-void Trace(const char* text) {
-  if (!GustoVerboseLogEnabled()) return;
-  if (auto* f = std::fopen("gusto-server-select.log", "a")) {
-    std::fprintf(f, "%lu %s\n", GetTickCount(), text); std::fclose(f);
-  }
-}
 bool Readable(const void* data, std::size_t size) {
   auto p = reinterpret_cast<std::uintptr_t>(data);
   if (!p || !size || size > std::numeric_limits<std::uintptr_t>::max() - p) return false;
@@ -51,9 +45,7 @@ int __stdcall ReadServerHook(const std::uint8_t* wire, void* record) {
       // Use the frontend's CXStr assignment so reference counts stay correct.
       const std::string copy(display);
       assignName(static_cast<BYTE*>(record) + 4, copy.c_str());
-      Trace("Vanguard leading [R] removed from displayed name");
     }
-    Trace("Vanguard matched; categorized as Legends");
   }
   return consumed;
 }
@@ -96,14 +88,12 @@ void PinVanguardFirst() {
   // Rotate record pointers, keeping node links, selected server identities,
   // and all non-Vanguard entries in their existing relative order.
   for (std::size_t i = 0; i < records.size(); ++i) std::memcpy(nodes[i], &records[i], 4);
-  Trace("Vanguard pinned as first server entry");
 }
 void __fastcall RefreshHook(void* window, void*) {
   PinVanguardFirst();
   originalRefresh(window);
 }
 DWORD WINAPI Worker(void*) {
-  bool failed = false;
   // Poll fast only until the hooks are in. Once installed, eqmain only
   // needs a slow re-check in case it reloads -- server-list data arrives
   // on a roughly minute-long cycle, so a 5s check cannot miss a refresh.
@@ -118,7 +108,6 @@ DWORD WINAPI Worker(void*) {
     if (InstallServerSelectHook(clientModule, clientValidation, frontend)) {
       waitMs = 5000;
     } else {
-      if (!failed) { Trace("frontend signature/hook check failed"); failed = true; }
       waitMs = 1000;
     }
     FreeLibrary(frontend);
@@ -158,7 +147,6 @@ bool InstallServerSelectHook(HMODULE client, const ValidatedClient& validation, 
   if (!ownJump(refresh, reinterpret_cast<void*>(&RefreshHook)) &&
       !InstallModuleDetour(client, validation, frontend, 0x37830, refreshBytes, 5,
           reinterpret_cast<void*>(&RefreshHook), reinterpret_cast<void**>(&originalRefresh))) return false;
-  Trace("server-list hook installed");
   return true;
 }
 void StartServerSelectHooks(HMODULE client, const ValidatedClient& validation) {

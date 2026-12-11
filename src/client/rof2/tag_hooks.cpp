@@ -69,13 +69,9 @@ struct GateBook {
 };
 GateBook gateLastBook, gateBook;
 bool gateAwaitingAck = false, gateReplayPending = false;
-void GateTrace(const char *event) {
-  if (!GustoVerboseLogEnabled()) return;
-  if (auto *file = std::fopen("gusto-instance-gate.log", "a")) {
-    std::fprintf(file, "%lu %s\n", GetTickCount(), event);
-    std::fclose(file);
-  }
-}
+// Lock-free fast-path flag for TickInstanceGate: set when gate work is
+// queued, cleared under gateLock once drained.
+std::atomic_bool gateWorkPending{false};
 GameStateFn originalGameState = nullptr;
 RemoveSpawnFn originalRemoveSpawn = nullptr;
 SRWLOCK lock = SRWLOCK_INIT;
@@ -370,17 +366,17 @@ void __fastcall ChatHook(void *self, void *, const char *message, int color,
         gateReplayPending = false;
         gateBook = gateLastBook;
         if (GetTickCount64() - gateBook.clicked > 5000) gateBook = {};
+        gateWorkPending.store(true, std::memory_order_release);
       }
       ReleaseSRWLockExclusive(&gateLock);
-      GateTrace("challenge received; reply queued");
       return;
     }
     if (text == "GUSTO.asi verified. Click the instance book again to enter.") {
       AcquireSRWLockExclusive(&gateLock);
       gateReplayPending = gateAwaitingAck && gateBook.object;
       gateAwaitingAck = false;
+      if (gateReplayPending) gateWorkPending.store(true, std::memory_order_release);
       ReleaseSRWLockExclusive(&gateLock);
-      GateTrace("verification confirmed; book retry queued");
       return;
     }
   }
@@ -437,6 +433,7 @@ void __fastcall GameStateHook(void *self, void *, int state) {
   gateLastSent.clear();
   gateLastBook = {}; gateBook = {};
   gateAwaitingAck = false; gateReplayPending = false;
+  gateWorkPending.store(false, std::memory_order_release);
   ReleaseSRWLockExclusive(&gateLock);
   ResetHudState();
   // Drop identities before any zone or character transition can recycle spawn
@@ -646,7 +643,6 @@ void RenderTags() {
 }
 void __fastcall PrimitiveRenderHook(void *self, void *, bool firstPass,
                                     bool deferredPass) {
-  PerfScope perf(PerfSection::RenderTagsLate);
   ++latePasses;
   if (firstPass && !deferredPass && drawPending.exchange(false)) {
     IDirect3DDevice9* device=nullptr;D3DMATRIX matrix{};hud::Point camera{};void* activeCamera=nullptr;
@@ -686,20 +682,22 @@ bool InstallInstanceGateHooks(HMODULE clientModule, const ValidatedClient &clien
   const bool bookInstalled = originalUseSwitch || InstallDetour(module, validation, 0x511d70,
       switchBytes, sizeof(switchBytes), reinterpret_cast<void *>(&GateUseSwitchHook),
       reinterpret_cast<void **>(&originalUseSwitch));
-  GateTrace(bookInstalled ? "book click hook installed" : "ERROR: book click hook installation failed");
-  GateTrace(installed ? "chat hook installed" : "ERROR: chat hook installation failed");
   return installed && bookInstalled;
 }
 
 void TickInstanceGate() {
-  int gameState = 0;
-  if (!originalChat || !Read(Global(EverQuest), 0x5c8, gameState) || gameState != 5) return;
+  // Fast path for the hundreds of calls/sec from sprite/frame hooks: no
+  // lock or memory read unless gate work is queued, and the in-game test
+  // is the 16ms-cached InGame() rather than a fresh read.
+  if (!originalChat || !gateWorkPending.load(std::memory_order_acquire) || !InGame()) return;
   std::string command;
   GateBook retry;
   AcquireSRWLockExclusive(&gateLock);
   if (gateReplayPending) { retry = gateBook; gateReplayPending = false; gateBook = {}; }
   command.swap(gatePending);
   if (!command.empty()) gateAwaitingAck = true;
+  if (command.empty() && !gateReplayPending)
+    gateWorkPending.store(false, std::memory_order_release);
   ReleaseSRWLockExclusive(&gateLock);
   if (retry.object && originalUseSwitch && GetTickCount64() - retry.clicked <= 15000) {
     void *vtable = nullptr; BYTE id = 0; unsigned localId = 0;
@@ -707,7 +705,6 @@ void TickInstanceGate() {
         Read(retry.object, 5, id) && id == retry.id &&
         Read(Global(addresses::LocalPlayer), IdOffset, localId) && localId == retry.user) {
       originalUseSwitch(retry.object, retry.user, retry.key, retry.skill, retry.hasHit ? retry.hit : nullptr);
-      GateTrace("verified book retried once");
     }
   }
   if (command.empty()) return;
@@ -716,17 +713,14 @@ void TickInstanceGate() {
     AcquireSRWLockExclusive(&gateLock);
     gateLastSent = command;
     ReleaseSRWLockExclusive(&gateLock);
-    GateTrace("verification reply submitted quietly to SendNewText");
   } else {
     AcquireSRWLockExclusive(&gateLock);
     if (gatePending.empty()) gatePending = std::move(command);
     ReleaseSRWLockExclusive(&gateLock);
-    GateTrace("reply deferred: native command context unavailable");
   }
 }
 
 void TickTags() {
-  PerfScope perf(PerfSection::TickTags);
   // EQ calls SetNameSpriteState (and therefore this) hundreds of times a
   // second, even with tagging off and alone in a zone. The bootstrap
   // below -- instance-gate drain, camera/render hook attach checks --
@@ -841,11 +835,9 @@ const std::unordered_map<void *, std::string> &TagTextsByActor() {
   const auto now = GetTickCount64();
   if (now - cachedAt < 16)
     return cached;
-  PerfScope perf(PerfSection::TagTextRebuild);
   cached.clear();
   if (showText && ready.load()) {
     for (const auto &[id, entry] : Entries()) {
-      ++perf.aux;
       if (entry.text.empty())
         continue;
       Spawn spawn;
@@ -889,7 +881,6 @@ std::unordered_map<void *, std::string> GetSpawnTagTexts() {
 }
 std::unordered_map<void *, float> GetSpawnTagIconHeights() {
   std::unordered_map<void *, float> result;
-  PerfScope perf(PerfSection::TagIconRebuild);
   if (!showModels || !ready.load())
     return result;
   for (const auto &[id, entry] : Entries()) {
@@ -902,7 +893,6 @@ std::unordered_map<void *, float> GetSpawnTagIconHeights() {
                                               : entry.color == TagStop ? 2.5f
                                                                        : 4.f);
   }
-  perf.aux = result.size();
   return result;
 }
 TagDisplayOptions GetTagDisplayOptions() {

@@ -12,12 +12,6 @@ HMODULE game = nullptr;
 ValidatedClient token;
 using SendFn = void(__thiscall *)(void*, int, const char*, const char*, int);
 SendFn originalSend = nullptr;
-void Trace(const char* message) {
-  if (!GustoVerboseLogEnabled()) return;
-  if (auto* f=std::fopen("gusto-pvp-guard.log","a")) {
-    std::fprintf(f,"%lu %s\n",GetTickCount(),message);std::fclose(f);
-  }
-}
 bool Read(const void* object, std::size_t offset, void* output, std::size_t size) {
   const auto base = reinterpret_cast<std::uintptr_t>(object);
   if (!base || offset > UINTPTR_MAX-base || size > UINTPTR_MAX-base-offset) return false;
@@ -60,7 +54,6 @@ bool RejectPvpOffCommand(void* self, const char* command) {
       using ChatFn=void(__thiscall *)(void*,const char*,int,bool,bool);
       const auto chat=ResolvePreferredVA(game,0x51f1a0,1);
       if (chat) reinterpret_cast<ChatFn>(chat)(self,"Gusto: PvP cannot be turned off in this PvP zone.",0x111,true,true);
-      Trace("PvP-off command blocked before submission");
       return true;
     }
     text+=c;
@@ -77,7 +70,6 @@ bool InstallPvpGuard(HMODULE module, const ValidatedClient& validation) {
   game=module; token=validation;
   const bool installed=InstallDetour(module,validation,0x51dcd0,expected,sizeof(expected),
       reinterpret_cast<void*>(&SendHook),reinterpret_cast<void**>(&originalSend));
-  Trace(installed ? "PvP send guard installed" : "ERROR: PvP send guard installation failed");
   return installed;
 }
 }

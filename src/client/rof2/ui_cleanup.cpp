@@ -36,12 +36,6 @@ void* lastEqMain = nullptr;
 void* lastSelect = nullptr;
 void* lastCreate = nullptr;
 ULONGLONG lastCleanupTick = 0;
-void Trace(const char* message) {
-  if (!GustoVerboseLogEnabled()) return;
-  if (auto* f = std::fopen("gusto-ui-cleanup.log", "a")) {
-    std::fprintf(f, "%lu %s\n", GetTickCount(), message); std::fclose(f);
-  }
-}
 bool Readable(const void* data, std::size_t size) {
   auto p = reinterpret_cast<std::uintptr_t>(data);
   if (!p || !size || size > std::numeric_limits<std::uintptr_t>::max() - p) return false;
@@ -204,25 +198,25 @@ bool InitializeUiCleanup(HMODULE module, const ValidatedClient& validation) {
   auto find = reinterpret_cast<FindFn>(check(0x868330, findBytes));
   auto remove = reinterpret_cast<RemoveFn>(check(0x88d650, removeBytes));
   if (!make || !release || !find || !remove) {
-    Trace("ERROR: native UI function signature mismatch"); return false;
+    return false;
   }
   makeString = make; freeString = release; findChild = find; removePage = remove;
   game = module; token = validation;
   constexpr BYTE drawBytes[] = {0x6a,0xff,0x64,0xa1,0,0,0,0};
   if (!originalDrawWindows && !InstallDetour(module, validation, 0x877600, drawBytes, sizeof(drawBytes),
       reinterpret_cast<void*>(&DrawWindowsHook), reinterpret_cast<void**>(&originalDrawWindows))) {
-    Trace("ERROR: UI draw hook unavailable"); return false;
+    return false;
   }
-  if (!InstallTaskJournalHook()) Trace("ERROR: New Beginnings journal hook unavailable");
+  InstallTaskJournalHook();
   // CPW's OP_OnLevelMessage handler takes a bounded native packet reader.
   constexpr std::uintptr_t popupHandler = 0x755350;
   const auto exceptionHandler = ResolvePreferredVA(module, 0x995d7c, 1);
   BYTE popupBytes[] = {0x6a, 0xff, 0x68, 0, 0, 0, 0, 0x64, 0xa1, 0, 0, 0, 0};
   std::memcpy(popupBytes + 3, &exceptionHandler, sizeof(exceptionHandler));
-  if (!originalPopup && (!exceptionHandler || !InstallDetour(module, validation, popupHandler,
-      popupBytes, sizeof(popupBytes), reinterpret_cast<void*>(&PopupHook),
-      reinterpret_cast<void**>(&originalPopup)))) Trace("ERROR: Origin popup hook unavailable");
-  Trace("native UI cleanup initialized"); return true;
+  if (!originalPopup && exceptionHandler)
+    InstallDetour(module, validation, popupHandler, popupBytes, sizeof(popupBytes),
+        reinterpret_cast<void*>(&PopupHook), reinterpret_cast<void**>(&originalPopup));
+  return true;
 }
 void TickUiCleanup() {
   if (!game || !token.IsValidFor(game)) return;
@@ -235,13 +229,13 @@ void TickUiCleanup() {
   int state = 0;
   if (!Read(Global(0xe67ccc), 0x5c8, state)) return;
   // This runs on every UI draw. The Child() lookups below allocate an EQ
-  // CXStr and search the window tree each, so repeat them at most 4x/sec
+  // CXStr and search the window tree each, so repeat them at most 1x/sec
   // (or immediately when the window roots change, e.g. a UI reload).
   const ULONGLONG now = GetTickCount64();
   if (state == 1) {
     auto* select = Global(0xd1fc34, 0x220);
     auto* create = Global(0xd1fc78, 0x220);
-    if (select == lastSelect && create == lastCreate && now - lastCleanupTick < 250)
+    if (select == lastSelect && create == lastCreate && now - lastCleanupTick < 1000)
       return;
     lastSelect = select; lastCreate = create; lastCleanupTick = now;
     for (const auto* control : CharacterSelectHiddenControls) Hide(Child(select, control));
@@ -253,20 +247,17 @@ void TickUiCleanup() {
   // CDisplay::CreateWindows stores these roots at 498b86 and 498a13.
   auto* inventory = Global(0xd1fc8c, 0x220);
   auto* eqMain = Global(0xf713c0, 0x220);
-  if (inventory == lastInventory && eqMain == lastEqMain && now - lastCleanupTick < 250)
+  if (inventory == lastInventory && eqMain == lastEqMain && now - lastCleanupTick < 1000)
     return;
   lastCleanupTick = now;
   if (inventory) {
-    bool removed = false;
     auto* tabs = Child(inventory, "IW_Subwindows");
-    for (const auto* page : InventoryRemovedPages) removed |= RemoveTab(tabs, Child(inventory, page));
+    for (const auto* page : InventoryRemovedPages) RemoveTab(tabs, Child(inventory, page));
     for (const auto* control : InventoryHiddenControls) Hide(Child(inventory, control));
-    if (inventory != lastInventory || removed) Trace("inventory tabs, crystal controls, reclaim, plot items and power source hidden");
   }
   if (eqMain) {
     for (const auto* control : EqMainHiddenControls) Hide(Child(eqMain, control));
     Hide(eqMain); // The small frame contains only the EQ/Marketplace buttons.
-    if (eqMain != lastEqMain) Trace("Marketplace and EQ-menu button panel hidden");
   }
   lastInventory = inventory; lastEqMain = eqMain;
 }
