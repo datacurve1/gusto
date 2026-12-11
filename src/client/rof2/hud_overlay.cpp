@@ -448,6 +448,12 @@ public:
     spellIconsLoaded = false;
   }
   bool Init(IDirect3DDevice9 *d, const std::filesystem::path& directory = {}) {
+    // A lost/not-reset device invalidates the atlas; drop it (and let the
+    // caller skip drawing) instead of holding it across EQ's Reset.
+    if (d && d->TestCooperativeLevel() != D3D_OK) {
+      Release();
+      return false;
+    }
     if (device == d && atlas)
       return true;
     Release();
@@ -976,6 +982,16 @@ void CancelHudInput(UINT message) {
   dragging = ownedLeft = ownedRight = false;
 }
 LRESULT CALLBACK HudWndProc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp) {
+  // EQ resets its D3D device on window resize/fullscreen toggles, and
+  // native D3D9 refuses Reset while Gusto holds the atlas texture or the
+  // cached state block (DXVK tolerates both, native drivers do not).
+  // Release them before EQ's own handler processes the change. Alt+Enter
+  // arrives here first because we are the outermost subclass.
+  if (message == WM_WINDOWPOSCHANGING || message == WM_DESTROY ||
+      (message == WM_SYSKEYDOWN && wp == VK_RETURN)) {
+    ReleaseCachedStateBlock();
+    canvas.Release();
+  }
   if (message == WM_NCDESTROY) {
     auto previous = previousWndProc;
     window = nullptr;
@@ -2542,6 +2558,7 @@ void ShutdownHudOverlay() {
   if (ownedFov && lastCamera)
     StoreFloat(static_cast<BYTE *>(lastCamera) + 4, savedFov);
   ownedFov = false;
+  ReleaseCachedStateBlock();
   canvas.Release();
 }
 bool HandleHudCommand(std::string_view text, std::string &reply) {

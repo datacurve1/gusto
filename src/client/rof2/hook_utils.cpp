@@ -424,32 +424,45 @@ namespace gusto::client::rof2
         return valid;
     }
 
+    namespace
+    {
+        IDirect3DDevice9* g_stateBlockDevice = nullptr;
+        IDirect3DStateBlock9* g_stateBlock = nullptr;
+    }
+
+    void ReleaseCachedStateBlock()
+    {
+        if (g_stateBlock)
+            g_stateBlock->Release();
+        g_stateBlock = nullptr;
+        g_stateBlockDevice = nullptr;
+    }
+
     IDirect3DStateBlock9* CaptureDeviceStateBlock(IDirect3DDevice9* device)
     {
-        static IDirect3DDevice9* cachedDevice = nullptr;
-        static IDirect3DStateBlock9* block = nullptr;
         if (!device) return nullptr;
-        if (block && cachedDevice != device)
+        // While the device is lost/not-reset (mode change in flight) the
+        // cached block must not be used or held across EQ's Reset call.
+        if (device->TestCooperativeLevel() != D3D_OK)
         {
-            block->Release();
-            block = nullptr;
-            cachedDevice = nullptr;
+            ReleaseCachedStateBlock();
+            return nullptr;
         }
+        if (g_stateBlock && g_stateBlockDevice != device)
+            ReleaseCachedStateBlock();
         for (int attempt = 0; attempt < 2; ++attempt)
         {
-            if (!block)
+            if (!g_stateBlock)
             {
-                if (FAILED(device->CreateStateBlock(D3DSBT_ALL, &block)))
+                if (FAILED(device->CreateStateBlock(D3DSBT_ALL, &g_stateBlock)))
                 {
-                    block = nullptr;
+                    g_stateBlock = nullptr;
                     continue;
                 }
-                cachedDevice = device;
+                g_stateBlockDevice = device;
             }
-            if (SUCCEEDED(block->Capture())) return block;
-            block->Release();
-            block = nullptr;
-            cachedDevice = nullptr;
+            if (SUCCEEDED(g_stateBlock->Capture())) return g_stateBlock;
+            ReleaseCachedStateBlock();
         }
         return nullptr;
     }

@@ -76,6 +76,11 @@ namespace gusto::client::rof2
     // thread only; captures must not nest.
     IDirect3DStateBlock9* CaptureDeviceStateBlock(IDirect3DDevice9* device);
 
+    // Releases the cached state block (if any). Callers must release it
+    // before the game resets its device (window resize/fullscreen):
+    // native D3D9 refuses Reset while the block exists.
+    void ReleaseCachedStateBlock();
+
 
 
 
