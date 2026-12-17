@@ -10,6 +10,10 @@ void SaveGamepad(const wchar_t* path);
 pad::Options GetGamepadOptions();
 void SetGamepadOptions(pad::Options);
 void PollGamepad(bool allowed,bool nativeReady,HWND window=nullptr,bool mouseAllowed=false,unsigned gateReasons=0);
+// Cheap lock-free check for the per-frame caller: false means the feature
+// is off, nothing is captured, and no pad was ever connected, so the
+// caller can skip its chat/focus memory reads entirely.
+bool GamepadPollActive();
 void ReleaseGamepad(bool nativeReady);
 void BeginGamepadInputCapture();
 void CancelGamepadInputCapture();

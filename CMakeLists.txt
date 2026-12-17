@@ -62,7 +62,7 @@ target_compile_definitions(gusto PRIVATE
     GUSTO_BUILD
 )
 
-target_link_libraries(gusto PRIVATE bcrypt gdi32)
+target_link_libraries(gusto PRIVATE bcrypt gdi32 winmm)
 if(MINGW)
     target_link_options(gusto PRIVATE -static-libgcc -static-libstdc++)
 endif()
@@ -115,7 +115,7 @@ target_compile_definitions(gusto_safety_tests PRIVATE
     NOMINMAX
 )
 
-target_link_libraries(gusto_safety_tests PRIVATE bcrypt gdi32)
+target_link_libraries(gusto_safety_tests PRIVATE bcrypt gdi32 winmm)
 
 add_executable(gusto_tagging_tests
     test/tagging_tests.cpp
@@ -136,7 +136,7 @@ add_executable(gusto_hud_preview EXCLUDE_FROM_ALL test/hud_preview.cpp ${GUSTO_P
 target_include_directories(gusto_hud_preview PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
 target_compile_features(gusto_hud_preview PRIVATE cxx_std_20)
 target_compile_definitions(gusto_hud_preview PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
-target_link_libraries(gusto_hud_preview PRIVATE bcrypt gdi32 d3d9)
+target_link_libraries(gusto_hud_preview PRIVATE bcrypt gdi32 d3d9 winmm)
 
 add_executable(gusto_life_tests test/life_fx_tests.cpp src/client/rof2/life_fx_model.cpp)
 target_include_directories(gusto_life_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
@@ -194,7 +194,7 @@ add_executable(gusto_bank_tests EXCLUDE_FROM_ALL test/bank_expansion_tests.cpp $
 target_include_directories(gusto_bank_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
 target_compile_features(gusto_bank_tests PRIVATE cxx_std_20)
 target_compile_definitions(gusto_bank_tests PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
-target_link_libraries(gusto_bank_tests PRIVATE bcrypt gdi32)
+target_link_libraries(gusto_bank_tests PRIVATE bcrypt gdi32 winmm)
 if(MINGW)
     # Leave the game's preferred image base free for native instruction tests.
     target_link_options(gusto_bank_tests PRIVATE -Wl,--image-base,0x10000000)
@@ -226,7 +226,7 @@ add_executable(gusto_instance_gate_hook_tests EXCLUDE_FROM_ALL test/instance_gat
 target_include_directories(gusto_instance_gate_hook_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
 target_compile_features(gusto_instance_gate_hook_tests PRIVATE cxx_std_20)
 target_compile_definitions(gusto_instance_gate_hook_tests PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
-target_link_libraries(gusto_instance_gate_hook_tests PRIVATE bcrypt gdi32)
+target_link_libraries(gusto_instance_gate_hook_tests PRIVATE bcrypt gdi32 winmm)
 if(MINGW)
     target_link_options(gusto_instance_gate_hook_tests PRIVATE -Wl,--image-base,0x10000000)
 endif()

@@ -413,9 +413,21 @@ void __fastcall ChatHook(void *self, void *, const char *message, int color,
   }
   if (handled && (suppress || filter))
     return;
+  const char* displayText = replacement.empty() ? message : replacement.c_str();
+  std::string stamped;
+  try {
+    HudChatText(displayText);
+    auto abbreviated = HudAbbreviateChat(displayText, log);
+    if (!abbreviated) return;
+    const std::string tagged = HudClassTagText(abbreviated->c_str());
+    stamped = HudTimestampedText(tagged.c_str());
+  } catch (...) {
+    // A transform failure must never take the client down with it; fall
+    // back to displaying the untouched line.
+    stamped = displayText;
+  }
   if (originalChat)
-    originalChat(self, replacement.empty() ? message : replacement.c_str(),
-                 color, log, percent);
+    originalChat(self, stamped.c_str(), color, log, percent);
 }
 void *__fastcall RemoveSpawnHook(void *self, void *, void *spawn) {
   std::uint32_t id = 0;

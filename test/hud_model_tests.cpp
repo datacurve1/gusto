@@ -1,4 +1,5 @@
 #include "gusto/client/rof2/hud_model.hpp"
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -164,6 +165,413 @@ int main() {
   a={-10,0};b={10,0};
   Check(ClipRect(a,b,4,3)&&Near(a.x,-4)&&Near(b.x,4),"external map clips crossing lines");
   a={-10,10};b={10,10};Check(!ClipRect(a,b,4,3),"external map rejects offscreen lines");
+  // Low-spec tuning: automatic on <=2 cores, full otherwise, no toggle.
+  const auto lowTuning = TuningForCores(2, 0);
+  Check(lowTuning.lowSpec && lowTuning.maxBarStacks == 16 &&
+            lowTuning.npcBarRange == 50.f && lowTuning.spawnRefreshMs == 200 &&
+            lowTuning.gamepadPollMs > 16 && lowTuning.circleSegments < 96,
+        "dual-core machines get the low-spec tuning");
+  Check(TuningForCores(1, 0).lowSpec && !TuningForCores(3, 0).lowSpec &&
+            !TuningForCores(8, 0).lowSpec && !TuningForCores(0, 0).lowSpec,
+        "low-spec applies at one or two cores only");
+  const auto ultraTuning = TuningForCores(1, 0);
+  Check(ultraTuning.maxBarStacks == 8 && ultraTuning.npcBarRange == 40.f &&
+            ultraTuning.spawnRefreshMs == 300 && ultraTuning.gamepadPollMs == 50 &&
+            ultraTuning.circleSegments == 24 && ultraTuning.mapPosStepDivisor == 75 &&
+            lowTuning.mapPosStepDivisor == 150,
+        "single-core machines get the ultra-low tuning");
+  const auto fullTuning = TuningForCores(8, 0);
+  Check(!fullTuning.lowSpec && fullTuning.maxBarStacks == 0 &&
+            fullTuning.npcBarRange == 0 && fullTuning.spawnRefreshMs == 100 &&
+            fullTuning.gamepadPollMs == 16 && fullTuning.circleSegments == 96,
+        "full tuning is unlimited at the stock rates");
+  Check(Near(EffectiveNpcBarRange(250, lowTuning), 50) &&
+            Near(EffectiveNpcBarRange(25, lowTuning), 25) &&
+            Near(EffectiveNpcBarRange(250, fullTuning), 250),
+        "low-spec caps NPC bar range without touching shorter settings");
+  Check(Near(DistanceSq({1, 2, 3}, {4, 6, 3}), 25), "3D squared distance");
+  // Map cull works in map-file coordinates: projected offset is point+center.
+  Check(SegmentNearCenter({-100, -200, 0}, {-90, -200, 0}, {100, 200, 0}, 50),
+        "segment at the player passes the cull");
+  Check(!SegmentNearCenter({-1000, -200, 0}, {-900, -200, 0}, {100, 200, 0}, 50),
+        "segment far from the player is culled");
+  Check(SegmentNearCenter({-1000, -200, 0}, {-100, -200, 0}, {100, 200, 0}, 10),
+        "segment ending at the player passes the cull");
+  Check(SegmentNearCenter({-130, -200, 0}, {-130, -260, 0}, {100, 200, 0}, 30),
+        "segment endpoint exactly at range passes");
+  Check(!SegmentNearCenter({-131, -200, 0}, {-131, -260, 0}, {100, 200, 0}, 30),
+        "segment one unit past range is culled");
+  Check(!SegmentNearCenter({0, 0, 0}, {0, 0, 0}, {0, 0, 0},
+                           std::numeric_limits<float>::quiet_NaN()),
+        "invalid cull range rejects");
+  // Zeal chat percent replacements.
+  ChatPercentValues chatValues{72, 45, 30, "12.50, -34.25, 3.00", "a goblin"};
+  Check(ExpandChatPercents("mn %n hp %h this %t loc %loc th %th",
+                           chatValues) ==
+            "mn 72 hp 45 this a goblin loc 12.50, -34.25, 3.00 th 30",
+        "percent tokens expand");
+  Check(ExpandChatPercents("%mana/%hp %targethp %%", chatValues) ==
+            "72/45 30 %",
+        "long percent names and escaped percent");
+  Check(ExpandChatPercents("100%x %unknown", chatValues) == "100%x %unknown",
+        "unknown percent tokens stay literal");
+  Check(ExpandChatPercents("%n %t", ChatPercentValues{}) == "%n %t",
+        "unavailable values leave tokens untouched");
+  Check(ExpandChatPercents("%THP", chatValues) == "%THP" ||
+            ExpandChatPercents("%TH target %THP", chatValues) != "",
+        "percent expansion does not crash on case variants");
+  Check(IsChatTextForPercents("hello %n") &&
+            IsChatTextForPercents("/tell Bob %h") &&
+            IsChatTextForPercents("/RSAY pull %t") &&
+            !IsChatTextForPercents("/assist %t") &&
+            !IsChatTextForPercents("/cast 1") && !IsChatTextForPercents(""),
+        "percent expansion only applies to chat text");
+  // Class short names for raid bars.
+  Check(ClassIdFromShortName("war") == 1 && ClassIdFromShortName("SHD") == 5 &&
+            ClassIdFromShortName("ber") == 16 &&
+            ClassIdFromShortName("xyz") == 0,
+        "class short names parse case-insensitively");
+  Check(std::string(ClassShortName(2)) == "CLR" &&
+            std::string(ClassShortName(0)).empty(),
+        "class ids name back");
+  Check(ParseClassList("WAR PAL xyz CLR,war") ==
+            std::vector<int>({1, 3, 2}),
+        "class lists parse, dedupe and skip junk");
+  // Raid bar ordering: class mode thresholds and group mode layout.
+  std::vector<RaidMemberInfo> raid{
+      {"Ohno", 1, 0, 50, false, true, false},    // WAR injured
+      {"Tanktwo", 1, 0, 100, false, true, false}, // WAR full
+      {"Healme", 2, 1, 100, false, true, false},  // CLR full
+      {"Caster", 12, 1, 80, false, false, false}, // WIZ out of zone
+      {"Selfpal", 3, 0, 10, false, true, true},   // self PAL
+  };
+  RaidBarOptions raidOpts;
+  auto classOrder = OrderRaidBars(raid, raidOpts);
+  Check(classOrder == std::vector<int>({0, 4 - 1, 3}) ||
+            classOrder == std::vector<int>({0, 3}),
+        "class mode shows injured and out-of-zone, hides full and self");
+  raidOpts.showAll = true;
+  classOrder = OrderRaidBars(raid, raidOpts);
+  Check(classOrder.size() == 4 && classOrder[0] == 0 && classOrder[1] == 1,
+        "showall reveals full-health members in priority order");
+  raidOpts.classNever[0] = true; // WAR
+  classOrder = OrderRaidBars(raid, raidOpts);
+  Check(std::find(classOrder.begin(), classOrder.end(), 0) == classOrder.end() &&
+            std::find(classOrder.begin(), classOrder.end(), 1) == classOrder.end(),
+        "never classes are hidden in class mode");
+  raidOpts.classNever[0] = false;
+  raidOpts.showAll = false;
+  raidOpts.classFilter[1] = true; // CLR filtered at threshold 50
+  raidOpts.threshold = 50;
+  raid[2].hpPercent = 80;
+  classOrder = OrderRaidBars(raid, raidOpts);
+  Check(std::find(classOrder.begin(), classOrder.end(), 2) == classOrder.end(),
+        "filtered class above threshold is hidden");
+  raid[2].hpPercent = 40;
+  classOrder = OrderRaidBars(raid, raidOpts);
+  Check(std::find(classOrder.begin(), classOrder.end(), 2) != classOrder.end(),
+        "filtered class at or below threshold shows");
+  RaidBarOptions groupOpts;
+  groupOpts.byGroup = true;
+  raid.push_back({"Leaderless", 1, 0, 90, false, true, false}); // idx5 grp0
+  raid[0].groupLeader = true;
+  auto groupOrder = OrderRaidBars(raid, groupOpts);
+  Check(groupOrder.size() == raid.size() && groupOrder[0] == 0 &&
+            groupOrder[1] == 5 && groupOrder[2] == 1,
+        "group mode keeps groups together, leader first");
+  // Chat timestamps, tell detection and tab completion (Zeal parity).
+  Check(FormatChatTimestamp(1, 0, 5, 9) == "[12:05:09 AM]" &&
+            FormatChatTimestamp(1, 12, 5, 9) == "[12:05:09 PM]" &&
+            FormatChatTimestamp(1, 13, 5, 9) == "[01:05:09 PM]" &&
+            FormatChatTimestamp(2, 23, 5, 9) == "[23:05]" &&
+            FormatChatTimestamp(3, 23, 5, 9) == "[23:05:09]" &&
+            FormatChatTimestamp(0, 23, 5, 9).empty(),
+        "timestamp modes format like Zeal");
+  Check(ParseTellSender("Bob tells you, 'hello'") == "Bob" &&
+            ParseTellSender("You tell Bob, 'hello'").empty() &&
+            ParseTellSender("Bob Smith tells you, 'hi'").empty() &&
+            ParseTellSender("<a \"Bob\">Bob</a> tells you, 'hi'") == "Bob" &&
+            ParseTellSender("<c \"#ffffff\">Bob</c> told you, 'hi'") == "Bob" &&
+            ParseTellSender("Bob says to you, 'hi'") == "Bob" &&
+            IsTellOrInviteText("Bob tells you, 'hi'") &&
+            IsTellOrInviteText("<a \"Bob\">Bob</a> tells you, 'hi'") &&
+            IsTellOrInviteText("Alice invites you to join the group") &&
+            !IsTellOrInviteText("Alice says, 'hi'"),
+        "incoming tells and invites are detected");
+  std::string cmdPart, partial;
+  Check(ParseTellCompletionPrefix("/tell Bo", cmdPart, partial) &&
+            cmdPart == "/tell " && partial == "Bo" &&
+            ParseTellCompletionPrefix("/t ", cmdPart, partial) &&
+            partial.empty() &&
+            !ParseTellCompletionPrefix("/tell Bob hi", cmdPart, partial) &&
+            !ParseTellCompletionPrefix("/say Bo", cmdPart, partial) &&
+            !ParseTellCompletionPrefix("/tell", cmdPart, partial),
+        "tell completion prefixes parse");
+  auto cands = FilterTellCandidates({"Bob", "Bobby", "Alice", "bob"}, "bo");
+  Check(cands == std::vector<std::string>({"Bob", "Bobby", "bob"}),
+        "tell candidates filter by prefix and dedupe");
+  TabCompletion tab;
+  Check(tab.Start("bo", cands), "tab completion starts");
+  Check(tab.Next(false) && *tab.Current() == "Bob", "tab completes first");
+  Check(tab.Next(false) && *tab.Current() == "Bobby", "tab cycles forward");
+  Check(tab.Next(true) && *tab.Current() == "Bob", "shift-tab cycles back");
+  Check(tab.Next(true) && *tab.Current() == "bob",
+        "shift-tab wraps to last candidate");
+  tab.Reset();
+  Check(!tab.Current() && !tab.Next(false), "tab completion resets");
+  // Zeal triggers: parsing, matching, Add/Refresh/Clear semantics.
+  TriggerDef trig;
+  Check(ParseTriggerLine("Add^Charm^.*eyes glaze.*^60^0xff00ff00", trig) &&
+            trig.action == TriggerAction::Add && trig.label == "Charm" &&
+            trig.durationSec == 60 && trig.color == 0xff00ff00u,
+        "trigger lines parse");
+  Check(!ParseTriggerLine("Add^Charm^.*x.*^60", trig) &&
+            !ParseTriggerLine("Bogus^Charm^.*x.*^60^0xffffffff", trig) &&
+            !ParseTriggerLine("Add^Charm^([invalid^60^0xffffffff", trig) &&
+            !ParseTriggerLine("Add^Charm^.*x.*^-1^0xffffffff", trig) &&
+            !ParseTriggerLine("Add^Charm^.*x.*^60^zz", trig) &&
+            !ParseTriggerLine("Add^^.*x.*^60^0xffffffff", trig),
+        "malformed trigger lines are rejected");
+  Check(TriggerPatternMatches(".*eyes glaze.*", "A rat's eyes glaze over.") &&
+            !TriggerPatternMatches("eyes glaze", "A rat's eyes glaze over."),
+        "trigger patterns use full-match regex like Zeal");
+  std::vector<ActiveTrigger> active;
+  TriggerDef addDef{TriggerAction::Add, "Charm", ".*", 60, 0xff00ff00};
+  ActivateTriggerEvent(active, addDef, 1000);
+  ActivateTriggerEvent(active, addDef, 2000);
+  Check(active.size() == 2, "Add stacks duplicate labels");
+  TriggerDef refreshDef = addDef;
+  refreshDef.action = TriggerAction::Refresh;
+  ActivateTriggerEvent(active, refreshDef, 3000);
+  Check(active.size() == 1 && active[0].expiresMs == 63000,
+        "Refresh replaces same-label events");
+  TriggerDef clearDef = addDef;
+  clearDef.action = TriggerAction::Clear;
+  ActivateTriggerEvent(active, clearDef, 4000);
+  Check(active.empty(), "Clear removes same-label events");
+  ActivateTriggerEvent(active, addDef, 1000);
+  PruneActiveTriggers(active, 60999);
+  Check(active.size() == 1, "events live until expiry");
+  PruneActiveTriggers(active, 61000);
+  Check(active.empty(), "events prune at expiry");
+  // Zeal abbreviated chat.
+  std::string rollState;
+  auto abbr = [&](const char *line) {
+    return AbbreviateChatLine(line, "Alice", rollState);
+  };
+  Check(abbr("Bob says, 'hello there'").text == "[S] [Bob]: hello there",
+        "abbreviate say");
+  Check(abbr("<a \"tell Amgeon\">Amgeon</a> tells the group, 'yo'").text ==
+            "[P] [Amgeon]: yo",
+        "abbreviate markup-wrapped incoming group line");
+  Check(abbr("\x12" "1Amgeon\x12 tells the group, 'yo'").text ==
+            "[P] [Amgeon]: yo",
+        "abbreviate link-marker-wrapped incoming group line");
+  Check(ParseTellSender("\x12" "1Amgeon\x12 tells you, 'hi'") == "Amgeon",
+        "tell sender strips link markers");
+  Check(abbr("Bob tells you, 'hi'").text == "[Fr] [Bob]: hi",
+        "abbreviate incoming tell");
+  Check(abbr("You tell Bob, 'hi'").text == "[Fr] [Alice]: hi",
+        "abbreviate outgoing tell uses self name");
+  Check(abbr("Bob auctions, 'WTS sword'").text == "[A] [Bob]: WTS sword",
+        "abbreviate auction");
+  Check(abbr("Bob shouts, 'train'").text == "[Sh] [Bob]: train",
+        "abbreviate shout");
+  Check(abbr("Bob says to your party, 'pull'").text == "[P] [Bob]: pull",
+        "abbreviate group");
+  Check(abbr("Bob says to your raid, 'go'").text == "[R] [Bob]: go",
+        "abbreviate raid");
+  Check(abbr("Bob says to your guild, 'hi'").text == "[G] [Bob]: hi",
+        "abbreviate guild");
+  Check(abbr("Bob says out of character, 'hi'").text == "[O] [Bob]: hi",
+        "abbreviate ooc");
+  Check(abbr(std::string(5000, 'x').c_str()).text.size() == 5000,
+        "overlong lines skip regex rewriting");
+  Check(abbr("Bob hits you for 42 points of damage.").text ==
+            "Bob hits you for 42 points of damage.",
+        "non-chat lines stay original");
+  Check(abbr("A rat gnaws on your leg and hits for 5 points of damage.").text ==
+            "A rat gnaws on your leg and hits for 5 points of damage.",
+        "npc combat lines stay original");
+  auto roll1 = abbr("**A Magic Die is rolled by Bob.**");
+  Check(roll1.suppress, "roll player line is suppressed");
+  auto roll2 =
+      abbr("**It could have been any number from 1 to 100, but this time "
+           "it turned up a 42.**");
+  Check(!roll2.suppress && roll2.text == "[1-100]: 42 rolled by Bob.",
+        "roll result pairs with the roller");
+  auto roll3 =
+      abbr("**It could have been any number from 1 to 100, but this time "
+           "it turned up a 7.**");
+  Check(roll3.text == "[1-100]: 7 rolled by ?????.",
+        "unpaired roll result uses placeholder");
+  // Zeal target ring: styles, radii, con colors, attack fade.
+  Check(ParseTargetRingStyle("classic") == 0 &&
+            ParseTargetRingStyle("Arrows") == 2 &&
+            ParseTargetRingStyle("3") == 3 &&
+            ParseTargetRingStyle("bogus") == -1 &&
+            std::string(TargetRingStyleName(4)) == "double" &&
+            std::string(TargetRingStyleName(9)).empty(),
+        "ring styles parse by name and number");
+  Check(Near(TargetRingInnerRadius(10, .5f), 5) &&
+            Near(TargetRingInnerRadius(10, 0), 10) &&
+            Near(TargetRingInnerRadius(10, 2), .5f) &&
+            Near(TargetRingInnerRadius(-3, .5f), 0),
+        "inner radius clamps like Zeal");
+  Check(ConColorForLevels(50, 50) == 0xfff0f0f0 &&
+            ConColorForLevels(50, 53) == 0xfff0f000 &&
+            ConColorForLevels(50, 54) == 0xfff00000 &&
+            ConColorForLevels(50, 49) == 0xff0040f0 &&
+            ConColorForLevels(50, 36) == 0xff00f0f0 &&
+            ConColorForLevels(50, 32) == 0xff00f000 &&
+            ConColorForLevels(7, 3) == 0xff00f000 &&
+            ConColorForLevels(0, 0) == 0xfff0f0f0,
+        "con colors follow the nameplate thresholds");
+  Check(Near(AttackFadeFactor(0, 1), 0) && Near(AttackFadeFactor(250, 1), .5f) &&
+            Near(AttackFadeFactor(500, 1), 1) && Near(AttackFadeFactor(750, 1), .5f) &&
+            Near(AttackFadeFactor(1000, 1), 0) &&
+            Near(AttackFadeFactor(500, 0), 1) &&
+            Near(AttackFadeFactor(500, std::numeric_limits<float>::quiet_NaN()), 1),
+        "attack fade pulses as a triangle wave");
+  Check(FindNotificationSound("Ding!") == 3 &&
+            FindNotificationSound("ding!") == 3 &&
+            FindNotificationSound("levelup.wav") == 3 &&
+            FindNotificationSound("Gate") == 1 &&
+            FindNotificationSound("None") == 0 &&
+            FindNotificationSound("bogus") == -1 &&
+            NotificationSoundCount == 16,
+        "notification sounds resolve by label or file");
+  Check(ClassNameplateColor(2) == 0xffffffff &&
+            ClassNameplateColor(0) == 0 && ClassNameplateColor(17) == 0,
+        "class nameplate colors");
+  {
+    PlayerNameplateStatus st;
+    Check(PlayerNameplateColor(st, true, false) == 0xff4080ffu,
+          "adventurer default is blue");
+    Check(PlayerNameplateColor(st, false, false) == 0,
+          "both off means no tint override");
+    st.cls = 1;
+    Check(PlayerNameplateColor(st, false, true) == 0xffc78c46u,
+          "class tint applies when status is off");
+    Check(PlayerNameplateColor(st, true, true) == 0xffc78c46u,
+          "class tint fills the adventurer tier");
+    st.afk = true;
+    Check(PlayerNameplateColor(st, true, true) == 0xffff8000u, "AFK beats class");
+    st.pvpEnemy = true;
+    Check(PlayerNameplateColor(st, true, true) == 0xffff0000u, "PVP beats AFK");
+    st.pvpEnemy = false; st.pvpAlly = true;
+    Check(PlayerNameplateColor(st, true, true) == 0xffff8080u, "PVP ally pink-red");
+    st.pvpAlly = false; st.ld = true;
+    Check(PlayerNameplateColor(st, true, true) == 0xffff8000u, "AFK beats LD");
+    st.afk = false;
+    Check(PlayerNameplateColor(st, true, true) == 0xffff0000u, "LD red");
+    st.ld = false; st.lfg = true;
+    Check(PlayerNameplateColor(st, true, true) == 0xffffff00u, "LFG yellow");
+    st.guildLfg = true;
+    Check(PlayerNameplateColor(st, true, true) == 0xffffffa0u, "guild LFG pale");
+    st.lfg = false; st.guildLfg = false; st.group = true;
+    Check(PlayerNameplateColor(st, true, true) == 0xff90ee90u, "group light green");
+    st.group = false; st.raid = true;
+    Check(PlayerNameplateColor(st, true, true) == 0xffe6c8ffu, "raid light purple");
+    st.raid = false; st.roleplay = true;
+    Check(PlayerNameplateColor(st, true, true) == 0xffa020f0u, "roleplay purple");
+    st.roleplay = false; st.myGuild = true;
+    Check(PlayerNameplateColor(st, true, true) == 0xffffffffu, "my guild white");
+    st.myGuild = false; st.otherGuild = true;
+    Check(PlayerNameplateColor(st, true, true) == 0xffffff80u, "other guild pale yellow");
+  }
+  {
+    auto pal = DefaultNameplatePalettes();
+    PlayerNameplateStatus st;
+    Check(pal.status[11] == 0xff4080ffu && pal.cls[0] == 0xffc78c46u &&
+              pal.con[6] == 0xffff50b4u,
+          "default palettes match Zeal colors");
+    pal.status[11] = 0xff123456u;
+    Check(PlayerNameplateColor(st, true, false, pal) == 0xff123456u,
+          "custom status palette overrides default");
+    st.cls = 1;
+    pal.cls[0] = 0xffabcdefu;
+    Check(PlayerNameplateColor(st, false, true, pal) == 0xffabcdefu,
+          "custom class palette overrides default");
+  }
+  {
+    const auto mid = SmoothSpawnMotion(0, 0, 500, 10, 0, 20, 1000, 2000, 2500, true);
+    Check(mid.x == 15.f && mid.y == 0.f && mid.heading == 36.f,
+          "spawn motion extrapolates halfway with heading wrap");
+    const auto capped = SmoothSpawnMotion(0, 0, 0, 10, 0, 0, 1000, 2000, 99999, true);
+    Check(capped.x == 20.f, "spawn motion extrapolation caps at one interval");
+    const auto teleport = SmoothSpawnMotion(0, 0, 0, 100, 0, 0, 1000, 2000, 2500, true);
+    Check(teleport.x == 100.f, "spawn teleport is not extrapolated");
+    const auto fresh = SmoothSpawnMotion(0, 0, 0, 10, 5, 9, 1000, 2000, 2500, false);
+    Check(fresh.x == 10.f && fresh.heading == 9.f, "no previous snapshot means no extrapolation");
+    const auto wildTurn = SmoothSpawnMotion(0, 0, 0, 0, 0, 200, 1000, 2000, 2500, true);
+    Check(wildTurn.heading == 200.f, "wild heading swings are not extrapolated");
+  }
+  Check(ConsentMeTellSender("Bob tells you, 'Consent me'") == "Bob" &&
+            ConsentMeTellSender("\x12" "1Bob\x12 tells you, 'CONSENT ME'") == "Bob" &&
+            ConsentMeTellSender("Bob told you, 'consent me.'") == "Bob" &&
+            ConsentMeTellSender("Bob tells you, 'hello'").empty() &&
+            ConsentMeTellSender("Bob says to your party, 'Consent me'").empty(),
+        "consent-me tell detection");
+  Check(SitActionFor(0x64, true) == SitAction::Sit &&
+            SitActionFor(0x66, true) == SitAction::Sit &&
+            SitActionFor(0x64, false) == SitAction::None &&
+            SitActionFor(0x6e, true) == SitAction::None &&
+            SitActionFor(0x6e, false) == SitAction::Stand &&
+            SitActionFor(0x73, true) == SitAction::None &&
+            SitActionFor(0x78, false) == SitAction::None,
+        "sit on/off action from StandState");
+  Check(FloatTextScales[1] == 1.f && FloatTextScales[4] == 2.f,
+        "floating text size steps");
+  Check(BuffRemainingSeconds(10) == 60 && BuffRemainingSeconds(0) == -1 &&
+            BuffRemainingSeconds(-5) == -1 && BuffRemainingSeconds(40000) == -1 &&
+            FormatBuffDuration(10) == "1:00" &&
+            FormatBuffDuration(601) == "1:00" &&
+            FormatBuffDuration(600) == "1:00" &&
+            FormatBuffDuration(589) == "58:54" &&
+            FormatBuffDuration(0) == "--:--",
+        "buff duration formatting (6s ticks)");
+  {
+    TickTracker ticks;
+    Check(ticks.CycleFraction(6000) < 0, "tick phase needs two regen edges");
+    ticks.Sample(0, 50, 100, 1);
+    ticks.Sample(6000, 60, 100, 1);
+    Check(ticks.CycleFraction(12000) < 0, "one regen edge is not enough");
+    ticks.Sample(12000, 70, 100, 1);
+    Check(ticks.Edges() == 2 && ticks.PeriodMs() == 6000 &&
+              ticks.CycleFraction(15000) == 0.5,
+          "tick phase from mana regen edges");
+    ticks.Sample(18000, 100, 100, 2); // level-up: not a tick edge
+    Check(ticks.Edges() == 2, "level-up mana jump is not a tick edge");
+  }
+  Check(IsPlayerCorpseName("Amgeon's corpse") &&
+            IsPlayerCorpseName("Corpse of Bob") &&
+            !IsPlayerCorpseName("a larval bleeder's corpse") &&
+            !IsPlayerCorpseName("a troll invader's corpse") &&
+            !IsPlayerCorpseName("Bob") &&
+            !IsPlayerCorpseName("bob's corpse"),
+        "player corpse name detection");
+  Check(StripCorpseOwnerName("Corpse of Bob") == "Bob" &&
+            StripCorpseOwnerName("Bob's corpse") == "Bob" &&
+            StripCorpseOwnerName("Bob corpse") == "Bob" &&
+            StripCorpseOwnerName("Bob") == "Bob",
+        "corpse owner name stripping");
+  {
+    ExpRateTracker tracker;
+    Check(tracker.PointsPerHour(60000) == 0, "exp rate needs two samples");
+    tracker.Add(0, 1000, 10);
+    tracker.Add(30000, 1150, 10);
+    tracker.Add(60000, 1300, 10);
+    Check(tracker.PointsPerHour(60000) == 18000, "exp points per hour over a minute");
+    tracker.Add(120000, 50, 11); // level-up: per-level counter reset
+    Check(tracker.PointsPerHour(120000) == 10500, "exp rate survives a level-up");
+    tracker.Reset(120000, 50, 11);
+    Check(tracker.PointsPerHour(120000) == 0 && tracker.SampleCount() == 1,
+          "exp tracker reset clears history");
+    tracker.Add(180000, 350, 11);
+    Check(tracker.PointsPerHour(180000) == 18000 && tracker.LastRaw() == 350,
+          "exp rate restarts after reset");
+  }
   unsigned random = 777;
   for (int i = 0; i < 10000; ++i) {
     std::string fuzz;

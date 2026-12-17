@@ -14,7 +14,7 @@ The in-game UI cleanup removes the Evolution, Shrouds, and Alt. Currency invento
 
 Character select hides Buy Slot, Gold membership/upgrade offers, and Drakkin race-selection buttons (including the purchase controls in character creation). Gusto also blocks PvP-off commands and disabling toggles before submission in zones labeled `(PVP)`/`[PVP]` or native PvP areas. Explicit enabling commands and toggles outside those zones remain available. `gusto-pvp-guard.log` records installation and blocked attempts.
 
-Chat input supports Ctrl+A/C/X/V, arrow-key movement, Shift+arrow selection, and Home/End. Clipboard copy and paste preserve RoF2 item-link markup; diagnostics are written to `gusto-chat-input.log`.
+Chat input supports Ctrl+A/C/X/V, arrow-key movement, Shift+arrow selection, and Home/End. Clipboard copy and paste preserve RoF2 item-link markup. Outgoing chat expands Zeal percent tokens (`%n`/`%mana`, `%h`/`%hp`, `%loc`, `%th`/`%targethp`, `%t`). Displayed chat can carry Zeal `/timestamp` prefixes, `/triggers` countdown timers parsed from `<character>-Triggers.txt`, a tell/invite sound, Tab completion for `/tell` names, and `/abbreviatedchat` (`[S] [Name]: msg`, mode 1 chat-only / 2 chat+log, with `/random` roll pairing).
 
 In Manage Mercenaries, select an owned mercenary and click **Make Hotkey** to create a key that follows that mercenary as the roster changes order. Recreate older mercenary hotkeys from this window because they store row numbers. If a roster entry has no unique identity, the button creates a **Mercenaries** hotkey that opens the management window.
 
@@ -105,8 +105,10 @@ depend on the AA types sent by the server.
 | Minimap | Hailstone Midnight-style circular map, zone geometry and labels, heading rotation, height filtering, zoom and adjustable arrow sizes. Player arrows use distinct colors; pets use light brown arrows. |
 | External map | Independent resizable map window that can be dragged to another monitor. |
 | Combat floats | Damage, misses, large hits and healing floats with filters and size controls. |
-| Overhead bars | HP, mana and stamina controls with independent sizes/colors and optional RPG frames. NPCs/pets show HP only and require a visible model; other players' mana is limited to known group data. |
-| Nameplates | Con colors, pink target highlighting, brackets, attack flashing, and EverQuest-style pet owner labels. |
+| Overhead bars | HP, mana and stamina controls with independent sizes/colors and optional RPG frames. NPCs/pets show HP only and require a visible model; other players' mana is limited to known group data. On dual-core machines (≤2 processors) bars are automatically capped nearest-first — self/target/group always shown — and NPC bars limited to 50 units. |
+| Nameplates | Con colors, pink target highlighting, brackets, attack flashing, EverQuest-style pet owner labels, and a ground target ring (red while attacking). |
+| Assist bar | Target-of-target name + HP bar inferred from combat packets (`/assistbar`), assist/defend modes. |
+| Raid bars | Class-priority or by-group raid HP grid (`/raidbars`) with threshold/always/never/filter class lists and optional click-to-target. |
 | Tagging | Native labels and 3D arrow/stop/paw markers; local, group, raid and channel exchange using `GUSTOTAG` messages and `Gt...` channel names. |
 | Death / feign death | Original extruded ghost and jester meshes; rising/fading effects, color/size controls, and native skeleton laugh for player feign death. |
 | Camera | Optional orientation smoothing, FOV, zoom and native camera-mode controls. |
@@ -116,7 +118,7 @@ depend on the AA types sent by the server.
 | Native keybinds | Slow Turn Left, Slow Turn Right and Toggle All Bags in EverQuest Options → Keys. |
 
 The settings menu has Map, Combat, Bars, Nameplates, Camera, Tags, Death / FD,
-Gamepad and Pipes pages. Slow turn and bag keybinds use the native game options.
+Gamepad, Pipes, Chat and Colors pages. Slow turn and bag keybinds use the native game options.
 Settings persist in `%LOCALAPPDATA%\Gusto\hud.ini` inside the active Windows/Wine
 profile. Updating the plugin preserves those settings.
 

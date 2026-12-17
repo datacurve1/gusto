@@ -162,6 +162,7 @@ void ReleaseGamepad(bool ready){
  for(int i=0;i<3;++i)if(injectedButtons[i])MouseButton(pad::MouseLeft+i,false);
  mouseMotion.Reset();stickDirections.Reset();lastPoll=0;lastHardwarePoll=0;
 }
+bool GamepadPollActive(){return options.enabled||captureInput.load()||connected;}
 void PollGamepad(bool allowed,bool ready,HWND window,bool mouseAllowed,unsigned gateReasons){
  // Polling hardware at frame rate (twice per frame from two call sites) is
  // pure cost on Windows when the feature is off, and redundant when on:

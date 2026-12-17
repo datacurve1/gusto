@@ -39,6 +39,8 @@ namespace gusto::client::rof2
         constexpr BYTE AttackSetterExpected[] =
             {0x8A, 0x44, 0x24, 0x04, 0x56};
 
+        constexpr addresses::Global kPcClientGlobal{0x00dd261c,
+                                                    addresses::Storage::PointerStorage};
         constexpr std::uintptr_t kPlayerActorOffset = 0x101C;
         constexpr std::uintptr_t kActorTintVtableOffset = 0x190;
         constexpr std::uintptr_t kCharacterTypeOffset = 0x125;
@@ -58,23 +60,46 @@ namespace gusto::client::rof2
 
         static_assert(sizeof(NameplateBGR) == 3);
 
-        constexpr NameplateBGR kWhite{240, 240, 240};
-        constexpr NameplateBGR kYellow{0, 240, 240};
-        constexpr NameplateBGR kRed{0, 0, 240};
-        constexpr NameplateBGR kBlue{240, 64, 0};
-        constexpr NameplateBGR kLightBlue{240, 240, 0};
-        constexpr NameplateBGR kGreen{0, 240, 0};
-        constexpr NameplateBGR kPink{180, 80, 255};
+        // Adjustable nameplate palettes (Colors menu page). Defaults are
+        // Zeal's palette; con slots: 0 White, 1 Yellow, 2 Red, 3 Blue,
+        // 4 LightBlue, 5 Green, 6 Pink(target).
+        struct PaletteStore {
+            std::array<std::atomic<std::uint32_t>, 12> status{};
+            std::array<std::atomic<std::uint32_t>, 16> cls{};
+            std::array<std::atomic<std::uint32_t>, 7> con{};
+            PaletteStore() {
+                const auto d = hud::DefaultNameplatePalettes();
+                for (int i = 0; i < 12; ++i) status[i].store(d.status[i]);
+                for (int i = 0; i < 16; ++i) cls[i].store(d.cls[i]);
+                for (int i = 0; i < 7; ++i) con[i].store(d.con[i]);
+            }
+        };
+        PaletteStore& Palettes() { static PaletteStore store; return store; }
+        hud::NameplatePalettes SnapshotPalettes() {
+            hud::NameplatePalettes pal;
+            auto& store = Palettes();
+            for (int i = 0; i < 12; ++i) pal.status[i] = store.status[i].load();
+            for (int i = 0; i < 16; ++i) pal.cls[i] = store.cls[i].load();
+            for (int i = 0; i < 7; ++i) pal.con[i] = store.con[i].load();
+            return pal;
+        }
+        NameplateBGR BgrFromArgb(std::uint32_t argb) {
+            return NameplateBGR{BYTE(argb), BYTE(argb >> 8), BYTE(argb >> 16)};
+        }
+        NameplateBGR ConColorAt(int idx) {
+            return BgrFromArgb(Palettes().con[idx].load());
+        }
 
         bool IsAttackingTargetNpc(void* self);
         std::atomic_bool conColors{true}, pinkTarget{true}, attackBrackets{true}, attackFlash{true};
+        std::atomic_bool playerStatusColors{true}, playerClassColors{false};
         std::atomic<float> flashRate{15.5f};
         std::atomic_bool nameOptionsDirty{false}, nativePetOwners{true};
-        const NameplateBGR* TargetTint(void* spawn) {
+        NameplateBGR TargetTint(void* spawn) {
             if (attackFlash && IsAttackingTargetNpc(spawn) &&
                 hud::AttackFlashWhite(GetTickCount64(),flashRate.load()))
-                return &kWhite;
-            return &kPink;
+                return ConColorAt(0);
+            return ConColorAt(6);
         }
 
         constexpr LONG kMaxLoggedCalls = 500;
@@ -255,15 +280,15 @@ namespace gusto::client::rof2
 
 
 
-        const NameplateBGR* GetNpcConColor(int playerLevel, int npcLevel)
+        NameplateBGR GetNpcConColor(int playerLevel, int npcLevel)
         {
             const int difference = npcLevel - playerLevel;
 
             if (difference == 0)
-                return &kWhite;
+                return ConColorAt(0);
 
             if (difference > 0)
-                return difference <= 3 ? &kYellow : &kRed;
+                return ConColorAt(difference <= 3 ? 1 : 2);
 
             int greenThreshold = -16;
             int lightBlueThreshold = -11;
@@ -365,12 +390,107 @@ namespace gusto::client::rof2
             }
 
             if (difference <= greenThreshold)
-                return &kGreen;
+                return ConColorAt(5);
 
             if (difference <= lightBlueThreshold)
-                return &kLightBlue;
+                return ConColorAt(4);
 
-            return &kBlue;
+            return ConColorAt(3);
+        }
+
+        std::unordered_set<std::uint32_t> GroupMemberIdsCached()
+        {
+            static std::unordered_set<std::uint32_t> cached;
+            static ULONGLONG cachedAt = 0;
+            const auto nowTick = GetTickCount64();
+            if (nowTick - cachedAt < 250) return cached;
+            cachedAt = nowTick;
+            cached.clear();
+            void* pc = ResolvePointer(g_module, g_validation, kPcClientGlobal, 4);
+            void* group = nullptr;
+            if (!pc || !ReadValue(static_cast<const BYTE*>(pc) + 0x31cc, group) || !group)
+                return cached;
+            for (int i = 0; i < 6; ++i)
+            {
+                void* member = nullptr;
+                void* spawn = nullptr;
+                std::uint32_t id = 0;
+                if (ReadValue(static_cast<const BYTE*>(group) + 4 + i * 4, member) && member &&
+                    ReadValue(static_cast<const BYTE*>(member) + 0x28, spawn) && spawn &&
+                    ReadValue(static_cast<const BYTE*>(spawn) + 0x148, id) && id)
+                    cached.insert(id);
+            }
+            return cached;
+        }
+
+        std::unordered_set<std::string> RaidNamesCached()
+        {
+            static std::unordered_set<std::string> cached;
+            static ULONGLONG cachedAt = 0;
+            const auto nowTick = GetTickCount64();
+            if (nowTick - cachedAt < 250) return cached;
+            cachedAt = nowTick;
+            cached.clear();
+            const auto raidAddress = ResolvePreferredVA(g_module, 0xdd2690, 0x3964);
+            if (!raidAddress) return cached;
+            const auto* raid = reinterpret_cast<const BYTE*>(raidAddress);
+            for (int i = 0; i < 72; ++i)
+            {
+                BYTE used = 0;
+                if (!ReadValue(raid + 0x218 + i, used) || !used) continue;
+                char text[64]{};
+                if (!ReadValue(raid + 0x260 + i * 0x94, text)) continue;
+                text[sizeof(text) - 1] = '\0';
+                if (text[0]) cached.emplace(text);
+            }
+            return cached;
+        }
+
+        hud::PlayerNameplateStatus ReadPlayerStatus(const BYTE* selfBytes,
+                                                    const BYTE* localBytes)
+        {
+            hud::PlayerNameplateStatus status;
+            auto copy = [&](const BYTE* base, std::uintptr_t off, auto& out) {
+                std::memcpy(&out, base + off, sizeof(out));
+            };
+            BYTE clsByte = 0;
+            copy(selfBytes, 0xeb8, clsByte);
+            status.cls = clsByte;
+            int afk = 0;
+            copy(selfBytes, 0x3c0, afk);
+            status.afk = afk != 0;
+            BYTE lfg = 0;
+            copy(selfBytes, 0x440, lfg);
+            status.lfg = lfg != 0;
+            int guild = 0, selfGuild = 0;
+            copy(selfBytes, 0x34c, guild);
+            copy(localBytes, 0x34c, selfGuild);
+            status.myGuild = guild > 0 && guild == selfGuild;
+            status.otherGuild = guild > 0 && guild != selfGuild;
+            status.guildLfg = status.lfg && status.myGuild;
+            std::uint32_t id = 0;
+            copy(selfBytes, 0x148, id);
+            status.group = GroupMemberIdsCached().contains(id);
+            char nameText[64]{};
+            copy(selfBytes, 0xa4, nameText);
+            nameText[sizeof(nameText) - 1] = '\0';
+            status.raid = RaidNamesCached().contains(std::string(nameText));
+            BYTE pvp = 0, inPvp = 0, selfPvp = 0, selfInPvp = 0;
+            copy(selfBytes, 0x349, pvp);
+            copy(selfBytes, 0x2e1, inPvp);
+            copy(localBytes, 0x349, selfPvp);
+            copy(localBytes, 0x2e1, selfInPvp);
+            // PvP is on for this player when either PvP signal is set;
+            // coloring applies while our own PvP is also on (or for self).
+            const bool spawnPvpOn = pvp != 0 || inPvp != 0;
+            const bool selfPvpOn = selfPvp != 0 || selfInPvp != 0;
+            if (spawnPvpOn && (selfPvpOn || selfBytes == localBytes))
+            {
+                if (selfBytes == localBytes) status.pvpEnemy = true;
+                else if (status.myGuild || status.group || status.raid) status.pvpAlly = true;
+                else status.pvpEnemy = true;
+            }
+            return status;
         }
 
         void ApplyNpcConColor(void* self)
@@ -394,13 +514,16 @@ namespace gusto::client::rof2
                 reinterpret_cast<const void*>(selfAddress + kCharacterTypeOffset),
                 sizeof(characterType));
 
-            // Do not alter player characters or corpses.
-            if (characterType != kNpcType)
+            const bool isNpc = characterType == kNpcType;
+            const bool isPlayer = characterType == 0;
+            // Corpses (and any other character types) keep client tinting.
+            if (!isNpc && !isPlayer)
                 return;
 
-            std::memcpy(&npcLevel,
-                reinterpret_cast<const void*>(selfAddress + kLevelOffset),
-                sizeof(npcLevel));
+            if (isNpc)
+                std::memcpy(&npcLevel,
+                    reinterpret_cast<const void*>(selfAddress + kLevelOffset),
+                    sizeof(npcLevel));
 
             // Local player pointer/level changes only on zone or level
             // events; cache the resolved pointer briefly (the level
@@ -438,7 +561,7 @@ namespace gusto::client::rof2
                 return;
 
             // Zero is not a usable character level.
-            if (playerLevel == 0 || npcLevel == 0)
+            if (isNpc && (playerLevel == 0 || npcLevel == 0))
                 return;
 
             void* actor = nullptr;
@@ -499,14 +622,31 @@ namespace gusto::client::rof2
                 clientState->GetTarget() ==
                     reinterpret_cast<PlayerClient*>(self);
 
-            if (!(isTarget && pinkTarget) && !conColors) return;
-            const NameplateBGR* color = (isTarget && pinkTarget)
-                ? TargetTint(self) : GetNpcConColor(playerLevel, npcLevel);
+            NameplateBGR chosen{};
+            if (isTarget && pinkTarget)
+                chosen = TargetTint(self);
+            else if (isNpc)
+            {
+                if (!conColors) return;
+                chosen = GetNpcConColor(playerLevel, npcLevel);
+            }
+            else
+            {
+                if (!playerStatusColors.load() && !playerClassColors.load()) return;
+                const auto status = ReadPlayerStatus(
+                    reinterpret_cast<const BYTE*>(self),
+                    reinterpret_cast<const BYTE*>(localPlayer));
+                const std::uint32_t argb = hud::PlayerNameplateColor(
+                    status, playerStatusColors.load(), playerClassColors.load(),
+                    SnapshotPalettes());
+                if (!argb) return;
+                chosen = BgrFromArgb(argb);
+            }
 
             const auto setActorTint =
                 reinterpret_cast<SetActorTintFn>(functionAddress);
 
-            setActorTint(actor, color);
+            setActorTint(actor, &chosen);
         }
 
         // __fastcall with the 3rd parameter on the stack matches a thiscall
@@ -748,14 +888,26 @@ namespace gusto::client::rof2
 
     NameplateOptions GetNameplateOptions() {
         return {conColors.load(), pinkTarget.load(), attackBrackets.load(),
-                attackFlash.load(), flashRate.load()};
+                attackFlash.load(), flashRate.load(),
+                playerStatusColors.load(), playerClassColors.load()};
     }
     void SetNameplateOptions(const NameplateOptions& o) {
         conColors=o.conColors; pinkTarget=o.pinkTarget; attackBrackets=o.brackets;
         attackFlash=o.attackFlash;
+        playerStatusColors=o.playerStatusColors; playerClassColors=o.playerClassColors;
         flashRate=std::isfinite(o.flashChangesPerSecond)
             ? std::clamp(o.flashChangesPerSecond, 1.f, 16.f) : 15.5f;
         nameOptionsDirty=true;
+    }
+    hud::NameplatePalettes GetNameplatePalettes() {
+        return SnapshotPalettes();
+    }
+    void SetNameplatePalettes(const hud::NameplatePalettes& palettes) {
+        auto& store = Palettes();
+        for (int i = 0; i < 12; ++i) store.status[i].store(palettes.status[i]);
+        for (int i = 0; i < 16; ++i) store.cls[i].store(palettes.cls[i]);
+        for (int i = 0; i < 7; ++i) store.con[i].store(palettes.con[i]);
+        nameOptionsDirty = true;
     }
     void SetNativePetOwnerNames(bool enabled) {
         if (nativePetOwners.exchange(enabled)!=enabled) nameOptionsDirty=true;
@@ -790,7 +942,7 @@ namespace gusto::client::rof2
         auto refreshOne=[&](void* object){
             if (!object) return;
             BYTE type=255;
-            if (!ReadValue(static_cast<const BYTE*>(object)+kCharacterTypeOffset,type) || type!=kNpcType) return;
+            if (!ReadValue(static_cast<const BYTE*>(object)+kCharacterTypeOffset,type) || type>1) return;
             if (g_originalTint) g_originalTint(object);
             ApplyNpcConColor(object);
             if (g_originalState) InvokeNameState(object,true);
@@ -829,7 +981,10 @@ namespace gusto::client::rof2
                     ((owner && (old==owners.end() || old->second!=identity)) ||
                      (!owner && old!=owners.end() && old->second.second));
                 if (type==kNpcType) owners[spawn]=identity;
-                if (type==kNpcType && (changed || ownerChanged || spawn==target || spawn==oldTarget)) {
+                const bool wantPlayer = type==0 &&
+                    (playerStatusColors.load() || playerClassColors.load()) &&
+                    (changed || spawn==target || spawn==oldTarget);
+                if ((type==kNpcType && (changed || ownerChanged || spawn==target || spawn==oldTarget)) || wantPlayer) {
                     if (g_originalTint) g_originalTint(spawn);
                     ApplyNpcConColor(spawn);
                     if ((spawn==target || spawn==oldTarget || ownerChanged || (changed && owner)) && g_originalState)
@@ -857,7 +1012,7 @@ namespace gusto::client::rof2
     {
         const ClientState* state = GetClientState();
         BYTE npcLevel = 0, playerLevel = 0;
-        const NameplateBGR* color = &kWhite;
+        NameplateBGR color = ConColorAt(0);
         if (state && spawn == state->GetTarget() && pinkTarget) color = TargetTint(spawn);
         else if (conColors && state && spawn &&
             ReadValue(static_cast<const BYTE*>(spawn) + kLevelOffset, npcLevel) &&
@@ -865,8 +1020,8 @@ namespace gusto::client::rof2
             ReadValue(reinterpret_cast<const BYTE*>(state->GetLocalPlayer()) + kLevelOffset, playerLevel) &&
             npcLevel && playerLevel)
             color = GetNpcConColor(playerLevel, npcLevel);
-        return 0xff000000u | (std::uint32_t(color->red) << 16) |
-            (std::uint32_t(color->green) << 8) | color->blue;
+        return 0xff000000u | (std::uint32_t(color.red) << 16) |
+            (std::uint32_t(color.green) << 8) | color.blue;
     }
 
     bool InstallNameplateHooks(

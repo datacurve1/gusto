@@ -17,6 +17,7 @@ struct View {
   float range=1200,panX=0,panY=0;
   POINT last{};
   bool dragging=false;
+  int paintMs=100;
   std::string zone;
   HFONT font=nullptr;
 };
@@ -50,9 +51,14 @@ void Paint(HDC dc,RECT area,View& view) {
   const int saved=SaveDC(dc);
   IntersectClipRect(dc,10,36,width-10,height-36);
   SelectObject(dc,GetStockObject(DC_PEN)); SelectObject(dc,GetStockObject(DC_BRUSH));
+  // Cull in map space before projecting: most zone lines are nowhere near
+  // the visible rect, and this paint runs on a second thread that shares
+  // the game's cores.
+  const float cullRange=view.range*std::hypot(halfW,halfH)/radius;
   if (state.map) {
     for (const auto& line:state.map->lines) {
       if (!(state.layers&(1<<line.layer))) continue;
+      if (!hud::SegmentNearCenter(line.a,line.b,center,cullRange)) continue;
       auto a=project(line.a),b=project(line.b);
       if (!hud::ClipRect(a,b,halfW,halfH)) continue;
       auto color=(line.color&0xffffff)?line.color:0xffc6ccd6;
@@ -62,6 +68,7 @@ void Paint(HDC dc,RECT area,View& view) {
     if (state.labels)
       for (const auto& label:state.map->labels) {
         if (!(state.layers&(1<<label.layer))) continue;
+        if (!hud::SegmentNearCenter(label.p,label.p,center,cullRange)) continue;
         auto p=project(label.p);
         if (!std::isfinite(p.x)||!std::isfinite(p.y)||std::fabs(p.x)>halfW||std::fabs(p.y)>halfH) continue;
         SetTextColor(dc,Color((label.color&0xffffff)?label.color:0xffedf2fa));
@@ -89,7 +96,13 @@ LRESULT CALLBACK WindowProc(HWND hwnd,UINT message,WPARAM wp,LPARAM lp) {
   if (!view) return DefWindowProcW(hwnd,message,wp,lp);
   switch (message) {
   case WM_CREATE: SetTimer(hwnd,1,100,nullptr); return 0;
-  case WM_TIMER: InvalidateRect(hwnd,nullptr,FALSE); return 0;
+  case WM_TIMER: {
+    // A minimized/occluded window must not burn a core repainting GDI.
+    if (IsIconic(hwnd)) return 0;
+    const int want=Snapshot().paintMs;
+    if (want>=50 && want!=view->paintMs) { view->paintMs=want; SetTimer(hwnd,1,want,nullptr); }
+    InvalidateRect(hwnd,nullptr,FALSE); return 0;
+  }
   case WM_ERASEBKGND:return 1;
   case WM_PAINT: {
     PAINTSTRUCT ps{}; auto target=BeginPaint(hwnd,&ps); RECT rect{}; GetClientRect(hwnd,&rect);
@@ -156,6 +169,7 @@ bool OpenExternalMap() {
 }
 void CloseExternalMap(){closing=true;if(auto hwnd=mapWindow.load())PostMessageW(hwnd,WM_CLOSE,0,0);}
 HWND ExternalMapWindow(){return mapWindow.load();}
+bool ExternalMapIconic(){auto hwnd=mapWindow.load();return hwnd&&IsIconic(hwnd)!=FALSE;}
 bool ExternalMapRunning(){return starting.load();}
 void UpdateExternalMap(ExternalMapState state) {
   AcquireSRWLockExclusive(&stateLock);latest=std::move(state);ReleaseSRWLockExclusive(&stateLock);

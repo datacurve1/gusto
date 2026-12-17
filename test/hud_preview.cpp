@@ -114,10 +114,19 @@ int main() {
   std::filesystem::create_directories(settingsRoot);
   SetEnvironmentVariableW(L"LOCALAPPDATA",settingsRoot.c_str());
   Load();
-  cfg.players=false; cfg.healing=false; cfg.barRange=375;cfg.arrowScale=2.25f;cfg.life.npc=false;cfg.life.duration=11;cfg.life.rise=.7f;
+  cfg.players=false; cfg.healing=false; cfg.barRange=375;cfg.arrowScale=2.25f;cfg.life.npc=false;cfg.life.duration=11;cfg.life.rise=.7f;cfg.autoConsent=true;cfg.expRateShow=true;cfg.buffX=123;cfg.buffY=345;
   cfg.life.npcColor=0xff65ed96;cfg.life.playerColor=0xffb68bff;cfg.life.npcScale=2.2f;
   auto padOptions=GetGamepadOptions();padOptions.enabled=true;padOptions.slot=2;padOptions.backend=2;padOptions.joystickLayout=1;padOptions.joystickButtons[0]=4;padOptions.deadzone=.4f;padOptions.bindings[0]=pad::MouseLeft;padOptions.mouseStick=2;padOptions.mouseSpeed=1200;padOptions.invertMouseY=true;SetGamepadOptions(padOptions);
   SetNameplateOptions({false,false,false,false,12});
+  {
+    std::uint32_t slot=0xffff0000;
+    CyclePaletteColor(slot,1);check(slot!=0xffff0000);
+    CyclePaletteColor(slot,-1);check(slot==0xffff0000);
+    check(PaletteColorName(0xffff0000)=="#FF0000" && PaletteColorName(0xff35d85b)=="Green");
+    auto pal=hud::DefaultNameplatePalettes();
+    pal.status[0]=0xff123456;pal.cls[7]=0xffabcdef;pal.con[6]=0xff010203;
+    SetNameplatePalettes(pal);
+  }
   SetTagDisplayOptions({false,false,false,true,true,true,true});
   SetPipeOptions({false,true,250,true});
   cfg.barWidth=88;cfg.barHeight=9;cfg.barWidths={96,72,60,80};cfg.barHeights={10,6,4,7};cfg.npcHpColor=0xff55ddd0;cfg.barRpg=true;cfg.hpColor=0xffff5555;cfg.manaColor=0xffffffff;cfg.staminaColor=0xffb68bff;
@@ -128,6 +137,9 @@ int main() {
   check(cfg.barWidths==std::array<float,4>{96,72,60,80} && cfg.barHeights==std::array<float,4>{10,6,4,7} && cfg.npcHpColor==0xff55ddd0 && cfg.barRpg);
   check(cfg.barWidth==88 && cfg.barHeight==9 && cfg.hpColor==0xffff5555 && cfg.manaColor==0xffffffff && cfg.staminaColor==0xffb68bff);
   check(GetGamepadOptions().backend==2 && GetGamepadOptions().joystickLayout==1 && GetGamepadOptions().joystickButtons[0]==4);
+  {const auto pal=GetNameplatePalettes();check(pal.status[0]==0xff123456 && pal.cls[7]==0xffabcdef && pal.con[6]==0xff010203);}
+  check(cfg.autoConsent&&cfg.expRateShow);
+  check(cfg.buffX==123&&cfg.buffY==345);
   check(cfg.life.npcColor==0xff65ed96 && cfg.life.playerColor==0xffb68bff && cfg.life.npcScale==2.2f);
   check(!GetPipeOptions().enabled && GetPipeOptions().verbose && GetPipeOptions().delay==250 && GetPipeOptions().zealAlias);
   const auto restoredNames=GetNameplateOptions();
@@ -141,6 +153,27 @@ int main() {
   WritePrivateProfileStringW(L"Gamepad",L"Binding0",L"480",settingsPath.c_str());
   WritePrivateProfileStringW(L"Gamepad",L"Binding1",L"37",settingsPath.c_str());Load();
   check(GetGamepadOptions().bindings[0]==pad::MouseRight && GetGamepadOptions().bindings[1]==pad::Options{}.bindings[1]);
+  // Abbreviated chat rewrites known players only; NPC dialogue is untouched.
+  cfg.abbrevChat=2;
+  {
+    HudSpawn player{}; player.id=999; player.type=0; player.cls=1;
+    std::strncpy(player.name,"Bob",sizeof(player.name)-1);
+    hudSpawns.clear(); hudSpawns.push_back(player);
+    const auto spoken=HudAbbreviateChat("Bob says, 'hi'",false);
+    check(spoken && *spoken=="[S] [Bob]: hi");
+    const auto npc=HudAbbreviateChat("A Guard says, 'Halt!'",false);
+    check(npc && *npc=="A Guard says, 'Halt!'");
+    const auto pet=HudAbbreviateChat("Bob's pet says to your party, 'rawr'",false);
+    check(pet && *pet=="Bob's pet says to your party, 'rawr'");
+    cfg.classChatColors=true;
+    check(HudClassTagText("[S] [Bob]: hi")=="[WAR Bob]: hi");
+    check(HudClassTagText("Bob says to your party, 'rawr'")=="[WAR] Bob says to your party, 'rawr'");
+    check(HudClassTagText("A Guard says, 'Halt!'")=="A Guard says, 'Halt!'");
+    check(HudClassTagText("<a \"tell Bob\">Bob</a> tells you, 'hi'")=="[WAR] <a \"tell Bob\">Bob</a> tells you, 'hi'");
+    check(HudClassTagText("\x12" "1Bob\x12 tells you, 'hi'")=="[WAR] \x12" "1Bob\x12 tells you, 'hi'");
+    cfg.classChatColors=false;
+    hudSpawns.clear(); cfg.abbrevChat=0;
+  }
   // Remove only the files just created by this test in its unique directory.
   std::filesystem::remove(settingsPath);
   std::filesystem::remove(settingsPath.parent_path());
@@ -175,6 +208,34 @@ int main() {
   barEdit=1;float hpWidth=cfg.barWidths[0],manaWidth=cfg.barWidths[1];Action(201);check(cfg.barWidths[0]==hpWidth && cfg.barWidths[1]==manaWidth+4);
   barEdit=3;auto playerWidth=cfg.barWidths[0];Action(201);check(cfg.barWidths[3]==52 && cfg.barWidths[0]==playerWidth);Action(214);check(cfg.npcHpColor!=cfg.hpColor);
   barEdit=2;float manaHeight=cfg.barHeights[1];Action(203);check(cfg.barHeights[1]==manaHeight && cfg.barHeights[2]==5);
+  Action(176);check(cfg.autoConsent);Action(176);check(!cfg.autoConsent);
+  Action(177);check(cfg.expRateShow);Action(177);check(!cfg.expRateShow);
+  {std::string reply;check(HandleHudCommand("/gusto autoconsent all",reply)&&cfg.autoConsent&&cfg.autoConsentAll);
+   check(HandleHudCommand("/gusto autoconsent group",reply)&&cfg.autoConsent&&!cfg.autoConsentAll);
+   check(HandleHudCommand("/gusto autoconsent on",reply)&&cfg.autoConsent&&reply.find("on")!=std::string::npos);
+   check(HandleHudCommand("/gusto autoconsent off",reply)&&!cfg.autoConsent);
+   check(HandleHudCommand("/resetexp",reply)&&expResetPending);expResetPending=false;
+   check(HandleHudCommand("/gusto exp",reply)&&reply.rfind("Exp:",0)==0);
+   check(HandleHudCommand("/targetprevious",reply)&&reply.find("No previous")!=std::string::npos);
+   check(HandleHudCommand("/sit on",reply)&&reply.find("unavailable")!=std::string::npos);
+   check(!HandleHudCommand("/sit",reply));}
+  {const int before=cfg.floatSizeIdx;Action(184);check(cfg.floatSizeIdx==before+1);
+   Action(183);Action(183);check(cfg.floatSizeIdx==before-1);Action(184);}
+  Action(185);check(!cfg.buffTimers);Action(185);check(cfg.buffTimers);
+  Action(186);check(!cfg.tickBar);Action(186);check(cfg.tickBar);
+  {std::string reply;check(HandleHudCommand("/buffpos 70 80",reply)&&cfg.buffX==70&&cfg.buffY==80);
+   check(HandleHudCommand("/gusto buffpos 50 60",reply)&&cfg.buffX==50&&cfg.buffY==60);}
+  CaptureBuffs(nullptr);check(localBuffs.empty());
+  {std::string reply;check(HandleHudCommand("/drag off",reply)&&reply.find("stopped")!=std::string::npos);
+   check(HandleHudCommand("/drag",reply)); // alias fallback queues /corpsedrag
+}
+  {HudSpawn self{};self.id=localId;self.type=0;std::strncpy(self.name,"Me",sizeof(self.name)-1);
+   HudSpawn bob{};bob.id=999;bob.type=0;bob.guild=7;std::strncpy(bob.name,"Bob",sizeof(bob.name)-1);
+   hudSpawns={self,bob};localId=self.id;int selfGuildBefore=self.guild;(void)selfGuildBefore;
+   check(!ConsentEligible("Bob"));
+   self.guild=7;hudSpawns[0]=self;
+   check(ConsentEligible("Bob"));}
+  hudSpawns.clear();
   // A known spell uses cell 51, on the second sheet. Give the two halves
   // different colors to catch both cell and bottom-up Targa addressing errors.
   const auto spellSkin = settingsRoot / "uifiles" / "default";
@@ -197,8 +258,8 @@ int main() {
     image.write(reinterpret_cast<const char*>(sheet.data()), sheet.size() * sizeof(sheet[0]));
   }
   // Exercise every menu page and the binding picker, device subpage and RPG art.
-  for (int preview=0;preview<14;++preview) {
-  int page=preview<9?preview:preview==9?2:7;padListening=preview==12;padKeyListening=preview==13;if(padListening)BeginGamepadInputCapture();if(padKeyListening){CancelGamepadInputCapture();BeginGamepadKeyboardCapture();}padDevicePage=preview==10;padPicker=preview==11;padCategory=3;padPickerPage=0;padModifiers=pad::Control;
+  for (int preview=0;preview<18;++preview) {
+  int page=preview<10?preview:preview==10?2:preview>=15?10:7;colorGroup=preview>=15?preview-15:0;padListening=preview==13;padKeyListening=preview==14;if(padListening)BeginGamepadInputCapture();if(padKeyListening){CancelGamepadInputCapture();BeginGamepadKeyboardCapture();}padDevicePage=preview==11;padPicker=preview==12;padCategory=3;padPickerPage=0;padModifiers=pad::Control;
   device->Clear(0, nullptr, D3DCLEAR_TARGET|D3DCLEAR_ZBUFFER, 0xff253544, 1, 0);
   check(SUCCEEDED(device->BeginScene()));
   check(canvas.Init(device, settingsRoot));
@@ -222,6 +283,7 @@ int main() {
   D3DVIEWPORT9 viewport{0, 0, 900, 700, 0, 1};
   PlayerSnapshot player{};
   player.heading = 64;
+  if (preview>=15) player.x = 0.4f; // exercise minimap cache-hit translation
   std::array<BYTE,0x1200> fakeSpawn{};
   std::array<BYTE,0x200> fakeActor{};
   std::array<BYTE,0x1800> fakeRender{};
@@ -270,12 +332,13 @@ int main() {
   check(!NpcModelVisible(npcSpawn,ActorFields{},visibleNpc));
   auto npc=previewSpawn; npc.object=npcMemory.data(); npc.actor=npcActor.data(); npc.id=npcId; npc.race=1;
   npc.type=1; npc.owner=321; npc.position={100,100,0}; hudSpawns.push_back(npc);
-  cfg.barWidths=page==2?std::array<float,4>{96,96,96,96}:std::array<float,4>{48,48,48,48};cfg.barHeights=page==2?std::array<float,4>{8,8,8,8}:std::array<float,4>{4,4,4,4};cfg.barRpg=preview==9;
-  if(preview==9){cfg.barWidths={96,72,60,80};cfg.barHeights={10,6,4,7};cfg.npcHpColor=0xff55ddd0;}
-  cfg.npcHpColor=preview==9?0xff55ddd0:page==2?0xffff5555:0xff35d85b;
+  cfg.barWidths=page==2?std::array<float,4>{96,96,96,96}:std::array<float,4>{48,48,48,48};cfg.barHeights=page==2?std::array<float,4>{8,8,8,8}:std::array<float,4>{4,4,4,4};cfg.barRpg=preview==10;
+  if(preview==10){cfg.barWidths={96,72,60,80};cfg.barHeights={10,6,4,7};cfg.npcHpColor=0xff55ddd0;}
+  cfg.npcHpColor=preview==10?0xff55ddd0:page==2?0xffff5555:0xff35d85b;
   cfg.hpColor=page==2?0xffff5555:0xff35d85b;cfg.manaColor=page==2?0xffffffff:0xff468dff;cfg.staminaColor=page==2?0xffb68bff:0xffffd45e;
   DrawOverheadBars(fakeRender.data(),viewport,player,0,&visibleNpc);
   DrawMinimap(player, viewport);
+  DrawBuffTimers(viewport);
   DrawMenu(viewport);
   canvas.Text(mapCX, mapCY + mapR + 11, "3:24 PM", TextColor, 0, 1, true);
   canvas.Text(780, 400, "125", 0xffffcc5c, 2, 1, true);
@@ -310,7 +373,7 @@ int main() {
     check((pixel(649, 563) & 0xffffff) == 0x20df20);
   }
   const auto npcHp=pixel(690,474),npcMana=pixel(690,497),npcStamina=pixel(690,504);
-  if(preview==9){
+  if(preview==10){
     check((pixel(690,474)&0xffffff)==0x55ddd0);check((pixel(720,474)&0xffffff)!=0x55ddd0);
     check((pixel(780,315)&0xffffff)==0xff5555);check((pixel(780,333)&0xffffff)==0xffffff);check((pixel(780,346)&0xffffff)==0xb68bff);
     check((pixel(746,315)&0xffffff)==0xff5555 && (pixel(746,333)&0xffffff)!=0xffffff);
@@ -338,7 +401,7 @@ int main() {
   info.biPlanes = 1;
   info.biBitCount = 32;
   info.biCompression = BI_RGB;
-  std::string filename=preview==12?"gusto-hud-map-controller-preview.bmp":preview==13?"gusto-hud-map-keyboard-preview.bmp":preview==9?"gusto-hud-rpg-bars-preview.bmp":preview==10?"gusto-hud-gamepad-device-preview.bmp":preview==11?"gusto-hud-gamepad-picker-preview.bmp":page==0 ? "gusto-hud-preview.bmp" :
+  std::string filename=preview==13?"gusto-hud-map-controller-preview.bmp":preview==14?"gusto-hud-map-keyboard-preview.bmp":preview==10?"gusto-hud-rpg-bars-preview.bmp":preview==11?"gusto-hud-gamepad-device-preview.bmp":preview==12?"gusto-hud-gamepad-picker-preview.bmp":page==0 ? "gusto-hud-preview.bmp" :
     "gusto-hud-preview-"+std::to_string(page)+".bmp";
   std::ofstream out(filename, std::ios::binary);
   out.write(reinterpret_cast<char *>(&file), sizeof(file));
@@ -348,7 +411,7 @@ int main() {
               desc.Width * 4);
   out.close();
   sys->UnlockRect();
-  if(preview==9){
+  if(preview==10){
     check(SUCCEEDED(device->Clear(0,nullptr,D3DCLEAR_TARGET|D3DCLEAR_ZBUFFER,0xff253544,1,0)));
     check(SUCCEEDED(device->BeginScene()));canvas.Begin();
     canvas.Depth(true,.05f);device->SetRenderState(D3DRS_ZWRITEENABLE,TRUE);
@@ -483,5 +546,5 @@ int main() {
   api->Release();
   DestroyWindow(hwnd);
   std::printf(
-      "PASS: independent external map resize/move/pan/zoom/close; DirectInput; profile mana/endurance; settings persistence; nine D3D9 menu pages; player/pet arrows, resource bars and text rendered/read back\n");
+      "PASS: independent external map resize/move/pan/zoom/close; DirectInput; profile mana/endurance; settings persistence; eleven D3D9 menu pages; player/pet arrows, resource bars and text rendered/read back\n");
 }

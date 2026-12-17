@@ -1,6 +1,8 @@
 #include "gusto/client/rof2/chat_input.hpp"
 
 #include "gusto/client/rof2/addresses.hpp"
+#include "gusto/client/rof2/hud_model.hpp"
+#include "gusto/client/rof2/hud_overlay.hpp"
 #include "gusto/client/rof2/globals.hpp"
 #include "gusto/client/rof2/hook_utils.hpp"
 
@@ -394,6 +396,58 @@ bool MoveSelection(void* edit, uint32_t key, bool shift) {
   return true;
 }
 
+hud::TabCompletion g_tabSession;
+std::string g_tabCommandPart;
+
+bool TryTabComplete(void* edit, bool reverse) {
+  CxStrRep* rep = nullptr;
+  const char* bytes = nullptr;
+  uint32_t length = 0, encoding = 0;
+  if (!GetText(edit, rep, bytes, length, encoding)) return false;
+  int tags = 0;
+  if (!GetTagCount(edit, tags) || tags != 0) return false;
+  int start = 0, end = 0;
+  if (!Read(edit, kStartPositionOffset, start) ||
+      !Read(edit, kEndPositionOffset, end))
+    return false;
+  const int total = PrintableLength(edit, static_cast<int>(length));
+  if (total < 0 || start != end || end != total) return false;
+  std::string text;
+  if (encoding == 0) {
+    text.assign(bytes, length);
+  } else {
+    text = WideToUtf8(std::wstring_view(
+        reinterpret_cast<const wchar_t*>(bytes), length));
+  }
+  std::string cmdPart, partial;
+  if (!hud::ParseTellCompletionPrefix(text, cmdPart, partial)) {
+    g_tabSession.Reset();
+    return false;
+  }
+  const std::string* chosen = nullptr;
+  const std::string* current = g_tabSession.Current();
+  const bool continuing = !g_tabSession.candidates.empty() &&
+                          cmdPart == g_tabCommandPart &&
+                          ((current && partial == *current) ||
+                           partial == g_tabSession.prefix);
+  if (continuing) {
+    chosen = g_tabSession.Next(reverse);
+  } else {
+    if (!g_tabSession.Start(partial, HudTellCandidates(partial)))
+      return true; // recognized tell line, nothing to complete: swallow Tab
+    g_tabCommandPart = cmdPart;
+    chosen = g_tabSession.Next(reverse);
+  }
+  if (!chosen) return true;
+  const int nameStart = total - static_cast<int>(partial.size());
+  if (nameStart < 0) return false;
+  g_setSelection(edit, nameStart, total);
+  NativeCxStr value{};
+  g_construct(&value, chosen->c_str());
+  g_replaceSelection(edit, value, false);
+  return true;
+}
+
 bool HandleEditKey(void* manager, uint32_t key, bool down) {
   if (!down) return false;
   void* edit = nullptr;
@@ -401,6 +455,12 @@ bool HandleEditKey(void* manager, uint32_t key, bool down) {
   BYTE shift = 0, control = 0;
   if (!Read(manager, kKeyboardFlagsOffset, shift) ||
       !Read(manager, kKeyboardFlagsOffset + 1, control)) return false;
+  if (key == 0x0f) { // Tab / Shift+Tab: tell-name completion
+    if (!control && TryTabComplete(edit, shift != 0)) return true;
+    g_tabSession.Reset();
+    return false;
+  }
+  g_tabSession.Reset(); // any other key ends a completion cycle (Zeal)
   if (control) {
     if (key == 0x2e) return CopySelection(edit, false); // C
     if (key == 0x2d) return CopySelection(edit, true);  // X

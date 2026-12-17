@@ -31,6 +31,9 @@ with zipfile.ZipFile(release, 'w', compression=zipfile.ZIP_DEFLATED, compresslev
     for asset in (root / 'assets/ui').rglob('*'):
         if asset.is_file():
             package.write(asset, str(asset.relative_to(root)))
+    for asset in (root / 'assets/targetrings').rglob('*'):
+        if asset.is_file():
+            package.write(asset, 'targetrings/' + asset.name)
     guide = (root / 'docs/gamepad.md').read_text().split('## Linux / Wine controllers')[0]
     package.writestr('CONTROLLER-KEYBINDS.md', guide)
     package.writestr('BUILD.json', json.dumps(manifest, indent=2) + '\n')

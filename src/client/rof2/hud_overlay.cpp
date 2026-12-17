@@ -3,6 +3,7 @@
 // layout and Midnight palette. MIT reference attributions in
 // THIRD_PARTY_NOTICES.md.
 #include "gusto/client/rof2/hud_overlay.hpp"
+#include "gusto/client/rof2/interpret_cmd_hook.hpp"
 #include "gusto/client/rof2/addresses.hpp"
 #include "gusto/client/rof2/globals.hpp"
 #include "gusto/client/rof2/hook_utils.hpp"
@@ -26,10 +27,13 @@
 #include <filesystem>
 #include <fstream>
 #include <limits>
+#include <map>
+#include <regex>
 #include <sstream>
 #include <vector>
 #include <unordered_map>
 #include <unordered_set>
+#include <mmsystem.h>
 #include <windowsx.h>
 #define DIRECTINPUT_VERSION 0x0800
 #include <dinput.h>
@@ -38,10 +42,23 @@ namespace {
 using hud::Point;
 HMODULE game = nullptr;
 ValidatedClient token;
-SRWLOCK hudLock = SRWLOCK_INIT;
+// Recursive lock: command submission from inside a Guard (auto-consent
+// flush, /consentclerics, /drag) re-enters chat processing on the same
+// thread, which takes Guard again. An SRWLock deadlocks there (the
+// Amgeon freeze on receiving "Consent me"); a CRITICAL_SECTION is
+// recursive per-thread, so re-entry is safe.
 struct Guard {
-  Guard() { AcquireSRWLockExclusive(&hudLock); }
-  ~Guard() { ReleaseSRWLockExclusive(&hudLock); }
+  static CRITICAL_SECTION* Lock() {
+    static CRITICAL_SECTION* cs = [] {
+      auto* cs = new CRITICAL_SECTION;
+      InitializeCriticalSection(cs);
+      return cs;
+    }();
+    return cs;
+  }
+  CRITICAL_SECTION* cs_;
+  Guard() : cs_(Lock()) { EnterCriticalSection(cs_); }
+  ~Guard() { LeaveCriticalSection(cs_); }
 };
 struct Settings {
   bool minimap = true, rotate = false, autoZ = true, group = true,
@@ -54,6 +71,34 @@ struct Settings {
   // Player bars layer: false = drawn in the world pass (under native UI
   // menus/labels); true = drawn in the overlay pass (over UI, legacy).
   bool playerBarsOverlay = false;
+  // Zeal assist bar (target-of-target), raid bars and target ring.
+  bool assistBar=false; int assistMode=0; float assistX=-1,assistY=-1;
+  int assistWindowMs=10000;
+  bool raidBars=false, raidBarsClickable=false;
+  hud::RaidBarOptions raidOptions;
+  float raidBarX=5, raidBarY=40; int raidBarRows=18;
+  bool targetRing=true;
+  int targetRingStyle=0; std::string targetRingTexture;
+  float targetRingOuter=10, targetRingInner=.5f, targetRingTransparency=.7f, targetRingFlash=1;
+  bool targetRingCone=true, targetRingTargetColor=false, targetRingIndicator=true,
+       targetRingDisableSelf=true, targetRingMatchHeading=false;
+  int chatTimestamps=0; bool tellSound=false;
+  std::string tellSoundName="Ding!", inviteSoundName="Ding!";
+  bool inviteSound=false;
+  int abbrevChat=0;
+  bool classChatColors=false; // class tags in chat (RoF2-native; STML colors are not parsed)
+  bool triggers=false; float triggerX=100,triggerY=200;
+  bool autoConsent=false; // Zeal: grant /consent on "Consent me" tells from group/raid/guild
+  bool autoConsentAll=false; // grant to anyone telling "Consent me" (explicit opt-in)
+  bool expRateShow=false; // exp points/hour under the minimap clock
+  int floatSizeIdx=1; // index into hud::FloatTextScales (Zeal /fcd size)
+  bool buffTimers=true; // buff panel (own buffs; separated from minimap)
+  bool tickBar=true; // approximate server-tick phase bar under the minimap clock
+  float buffX=100, buffY=340; // buff panel position (see /gusto buffpos)
+  std::string triggerFile;
+  bool mapWindowed=false, mapFrame=true;
+  float mapOpacity=1;
+  float mapWinX=-1,mapWinY=-1,mapWinW=720,mapWinH=580;
   float barRange = 250, arrowScale = 1,barWidth=48,barHeight=4;
   std::array<float,4> barWidths{48,48,48,48},barHeights{6,4,4,6};bool barRpg=true;
   std::uint32_t hpColor=0xff35d85b,manaColor=0xff468dff,staminaColor=0xffffd45e,npcHpColor=0xff35d85b;
@@ -83,13 +128,47 @@ struct HudSpawn {
   float heading = 0, height = 0;
   int race = 0;
   char name[64]{};
+  int cls = 0, level = 0;
+  int guild = 0;
+  // Previous snapshot's motion, for minimap arrow smoothing between
+  // refreshes (see hud::SmoothSpawnMotion).
+  Point prevPosition{};
+  float prevHeading = 0;
+  ULONGLONG sampledAt = 0, prevSampledAt = 0;
+  bool hasPrev = false;
   bool ownerIsPlayer = false;
   int hp = -1, hpMax = 0, mana = -1, manaMax = 0, stamina = -1, staminaMax = 0;
 };
 std::vector<HudSpawn> hudSpawns;
+hud::ExpRateTracker expTracker;
+hud::TickTracker tickTracker;
+struct BuffTimerInfo { int spellId=0, durationTicks=0; };
+std::vector<BuffTimerInfo> localBuffs;
+bool expResetPending = false;
+std::string pendingConsentName;
+// Commands queued from the command hook and flushed at frame time:
+// submitting from inside InterpretCmd is dropped by the client
+// (reentrancy), which silently broke /drag and /drag off.
+std::deque<std::string> pendingHudCommands;
+void QueueHudCommand(std::string command){
+  if(command.empty()||pendingHudCommands.size()>64)return;
+  pendingHudCommands.push_back(std::move(command));
+}
+std::uint32_t draggingCorpseId=0;
+std::string draggingCorpseName;
+void *trackedTarget = nullptr, *trackedPrevTarget = nullptr;
+std::uint32_t trackedTargetId = 0, trackedPrevTargetId = 0;
+struct RaidRosterEntry {
+  std::string name;
+  int cls = 0, group = -1;
+  bool groupLeader = false;
+};
+const std::vector<RaidRosterEntry>& RaidRoster();
+struct HitLink { std::uint32_t other=0; ULONGLONG born=0; };
+std::unordered_map<std::uint32_t,HitLink> lastAttackerByVictim,lastVictimByAttacker;
 std::unordered_map<std::uint32_t, hud::HealthSample> previousHealth;
 ULONGLONG spawnTick = 0;
-int menuPage = 0, padInput=0,barEdit=0,padCategory=0,padPickerPage=0,padModifiers=0;
+int menuPage = 0, padInput=0,barEdit=0,padCategory=0,padPickerPage=0,padModifiers=0,colorGroup=0;
 bool padPicker=false,padDevicePage=false,padListening=false,padKeyListening=false;
 std::string padBindingFeedback;
 std::vector<int> PadCommands(){
@@ -191,6 +270,30 @@ bool StoreFloat(void *p, float f) {
   VirtualProtect(p, 4, old, &unused);
   return true;
 }
+// Logical processors available to this process (affinity mask), computed
+// once. <=2 means a dual-core laptop: apply the low-spec tuning in
+// hud::TuningForCores automatically. There is no user toggle.
+int DetectedCores() {
+  static const int cores = [] {
+    DWORD_PTR mask = 0, systemMask = 0;
+    int count = 0;
+    if (GetProcessAffinityMask(GetCurrentProcess(), &mask, &systemMask) && mask) {
+      while (mask) { count += int(mask & 1); mask >>= 1; }
+    }
+    if (count <= 0)
+      count = int(GetActiveProcessorCount(ALL_PROCESSOR_GROUPS));
+    if (count <= 0) {
+      SYSTEM_INFO info{};
+      GetSystemInfo(&info);
+      count = int(info.dwNumberOfProcessors);
+    }
+    return count > 0 ? count : 4;
+  }();
+  return cores;
+}
+hud::PerfTuning Tuning() {
+  return hud::TuningForCores(DetectedCores(), 0);
+}
 void Save() {
   if (settingsPath.empty())
     return;
@@ -218,10 +321,56 @@ void Save() {
   put(L"NPCHPBarColor",cfg.npcHpColor&0xffffffu);put(L"HPBarColor",cfg.hpColor&0xffffffu);put(L"ManaBarColor",cfg.manaColor&0xffffffu);put(L"StaminaBarColor",cfg.staminaColor&0xffffffu);
   put(L"BarSelf",cfg.barSelf); put(L"BarsTargetOnly",cfg.barsTargetOnly); put(L"BarRange",cfg.barRange);
   put(L"PlayerBarsOverlay",cfg.playerBarsOverlay);
+  put(L"AssistBar",cfg.assistBar); put(L"AssistMode",cfg.assistMode);
+  put(L"AssistX",cfg.assistX); put(L"AssistY",cfg.assistY); put(L"AssistWindowMs",cfg.assistWindowMs);
+  put(L"RaidBars",cfg.raidBars); put(L"RaidBarsClickable",cfg.raidBarsClickable);
+  put(L"RaidByGroup",cfg.raidOptions.byGroup); put(L"RaidShowAll",cfg.raidOptions.showAll);
+  put(L"RaidThreshold",cfg.raidOptions.threshold);
+  put(L"RaidBarX",cfg.raidBarX); put(L"RaidBarY",cfg.raidBarY); put(L"RaidBarRows",cfg.raidBarRows);
+  put(L"TargetRing",cfg.targetRing);
+  put(L"TargetRingStyle",cfg.targetRingStyle); put(L"TargetRingOuter",cfg.targetRingOuter);
+  put(L"TargetRingInner",cfg.targetRingInner); put(L"TargetRingTransparency",cfg.targetRingTransparency);
+  put(L"TargetRingFlash",cfg.targetRingFlash);
+  put(L"TargetRingCone",cfg.targetRingCone); put(L"TargetRingTargetColor",cfg.targetRingTargetColor);
+  put(L"TargetRingIndicator",cfg.targetRingIndicator); put(L"TargetRingDisableSelf",cfg.targetRingDisableSelf);
+  put(L"TargetRingMatchHeading",cfg.targetRingMatchHeading);
+  put(L"ChatTimestamps",cfg.chatTimestamps); put(L"TellSound",cfg.tellSound);
+  put(L"InviteSound",cfg.inviteSound);
+  put(L"ChatAbbrev",cfg.abbrevChat); put(L"ClassChatColors",cfg.classChatColors);
+  put(L"Triggers",cfg.triggers); put(L"TriggerX",cfg.triggerX); put(L"TriggerY",cfg.triggerY);
+  put(L"AutoConsent",cfg.autoConsent); put(L"AutoConsentAll",cfg.autoConsentAll); put(L"ExpRateShow",cfg.expRateShow);
+  put(L"FloatSize",cfg.floatSizeIdx);
+  put(L"BuffTimers",cfg.buffTimers); put(L"TickBar",cfg.tickBar);
+  put(L"BuffX",cfg.buffX); put(L"BuffY",cfg.buffY);
+  put(L"MapWindowed",cfg.mapWindowed); put(L"MapFrame",cfg.mapFrame);
+  put(L"MapWinX",cfg.mapWinX); put(L"MapWinY",cfg.mapWinY); put(L"MapWinW",cfg.mapWinW); put(L"MapWinH",cfg.mapWinH);
+  put(L"MapOpacity",cfg.mapOpacity);
+  auto putText=[&](const wchar_t* key,const std::string& value){
+    section+=key; section+=L"=";
+    for(char c:value) section.push_back(static_cast<wchar_t>(static_cast<unsigned char>(c)));
+    section.push_back(L'\0');
+  };
+  putText(L"RaidClassPriority",hud::JoinClassIds(std::vector<int>(cfg.raidOptions.classPriority.begin(),cfg.raidOptions.classPriority.end())));
+  putText(L"RaidClassFilter",hud::JoinClassFlags(cfg.raidOptions.classFilter));
+  putText(L"RaidClassAlways",hud::JoinClassFlags(cfg.raidOptions.classAlways));
+  putText(L"RaidClassNever",hud::JoinClassFlags(cfg.raidOptions.classNever));
+  putText(L"TriggerFile",cfg.triggerFile);
+  putText(L"TargetRingTexture",cfg.targetRingTexture);
+  putText(L"TellSoundFile",cfg.tellSoundName);
+  putText(L"InviteSoundFile",cfg.inviteSoundName);
   auto names=GetNameplateOptions();
   put(L"ConColors",names.conColors); put(L"PinkTarget",names.pinkTarget);
   put(L"Brackets",names.brackets); put(L"AttackFlash",names.attackFlash);
   put(L"FlashRate",names.flashChangesPerSecond);
+  put(L"PlayerStatusColors",names.playerStatusColors); put(L"PlayerClassColors",names.playerClassColors);
+  {
+    const auto pal=GetNameplatePalettes();
+    const wchar_t* statusKeys[]={L"StatusColorPVP",L"StatusColorPvpAlly",L"StatusColorAFK",L"StatusColorLD",L"StatusColorLFG",L"StatusColorGuildLFG",L"StatusColorGroup",L"StatusColorRaid",L"StatusColorRole",L"StatusColorMyGuild",L"StatusColorOtherGuild",L"StatusColorAdventurer"};
+    for(int i=0;i<12;++i)put(statusKeys[i],pal.status[i]&0xffffffu);
+    for(int i=0;i<16;++i)put((L"ClassColor"+std::to_wstring(i+1)).c_str(),pal.cls[i]&0xffffffu);
+    const wchar_t* conKeys[]={L"ConColorWhite",L"ConColorYellow",L"ConColorRed",L"ConColorBlue",L"ConColorLightBlue",L"ConColorGreen",L"ConColorPink"};
+    for(int i=0;i<7;++i)put(conKeys[i],pal.con[i]&0xffffffu);
+  }
   auto tags=GetTagDisplayOptions();
   put(L"Tags",tags.enabled); put(L"TagModels",tags.models); put(L"TagText",tags.text);
   put(L"TagDefaultArrow",tags.defaultArrow); put(L"TagFilter",tags.filter);
@@ -300,9 +449,116 @@ void Load() {
   for(int i=0;i<3;++i){cfg.barWidths[i]=number(widths[i],cfg.barWidth,24,160);cfg.barHeights[i]=number(heights[i],cfg.barHeight,2,16);}cfg.barWidths[3]=number(widths[3],cfg.barWidths[0],24,160);cfg.barHeights[3]=number(heights[3],cfg.barHeights[0],2,16);cfg.barRpg=get(L"RpgBars",1)!=0;
   cfg.npcHpColor=0xff000000u|(get(L"NPCHPBarColor",get(L"HPBarColor",0x35d85b))&0xffffffu);
   cfg.hpColor=0xff000000u|(get(L"HPBarColor",0x35d85b)&0xffffffu);cfg.manaColor=0xff000000u|(get(L"ManaBarColor",0x468dff)&0xffffffu);cfg.staminaColor=0xff000000u|(get(L"StaminaBarColor",0xffd45e)&0xffffffu);
-  cfg.barRange=number(L"BarRange",250,25,1000);
+  cfg.barRange=number(L"BarRange",250,10,1000);
+  cfg.assistBar=get(L"AssistBar",0)!=0; cfg.assistMode=std::clamp(get(L"AssistMode",0),0,1);
+  cfg.assistX=number(L"AssistX",-1,-1,16000); cfg.assistY=number(L"AssistY",-1,-1,16000);
+  cfg.assistWindowMs=std::clamp(get(L"AssistWindowMs",10000),500,60000);
+  cfg.raidBars=get(L"RaidBars",0)!=0; cfg.raidBarsClickable=get(L"RaidBarsClickable",0)!=0;
+  cfg.raidOptions.byGroup=get(L"RaidByGroup",0)!=0; cfg.raidOptions.showAll=get(L"RaidShowAll",0)!=0;
+  cfg.raidOptions.threshold=std::clamp(get(L"RaidThreshold",100),0,100);
+  cfg.raidBarX=number(L"RaidBarX",5,0,16000); cfg.raidBarY=number(L"RaidBarY",40,0,16000);
+  cfg.raidBarRows=std::clamp(get(L"RaidBarRows",18),1,72);
+  cfg.targetRing=get(L"TargetRing",1)!=0;
+  {
+    // TargetRingSize was a legacy multiplier; migrate to Zeal outer units.
+    const float legacy=number(L"TargetRingSize",-1,.25f,4);
+    cfg.targetRingOuter=number(L"TargetRingOuter",legacy>0?legacy*10:10,1,40);
+  }
+  cfg.targetRingStyle=std::clamp(get(L"TargetRingStyle",0),0,4);
+  cfg.targetRingInner=number(L"TargetRingInner",.5f,.05f,.95f);
+  cfg.targetRingTransparency=number(L"TargetRingTransparency",.7f,0,1);
+  cfg.targetRingFlash=number(L"TargetRingFlash",1,.1f,5);
+  cfg.targetRingCone=get(L"TargetRingCone",1)!=0;
+  cfg.targetRingTargetColor=get(L"TargetRingTargetColor",0)!=0;
+  cfg.targetRingIndicator=get(L"TargetRingIndicator",1)!=0;
+  cfg.targetRingDisableSelf=get(L"TargetRingDisableSelf",1)!=0;
+  cfg.targetRingMatchHeading=get(L"TargetRingMatchHeading",0)!=0;
+  {
+    wchar_t texBuf[256]{};
+    if(GetPrivateProfileStringW(L"GustoHUD",L"TargetRingTexture",L"",texBuf,256,settingsPath.c_str())){
+      cfg.targetRingTexture.clear();
+      for(wchar_t c:texBuf){ if(!c)break; cfg.targetRingTexture.push_back(c<128?char(c):' '); }
+    }
+  }
+  cfg.chatTimestamps=std::clamp(get(L"ChatTimestamps",0),0,3);
+  cfg.abbrevChat=std::clamp(get(L"ChatAbbrev",0),0,2);
+  cfg.classChatColors=get(L"ClassChatColors",0)!=0;
+  cfg.tellSound=get(L"TellSound",0)!=0;
+  cfg.inviteSound=get(L"InviteSound",0)!=0;
+  {
+    wchar_t sndBuf[128]{};
+    auto loadSoundName=[&](const wchar_t* key,std::string& field){
+      if(GetPrivateProfileStringW(L"GustoHUD",key,L"",sndBuf,128,settingsPath.c_str())&&sndBuf[0]){
+        std::string text;
+        for(wchar_t c:sndBuf){ if(!c)break; text.push_back(c<128?char(c):' '); }
+        const int idx=hud::FindNotificationSound(text);
+        if(idx>=0)field=hud::kNotificationSounds[idx].label;
+      }
+    };
+    loadSoundName(L"TellSoundFile",cfg.tellSoundName);
+    loadSoundName(L"InviteSoundFile",cfg.inviteSoundName);
+  }
+  cfg.triggers=get(L"Triggers",0)!=0;
+  cfg.autoConsent=get(L"AutoConsent",0)!=0;
+  cfg.autoConsentAll=get(L"AutoConsentAll",0)!=0;
+  cfg.expRateShow=get(L"ExpRateShow",0)!=0;
+  cfg.floatSizeIdx=std::clamp(get(L"FloatSize",1),0,4);
+  cfg.buffTimers=get(L"BuffTimers",1)!=0;
+  cfg.tickBar=get(L"TickBar",1)!=0;
+  cfg.buffX=number(L"BuffX",100,0,16000); cfg.buffY=number(L"BuffY",340,0,16000);
+  cfg.triggerX=number(L"TriggerX",100,0,16000); cfg.triggerY=number(L"TriggerY",200,0,16000);
+  cfg.mapWindowed=get(L"MapWindowed",0)!=0; cfg.mapFrame=get(L"MapFrame",1)!=0;
+  cfg.mapWinX=number(L"MapWinX",-1,-1,16000); cfg.mapWinY=number(L"MapWinY",-1,-1,16000);
+  cfg.mapWinW=number(L"MapWinW",720,220,4000); cfg.mapWinH=number(L"MapWinH",580,180,4000);
+  cfg.mapOpacity=number(L"MapOpacity",1,.1f,1);
+  {
+    wchar_t fileBuf[256]{};
+    if(GetPrivateProfileStringW(L"GustoHUD",L"TriggerFile",L"",fileBuf,256,settingsPath.c_str())){
+      cfg.triggerFile.clear();
+      for(wchar_t c:fileBuf){ if(!c)break; cfg.triggerFile.push_back(c<128?char(c):' '); }
+    }
+  }
+  {
+    wchar_t classBuf[256]{};
+    auto loadClasses=[&](const wchar_t* key,auto apply){
+      if(GetPrivateProfileStringW(L"GustoHUD",key,L"",classBuf,256,settingsPath.c_str())){
+        std::string text;
+        for(wchar_t c:classBuf){ if(!c)break; text.push_back(c<128?char(c):' '); }
+        apply(hud::ParseClassList(text));
+      }
+    };
+    loadClasses(L"RaidClassPriority",[&](const std::vector<int>& ids){
+      if(!ids.empty()){
+        std::array<int,16> perm{}; int n=0;
+        for(int id:ids) if(n<16) perm[n++]=id;
+        for(int id:hud::DefaultClassPriority()){
+          if(n>=16)break;
+          bool have=false; for(int i=0;i<n;++i)have=have||perm[i]==id;
+          if(!have)perm[n++]=id;
+        }
+        cfg.raidOptions.classPriority=perm;
+      }
+    });
+    auto loadFlags=[&](const wchar_t* key,std::array<bool,16>& flags){
+      loadClasses(key,[&](const std::vector<int>& ids){
+        flags.fill(false); for(int id:ids)flags[id-1]=true; });
+    };
+    loadFlags(L"RaidClassFilter",cfg.raidOptions.classFilter);
+    loadFlags(L"RaidClassAlways",cfg.raidOptions.classAlways);
+    loadFlags(L"RaidClassNever",cfg.raidOptions.classNever);
+  }
   SetNameplateOptions({get(L"ConColors",1)!=0,get(L"PinkTarget",1)!=0,
-    get(L"Brackets",1)!=0,get(L"AttackFlash",1)!=0,number(L"FlashRate",15.5f,1,16)});
+    get(L"Brackets",1)!=0,get(L"AttackFlash",1)!=0,number(L"FlashRate",15.5f,1,16),
+    get(L"PlayerStatusColors",1)!=0,get(L"PlayerClassColors",0)!=0});
+  {
+    auto pal=hud::DefaultNameplatePalettes();
+    const wchar_t* statusKeys[]={L"StatusColorPVP",L"StatusColorPvpAlly",L"StatusColorAFK",L"StatusColorLD",L"StatusColorLFG",L"StatusColorGuildLFG",L"StatusColorGroup",L"StatusColorRaid",L"StatusColorRole",L"StatusColorMyGuild",L"StatusColorOtherGuild",L"StatusColorAdventurer"};
+    for(int i=0;i<12;++i)pal.status[i]=0xff000000u|(std::uint32_t(get(statusKeys[i],int(pal.status[i]&0xffffffu)))&0xffffffu);
+    for(int i=0;i<16;++i){const auto key=L"ClassColor"+std::to_wstring(i+1);pal.cls[i]=0xff000000u|(std::uint32_t(get(key.c_str(),int(pal.cls[i]&0xffffffu)))&0xffffffu);}
+    const wchar_t* conKeys[]={L"ConColorWhite",L"ConColorYellow",L"ConColorRed",L"ConColorBlue",L"ConColorLightBlue",L"ConColorGreen",L"ConColorPink"};
+    for(int i=0;i<7;++i)pal.con[i]=0xff000000u|(std::uint32_t(get(conKeys[i],int(pal.con[i]&0xffffffu)))&0xffffffu);
+    SetNameplatePalettes(pal);
+  }
   auto tags=GetTagDisplayOptions();
   tags.enabled=get(L"Tags",tags.enabled)!=0; tags.models=get(L"TagModels",1)!=0;
   tags.text=get(L"TagText",1)!=0; tags.defaultArrow=get(L"TagDefaultArrow",tags.defaultArrow)!=0;
@@ -433,6 +689,7 @@ class Canvas {
   std::filesystem::path spellDataPath;
   bool spellIconsLoaded = false;
   float vertexDepth=0;bool depthEnabled=false;
+  IDirect3DTexture9* boundRing=nullptr;bool useRing=false;
 
 public:
   ~Canvas() { Release(); }
@@ -440,6 +697,7 @@ public:
     if (atlas)
       atlas->Release();
     atlas = nullptr;
+    boundRing = nullptr; useRing = false;
     device = nullptr;
     vertices.clear();
     spellIcons.clear();
@@ -562,7 +820,7 @@ public:
     return true;
   }
   void Begin() {
-    vertices.clear();vertexDepth=0;depthEnabled=false;
+    vertices.clear();vertexDepth=0;depthEnabled=false;useRing=false;boundRing=nullptr;
     device->SetVertexShader(nullptr);
     device->SetPixelShader(nullptr);
     device->SetFVF(D3DFVF_XYZRHW | D3DFVF_DIFFUSE | D3DFVF_TEX1);
@@ -611,10 +869,31 @@ public:
       lastError = "HUD DrawPrimitiveUP failed";
     vertices.clear();
   }
+  IDirect3DDevice9* Device() const { return device; }
+  // Bind a target-ring texture for subsequent quads (nullptr restores the
+  // font atlas). Flushes first so batched triangles keep their texture.
+  void UseRingTexture(IDirect3DTexture9* tex) {
+    if (tex) {
+      if (boundRing != tex) { Flush(); device->SetTexture(0, tex); boundRing = tex; }
+      useRing = true;
+    } else if (useRing) {
+      Flush(); device->SetTexture(0, atlas); useRing = false; boundRing = nullptr;
+    }
+  }
   std::size_t VertexCount() const { return vertices.size(); }
   unsigned FlushCount() const { return flushCount; }
-  void AppendCachedVertices(const std::vector<Vertex>& cached) {
-    vertices.insert(vertices.end(), cached.begin(), cached.end());
+  void AppendCachedVertices(const std::vector<Vertex>& cached, float dx = 0,
+                            float dy = 0) {
+    if (dx == 0 && dy == 0) {
+      vertices.insert(vertices.end(), cached.begin(), cached.end());
+      return;
+    }
+    vertices.reserve(vertices.size() + cached.size());
+    for (auto v : cached) {
+      v.x += dx;
+      v.y += dy;
+      vertices.push_back(v);
+    }
   }
   std::vector<Vertex> ExtractVertices(std::size_t begin) const {
     return std::vector<Vertex>(vertices.begin() + static_cast<long>(begin),
@@ -654,10 +933,12 @@ public:
     Tri(a, b, d);
     Tri(b, e, d);
   }
+  int circleSegments = 96;
   void Circle(float x, float y, float r, std::uint32_t c, bool fill = false,
               float width = 1.5f) {
-    for (int i = 0; i < 96; ++i) {
-      float a = i * 2 * hud::Pi / 96, b = (i + 1) * 2 * hud::Pi / 96;
+    const int segments = std::clamp(circleSegments, 8, 96);
+    for (int i = 0; i < segments; ++i) {
+      float a = i * 2 * hud::Pi / segments, b = (i + 1) * 2 * hud::Pi / segments;
       if (fill)
         Tri(V(x, y, c), V(x + std::cos(a) * r, y + std::sin(a) * r, c),
             V(x + std::cos(b) * r, y + std::sin(b) * r, c));
@@ -720,6 +1001,7 @@ struct Button {
 std::vector<Button> buttons;
 Button fullMapBounds{}, arrowSliderBounds{};
 bool arrowSliding=false;
+bool buffDragging=false; float buffDragX=0,buffDragY=0;
 float menuX = 0, menuY = 0, menuW = 300, menuH = 0, mapCX = 0, mapCY = 0,
       mapR = 86;
 bool Inside(float x, float y, const Button &b) {
@@ -752,14 +1034,67 @@ void OpenHudExternalMap() {
 void UpdateArrowSlider(float x) {
   cfg.arrowScale=hud::ArrowScaleFromSlider(x,arrowSliderBounds.x,arrowSliderBounds.w);
 }
+void PlayTellSound();
+void PlayInviteSound();
+std::string PaletteColorName(std::uint32_t color){
+  const int index=BarColorIndex(color);
+  if(index>=0)return barColorNames[index];
+  const char* hex="0123456789ABCDEF";
+  std::string name="#";
+  for(int shift=20;shift>=0;shift-=4)name.push_back(hex[(color>>shift)&0xf]);
+  return name;
+}
+void CyclePaletteColor(std::uint32_t& slot,int dir){
+  // Bar palette first, then every Zeal default nameplate color not
+  // already included, so cycling from a default lands on a neighbour
+  // instead of jumping to an unrelated color.
+  static constexpr std::uint32_t choices[]={
+    0xff35d85b,0xff468dff,0xffffd45e,0xffffffff,0xffff8024,0xffff70c9,
+    0xffb68bff,0xffff5555,0xff55ddd0,
+    0xffff0000,0xffff8080,0xffff8000,0xffffff00,0xffffffa0,0xff90ee90,
+    0xffe6c8ff,0xffa020f0,0xffffff80,0xff4080ff,
+    0xffc78c46,0xfff58cba,0xff178019,0xff808080,0xff228b22,0xff20b2aa,
+    0xffa0a0a0,0xff696969,0xff00ced1,0xff006400,0xff4169e1,0xffdc143c,
+    0xffff00ff,0xff8b4513,0xffff4500,
+    0xfff0f0f0,0xfff0f000,0xff0040f0,0xff00f0f0,0xff00f000,0xffff50b4};
+  const int count=int(sizeof(choices)/sizeof(choices[0]));
+  int idx=-1;
+  for(int i=0;i<count;++i)if(choices[i]==slot){idx=i;break;}
+  const int next=idx<0?(dir>0?0:count-1):(idx+dir+count)%count;
+  slot=choices[next];
+}
+extern int tellSoundId;
+extern int inviteSoundAssetId;
+void CycleSoundSetting(std::string& setting,int& cache,int dir){
+  int idx=hud::FindNotificationSound(setting); if(idx<0)idx=0;
+  const int n=hud::NotificationSoundCount;
+  idx=((idx+dir)%n+n)%n;
+  setting=hud::kNotificationSounds[idx].label; cache=-1;
+}
+void CycleRingTexture(int dir);
 void Action(int a) {
   auto names=GetNameplateOptions();
   auto tags=GetTagDisplayOptions();
+  if(a>=1800 && a<1800+pad::Count){padInput=a-1800;return;}
+  if(a>=6000 && a<7000){const int idx=a-6000;const auto& roster=RaidRoster();if(idx>=0&&idx<int(roster.size())){std::string cmd="/target "+roster[idx].name;SubmitHudCommand(cmd.c_str());}return;}
   if(a>=4000 && a<4012 && padPicker){auto list=PadCommands();auto index=padPickerPage*12+(a-4000);if(index<int(list.size())){auto options=GetGamepadOptions();ReleaseGamepad(InGame());options.bindings[padInput]=list[index];SetGamepadOptions(options);padPicker=false;Save();}return;}
   if(a>=340 && a<=346){padCategory=a-340;padPickerPage=0;return;}
 
   if(a==140){menuPage=8;return;}
+  if(a==141){menuPage=9;return;}
+  if(a==142){menuPage=10;return;}
   if (a>=100 && a<108) { menuPage=a-100; return; }
+  if(a==500||a==501){colorGroup=(colorGroup+(a==500?2:1))%3;return;}
+  if(a==595){SetNameplatePalettes(hud::DefaultNameplatePalettes());Save();return;}
+  if((a>=510&&a<=533)||(a>=540&&a<=571)||(a>=580&&a<=593)){
+    auto pal=GetNameplatePalettes();
+    std::uint32_t* slot=nullptr;
+    if(a<=533)slot=&pal.status[(a-510)/2];
+    else if(a<=571)slot=&pal.cls[(a-540)/2];
+    else slot=&pal.con[(a-580)/2];
+    CyclePaletteColor(*slot,(a%2==1)?1:-1);
+    SetNameplatePalettes(pal);Save();return;
+  }
   switch (a) {
   case 1:
     cfg.zoom = std::max(0, cfg.zoom - 1);
@@ -848,6 +1183,41 @@ void Action(int a) {
   case 27:
     cfg.below = std::min(1000, cfg.below + 10);
     break;
+  case 150: cfg.assistBar=!cfg.assistBar; break;
+  case 151: cfg.raidBars=!cfg.raidBars; break;
+  case 152: cfg.raidOptions.showAll=!cfg.raidOptions.showAll; break;
+  case 153: cfg.raidOptions.byGroup=!cfg.raidOptions.byGroup; break;
+  case 154: cfg.targetRing=!cfg.targetRing; break;
+  case 163: cfg.targetRingStyle=(cfg.targetRingStyle+4)%5;cfg.targetRingTexture.clear();break;
+  case 164: cfg.targetRingStyle=(cfg.targetRingStyle+1)%5;cfg.targetRingTexture.clear();break;
+  case 165: cfg.targetRingOuter=std::max(1.f,cfg.targetRingOuter-1);break;
+  case 166: cfg.targetRingOuter=std::min(40.f,cfg.targetRingOuter+1);break;
+  case 167: cfg.targetRingInner=std::max(.05f,cfg.targetRingInner-.05f);break;
+  case 168: cfg.targetRingInner=std::min(.95f,cfg.targetRingInner+.05f);break;
+  case 169: CycleRingTexture(-1);break;
+  case 170: CycleRingTexture(1);break;
+  case 171: CycleSoundSetting(cfg.tellSoundName,tellSoundId,-1);if(cfg.tellSound)PlayTellSound();break;
+  case 172: CycleSoundSetting(cfg.tellSoundName,tellSoundId,1);if(cfg.tellSound)PlayTellSound();break;
+  case 173: CycleSoundSetting(cfg.inviteSoundName,inviteSoundAssetId,-1);if(cfg.inviteSound)PlayInviteSound();break;
+  case 174: CycleSoundSetting(cfg.inviteSoundName,inviteSoundAssetId,1);if(cfg.inviteSound)PlayInviteSound();break;
+  case 175: cfg.inviteSound=!cfg.inviteSound;if(cfg.inviteSound)PlayInviteSound();break;
+  case 176: cfg.autoConsent=!cfg.autoConsent;break;
+  case 177: cfg.expRateShow=!cfg.expRateShow;break;
+  case 183: cfg.floatSizeIdx=std::max(0,cfg.floatSizeIdx-1);break;
+  case 184: cfg.floatSizeIdx=std::min(4,cfg.floatSizeIdx+1);break;
+  case 185: cfg.buffTimers=!cfg.buffTimers;break;
+  case 186: cfg.tickBar=!cfg.tickBar;break;
+  case 178: cfg.mapWindowed=!cfg.mapWindowed;break;
+  case 179: cfg.mapFrame=!cfg.mapFrame;break;
+  case 181: cfg.mapOpacity=std::max(.1f,cfg.mapOpacity-.05f);break;
+  case 182: cfg.mapOpacity=std::min(1.f,cfg.mapOpacity+.05f);break;
+  case 156: cfg.tellSound=!cfg.tellSound; if(cfg.tellSound)PlayTellSound(); break;
+  case 157: cfg.chatTimestamps=std::max(0,cfg.chatTimestamps-1); break;
+  case 158: cfg.chatTimestamps=std::min(3,cfg.chatTimestamps+1); break;
+  case 159: cfg.triggers=!cfg.triggers; break;
+  case 160: cfg.abbrevChat=(cfg.abbrevChat+2)%3; break;
+  case 161: cfg.abbrevChat=(cfg.abbrevChat+1)%3; break;
+  case 162: cfg.classChatColors=!cfg.classChatColors; break;
   case 41: cfg.healing=!cfg.healing; break;
   case 42: cfg.players=!cfg.players; break;
   case 43: cfg.pets=!cfg.pets; break;
@@ -859,14 +1229,17 @@ void Action(int a) {
   case 49: cfg.barPets=!cfg.barPets; break;
   case 50: cfg.barSelf=!cfg.barSelf; break;
   case 51: cfg.barsTargetOnly=!cfg.barsTargetOnly; break;
-  case 52: cfg.barRange=std::max(25.f,cfg.barRange-25); break;
-  case 53: cfg.barRange=std::min(1000.f,cfg.barRange+25); break;
+  // Fine steps at the short end so melee-only ranges (10 units) are reachable.
+  case 52: cfg.barRange=std::max(10.f,cfg.barRange-(cfg.barRange<=60?5:25)); break;
+  case 53: cfg.barRange=std::min(1000.f,cfg.barRange+(cfg.barRange<60?5:25)); break;
   case 54: names.conColors=!names.conColors; break;
   case 55: names.pinkTarget=!names.pinkTarget; break;
   case 56: names.brackets=!names.brackets; break;
   case 57: names.attackFlash=!names.attackFlash; break;
   case 58: names.flashChangesPerSecond=std::max(1.f,names.flashChangesPerSecond-.5f); break;
   case 59: names.flashChangesPerSecond=std::min(16.f,names.flashChangesPerSecond+.5f); break;
+  case 187: names.playerStatusColors=!names.playerStatusColors; break;
+  case 188: names.playerClassColors=!names.playerClassColors; break;
   case 60: tags.enabled=!tags.enabled; break;
   case 61: tags.models=!tags.models; break;
   case 62: tags.text=!tags.text; break;
@@ -967,7 +1340,7 @@ void Action(int a) {
       cfg.layers ^= 1 << (a - 30);
     break;
   }
-  if (a>=54 && a<=59) SetNameplateOptions(names);
+  if ((a>=54 && a<=59)||a==187||a==188) SetNameplateOptions(names);
   if (a>=60 && a<=66) SetTagDisplayOptions(tags);
   Save();
 }
@@ -981,6 +1354,7 @@ void CancelHudInput(UINT message) {
   mapGesture.Cancel();
   dragging = ownedLeft = ownedRight = false;
 }
+void ReleaseRingTextures();
 LRESULT CALLBACK HudWndProc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp) {
   // EQ resets its D3D device on window resize/fullscreen toggles, and
   // native D3D9 refuses Reset while Gusto holds the atlas texture or the
@@ -991,6 +1365,7 @@ LRESULT CALLBACK HudWndProc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp) {
       (message == WM_SYSKEYDOWN && wp == VK_RETURN)) {
     ReleaseCachedStateBlock();
     canvas.Release();
+    ReleaseRingTextures();
   }
   if (message == WM_NCDESTROY) {
     auto previous = previousWndProc;
@@ -1053,6 +1428,7 @@ LRESULT CALLBACK HudWndProc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp) {
       for (auto b : buttons)
         if (Inside(x, y, b)) {
           if (b.action==75) { arrowSliding=true; UpdateArrowSlider(x); }
+          else if (b.action==190) { buffDragging=true; buffDragX=x-cfg.buffX; buffDragY=y-cfg.buffY; }
           else Action(b.action);
           button = true;
           break;
@@ -1066,12 +1442,17 @@ LRESULT CALLBACK HudWndProc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp) {
       } else mapGesture.Cancel();
     } else if (message == WM_MOUSEMOVE && arrowSliding && ownedLeft) {
       UpdateArrowSlider(x); consumed=true;
+    } else if (message == WM_MOUSEMOVE && buffDragging && ownedLeft) {
+      cfg.buffX=std::max(0.f,x-buffDragX);
+      cfg.buffY=std::max(0.f,y-buffDragY);
+      consumed=true;
     } else if (message == WM_MOUSEMOVE && dragging) {
       cfg.x = std::max(0.f,x-dragX);
       cfg.y = std::max(0.f,y-dragY);
       consumed = true;
     } else if (message == WM_LBUTTONUP && ownedLeft) {
       if (arrowSliding) { arrowSliding=false; Save(); }
+      if (buffDragging) { buffDragging=false; Save(); }
       const bool wasDragging=dragging;
       mapGesture.Release(GetTickCount64());
       dragging=false;
@@ -1152,11 +1533,12 @@ const std::unordered_set<std::uint32_t>& GroupPlayerIds() {
   cachedAt=GetTickCount64();
   return cached;
 }
-const std::unordered_set<std::string>& RaidPlayerNames() {
-  // Raid roster is name-keyed in the client raid object (72 slots at
-  // +0x218 used flags, names at +0x260 + i*0x94; same layout the pipe
-  // snapshot uses). Roster changes are infrequent, so cache 250ms.
-  static std::unordered_set<std::string> cached;
+const std::vector<RaidRosterEntry>& RaidRoster() {
+  // Raid roster in the client raid object (72 slots at +0x218 used flags,
+  // names at +0x260 + i*0x94, class +0x81, group leader +0x83 relative to
+  // the name; same layout the pipe snapshot uses). Roster changes are
+  // infrequent, so cache 250ms.
+  static std::vector<RaidRosterEntry> cached;
   static ULONGLONG cachedAt=0;
   if(GetTickCount64()-cachedAt<250)return cached;
   cached.clear();
@@ -1168,19 +1550,40 @@ const std::unordered_set<std::string>& RaidPlayerNames() {
       char text[64]{};
       if(!Read(raid,0x260+i*0x94,text))continue;
       text[63]='\0';
-      if(text[0])cached.emplace(text);
+      if(!text[0])continue;
+      RaidRosterEntry entry;
+      entry.name=text;
+      BYTE cls=0,groupLeader=0; int group=-1;
+      Read(raid,0x260+i*0x94+0x81,cls); Read(raid,0x260+i*0x94+0x83,groupLeader);
+      Read(raid,0x260+i*0x94+0x88,group); // int32 GroupNumber (MQ RaidMember)
+      entry.cls=cls; entry.groupLeader=groupLeader!=0;
+      entry.group=group>=0&&group<=11?group:-1;
+      cached.push_back(std::move(entry));
     }
   }
   cachedAt=GetTickCount64();
   return cached;
 }
-bool ProfileResource(void *pc,std::size_t offset,int& value) {
+const std::unordered_set<std::string>& RaidPlayerNames() {
+  // Rebuilt at most every 250ms (with the roster cache): DrawZone asks
+  // per frame, and re-inserting 72 names into a cleared set every call
+  // was pure allocator churn on single-core machines.
+  static std::unordered_set<std::string> cached;
+  static ULONGLONG cachedAt=0;
+  if(GetTickCount64()-cachedAt>=250){
+    cachedAt=GetTickCount64();
+    cached.clear();
+    for(const auto& e:RaidRoster())cached.insert(e.name);
+  }
+  return cached;
+}
+void* ResolveProfileObject(void *pc) {
   void *vbtable=nullptr,*list=nullptr;
   int displacement=0,type=0;
   if (!Read(pc,8,vbtable)||!Read(vbtable,4,displacement)||displacement<0||displacement>0x10000)
-    return false;
+    return nullptr;
   const std::size_t manager=std::size_t(displacement)+12;
-  if (!Read(pc,manager,list)||!Read(pc,manager+4,type)) return false;
+  if (!Read(pc,manager,list)||!Read(pc,manager+4,type)) return nullptr;
   // The profile list is stable for a character session; cache the
   // resolved profile node per kind instead of walking it every refresh.
   // A changed list head (zone/character change) invalidates the cache.
@@ -1188,18 +1591,22 @@ bool ProfileResource(void *pc,std::size_t offset,int& value) {
   static std::unordered_map<int,void*> cachedProfiles;
   if(list!=cachedListHead){cachedListHead=list;cachedProfiles.clear();}
   if(auto hit=cachedProfiles.find(type);hit!=cachedProfiles.end())
-    return Read(hit->second,offset,value) && value>=0;
+    return hit->second;
   std::unordered_set<void*> seen;
   while (list && seen.size()<64 && seen.insert(list).second) {
     int kind=-1; void *profile=nullptr,*next=nullptr;
-    if (!Read(list,0,kind)||!Read(list,4,profile)||!Read(list,12,next)) return false;
+    if (!Read(list,0,kind)||!Read(list,4,profile)||!Read(list,12,next)) return nullptr;
     if (kind==type) {
       cachedProfiles[type]=profile;
-      return Read(profile,offset,value) && value>=0;
+      return profile;
     }
     list=next;
   }
-  return false;
+  return nullptr;
+}
+bool ProfileResource(void *pc,std::size_t offset,int& value) {
+  void* profile=ResolveProfileObject(pc);
+  return profile && Read(profile,offset,value) && value>=0;
 }
 bool ProfileMana(void *pc,int& mana) { return ProfileResource(pc,0x338c,mana); }
 bool LocalMana(int& current,int& maximum) {
@@ -1224,34 +1631,138 @@ bool LocalEndurance(int& current,int& maximum) {
   maximum=reinterpret_cast<MaxEnduranceFn>(fn)(static_cast<BYTE*>(pc)+0x2dc8,true);
   return maximum>0;
 }
-void LoadSkeletonLaugh() {
-  skeletonLaughId=-1;
-  wchar_t path[32768]{};if(!GetModuleFileNameW(game,path,32768))return;
+int FindSoundAsset(std::string_view wantedLower) {
+  wchar_t path[32768]{};if(!GetModuleFileNameW(game,path,32768))return -1;
   const auto file=std::filesystem::path(path).parent_path()/L"soundassets.txt";
-  std::error_code ec;if(std::filesystem::file_size(file,ec)>4*1024*1024 || ec)return;
+  std::error_code ec;
+  if(std::filesystem::file_size(file,ec)>4*1024*1024 || ec)return -1;
   std::ifstream input(file);std::string line;
   while(std::getline(input,line)) {
     const auto split=line.find('^');if(split==line.npos)continue;
     int id=-1;auto parsed=std::from_chars(line.data(),line.data()+split,id);
-    if(parsed.ec!=std::errc{} || parsed.ptr!=line.data()+split || id<0 || id>2048)continue;
+    if(parsed.ec!=std::errc{} || parsed.ptr!=line.data()+split || id<0 || id>65535)continue;
     auto name=line.substr(split+1);name=name.substr(0,name.find_first_of("^\r\n"));
-    for(auto& c:name)if(c>='A'&&c<='Z')c=char(c-'A'+'a');
-    if(name=="skelatt1.wav"){skeletonLaughId=id;return;}
+    for(char& c:name)if(c>='A'&&c<='Z')c=char(c-'A'+'a');
+    if(name==wantedLower)return id;
   }
+  return -1;
 }
-void PlaySkeletonLaugh() {
-  if(skeletonLaughId<0)return;
-  constexpr BYTE expected[]={0x83,0xec,0x30,0x56,0x8b,0xf1};
-  const auto address=VA(0x4a9140,sizeof(expected));std::array<BYTE,sizeof(expected)> bytes{};
-  void* manager=Global({0xd20460,addresses::Storage::PointerStorage});void* asset=nullptr;
-  if(!manager || !address || !Read(reinterpret_cast<void*>(address),0,bytes) ||
-      std::memcmp(bytes.data(),expected,sizeof(expected)) ||
-      !Read(manager,0x1004+std::size_t(skeletonLaughId)*8,asset) || !asset) {
-    lastError="Skeleton laugh sound is unavailable";return;
+void LoadSkeletonLaugh() { skeletonLaughId=FindSoundAsset("skelatt1.wav"); }
+bool WriteByteAt(void* base,std::size_t off,BYTE v){
+  SIZE_T written=0;
+  return WriteProcessMemory(GetCurrentProcess(),static_cast<char*>(base)+off,&v,1,&written)&&written==1;
+}
+// The RoF2 sound manager gates WaveLoad/WavePlay on the byte at +0x2c
+// (a disabled flag that stays set when Miles audio fails to init, e.g.
+// under Wine). Clearing it for the duration of one load+play (restored
+// immediately after) lets the real client assets play; WinMM remains
+// the fallback if the client audio path is truly dead.
+struct SoundGateBypass{
+  void* manager=nullptr;BYTE saved=0;bool active=false;
+  explicit SoundGateBypass(void* mgr):manager(mgr){
+    if(manager&&Read(manager,0x2c,saved)&&saved)active=WriteByteAt(manager,0x2c,0);
   }
-  using WaveFn=void(__thiscall*)(void*,int,void*);
-  reinterpret_cast<WaveFn>(address)(manager,skeletonLaughId,nullptr);
+  ~SoundGateBypass(){if(active)WriteByteAt(manager,0x2c,saved);}
+};
+int tellSoundId=-1, inviteSoundAssetId=-1;
+constexpr addresses::Global SoundManagerGlobal{0xd20460,
+                                      addresses::Storage::PointerStorage};
+template<class Fn>
+Fn ValidatedWaveFn(std::uintptr_t va,const BYTE* expected,std::size_t len){
+  const auto addr=VA(va,len);
+  if(!addr)return nullptr;
+  for(std::size_t i=0;i<len;++i){
+    BYTE b=0;
+    if(!Read(reinterpret_cast<void*>(addr),i,b)||b!=expected[i])return nullptr;
+  }
+  return reinterpret_cast<Fn>(addr);
 }
+bool PlaySoundAsset(int id){
+  if(id<0)return false;
+  void* manager=Global(SoundManagerGlobal,0xdd4);
+  if(!manager)return false;
+  using WavePlayFn=void(__thiscall*)(void*,int,void*);
+  constexpr BYTE playBytes[]={0x83,0xec,0x30,0x56,0x8b,0xf1};
+  auto play=ValidatedWaveFn<WavePlayFn>(0x4a9140,playBytes,sizeof(playBytes));
+  if(!play)return false;
+  // Asset slots live at manager+0x1004+id*8 (8-byte entries, wave ptr
+  // first) - read directly, as the original implementation did.
+  std::array<BYTE,4> slot{};
+  if(!Read(manager,0x1004+id*8,slot)){
+    return false;
+  }
+  void* wave=nullptr;
+  std::memcpy(&wave,slot.data(),sizeof(wave));
+  if(!wave){
+    return false;
+  }
+  { SoundGateBypass gate(manager); play(manager,id,nullptr); }
+  return true;
+}
+void PlaySynthFallback(int idx){
+  static const int freqs[]={0,392,784,880,659,440,1175,1245,392,494,587,330,262,196,523,440};
+  const int freq=freqs[std::clamp(idx,0,15)];
+  if(freq<=0)return;
+  static thread_local std::vector<BYTE> wav;
+  wav.clear();
+  const int rate=22050,samples=rate/4;
+  const std::uint32_t dataBytes=std::uint32_t(samples*2);
+  auto put=[&](const void* p,std::size_t n){
+    const auto* b=static_cast<const BYTE*>(p);
+    wav.insert(wav.end(),b,b+n);
+  };
+  auto put32=[&](std::uint32_t v){put(&v,4);};
+  auto put16=[&](std::uint16_t v){put(&v,2);};
+  put("RIFF",4);put32(36+dataBytes);put("WAVE",4);put("fmt ",4);
+  put32(16);put16(1);put16(1);put32(rate);put32(rate*2);put16(2);put16(16);
+  put("data",4);put32(dataBytes);
+  for(int i=0;i<samples;++i){
+    const double env=1.0-double(i)/samples;
+    const double s=std::sin(6.283185307179586*double(freq)*i/rate)*env*0.5;
+    const auto v=std::int16_t(s*32767);
+    put(&v,2);
+  }
+  PlaySoundW(reinterpret_cast<LPCWSTR>(wav.data()),nullptr,
+             SND_MEMORY|SND_ASYNC|SND_NODEFAULT);
+}
+void PlayNotificationSound(const std::string& settingName,int& cacheId){
+  const int idx=hud::FindNotificationSound(settingName);
+  if(idx<0){
+    return;
+  }
+  const char* file=hud::kNotificationSounds[idx].file;
+  if(!file||!*file){
+    return;
+  }
+  if(cacheId<0)cacheId=FindSoundAsset(hud::LowerAscii(file));
+  if(cacheId>=0&&PlaySoundAsset(cacheId))return;
+  // Per-asset load attempts (the original tracked attempted ids in a
+  // set): retrying a failed load every tell would spam WaveLoad.
+  static std::unordered_set<int> waveLoadAttempted;
+  if(cacheId>=0&&waveLoadAttempted.insert(cacheId).second){
+    void* manager=Global(SoundManagerGlobal,0xdd4);
+    using WaveLoadFn=void(__thiscall*)(void*,char*,int,bool);
+    constexpr BYTE loadBytes[]={0x56,0x8b,0xf1,0x80,0x7e,0x2c};
+    auto load=ValidatedWaveFn<WaveLoadFn>(0x4aa750,loadBytes,sizeof(loadBytes));
+    if(manager&&load){
+      SoundGateBypass gate(manager);
+      load(manager,const_cast<char*>(file),cacheId,true);
+    }
+    if(PlaySoundAsset(cacheId))return;
+  }
+  // Original fallback chain: try the common preloaded client waves by
+  // filename before resorting to synthesized tones.
+  for(const char* candidate : {"teleport.wav","levelup.wav","buyitem.wav"}){
+    const int id=FindSoundAsset(candidate);
+    if(id>=0&&PlaySoundAsset(id))return;
+  }
+  PlaySynthFallback(idx);
+}
+void PlaySkeletonLaugh(){
+  if(skeletonLaughId>=0)PlaySoundAsset(skeletonLaughId);
+}
+void PlayTellSound(){PlayNotificationSound(cfg.tellSoundName,tellSoundId);}
+void PlayInviteSound(){PlayNotificationSound(cfg.inviteSoundName,inviteSoundAssetId);}
 void CaptureLifeSample(void* spawn,const BYTE* data,ULONGLONG now,bool inGame) {
   if(!inGame)return;
   life::Sample sample;
@@ -1274,11 +1785,62 @@ void CaptureLifeSample(void* spawn,const BYTE* data,ULONGLONG now,bool inGame) {
   }
   if(ObserveLifeSample(sample,now,nearby))PlaySkeletonLaugh();
 }
+const std::unordered_map<int,std::string>& SpellNames() {
+  static std::unordered_map<int,std::string> names;
+  static bool loaded=false;
+  if(loaded)return names;
+  loaded=true;
+  const auto path=SpellGameDirectory()/"spells_us.txt";
+  std::error_code ec;
+  if(std::filesystem::file_size(path,ec)>128*1024*1024||ec)return names;
+  std::ifstream input(path);
+  if(!input)return names;
+  for(std::string line;std::getline(input,line);){
+    // Fields 0=id, 1=name only: find the first two separators directly
+    // instead of splitting all ~237 fields per line.
+    const auto first=line.find('^');
+    if(first==std::string::npos)continue;
+    int id=-1;
+    const auto parsed=std::from_chars(line.data(),line.data()+first,id);
+    if(parsed.ec!=std::errc{}||parsed.ptr!=line.data()+first||id<=0)continue;
+    const auto second=line.find('^',first+1);
+    if(second==std::string::npos)continue;
+    std::string name=line.substr(first+1,second-first-1);
+    while(!name.empty()&&(name.back()=='\r'||name.back()=='\n'))name.pop_back();
+    if(!name.empty())names.emplace(id,std::move(name));
+  }
+  return names;
+}
+// Sample own buffs from the PcProfile EQ_Affect array (MQ emu-rof2:
+// +0xc0, 97 entries x 0x58; SpellID +8, Duration +0xc) at spawn-refresh
+// cadence only. This replaces the old per-frame buff/tick polling that
+// crashed: one checked bulk read per refresh, only when enabled.
+void CaptureBuffs(void* pc){
+  localBuffs.clear();
+  void* profile=ResolveProfileObject(pc);
+  if(!profile)return;
+  std::array<BYTE,97*88> bytes{};
+  if(!Read(profile,0xc0,bytes))return;
+  for(int i=0;i<97;++i){
+    int spellId=0,duration=0;
+    std::memcpy(&spellId,bytes.data()+i*0x58+8,sizeof(spellId));
+    std::memcpy(&duration,bytes.data()+i*0x58+0xc,sizeof(duration));
+    if(spellId<=0)continue;
+    localBuffs.push_back({spellId,duration});
+  }
+  if(!localBuffs.empty())(void)SpellNames();
+}
 void RefreshHudSpawns(ULONGLONG now) {
-  if (spawnTick && now-spawnTick<100) return;
+  if (spawnTick && now-spawnTick<ULONGLONG(Tuning().spawnRefreshMs)) return;
   // Timestamp at completion (end of function): if this walk overruns the
   // 100ms interval on Windows it must not immediately re-run next frame.
   const bool inGame=InGame();
+  // Keep the outgoing snapshot's positions so each new entry can carry
+  // its previous motion for minimap smoothing.
+  static thread_local std::unordered_map<std::uint32_t,HudSpawn> prevById;
+  prevById.clear();
+  prevById.reserve(hudSpawns.size()*2+1);
+  for(const auto& o:hudSpawns)prevById.emplace(o.id,o);
   hudSpawns.clear();
   static thread_local std::unordered_set<void*> seen;seen.clear();
   static thread_local std::unordered_set<std::uint32_t> seenHealth;seenHealth.clear();
@@ -1309,7 +1871,7 @@ void RefreshHudSpawns(ULONGLONG now) {
     void *next=nullptr; field(8,next); // vptr-adjusted TListNode::m_pNext.
     field(0x148,e.id); field(0x125,e.type);
     field(0x68,e.position.x); field(0x64,e.position.y); field(0x6c,e.position.z);
-    field(0x80,e.heading); field(0x38c,e.owner);
+    field(0x80,e.heading); field(0x38c,e.owner); field(0x34c,e.guild);
     field(0x2e4,e.hp); field(0x2dc,e.hpMax);
     field(0x494,e.mana); field(0x354,e.manaMax);
     field(0x1a0,e.stamina); field(0x3c4,e.staminaMax);
@@ -1333,6 +1895,17 @@ void RefreshHudSpawns(ULONGLONG now) {
         LocalMana(e.mana,e.manaMax);
         e.stamina=-1; e.staminaMax=0; LocalEndurance(e.stamina,e.staminaMax);
         localManaCurrent=e.mana; localManaMaximum=e.manaMax;
+        // Exp/buffs live on the PcClient object, reached via the LocalPC
+        // global (as LocalMana does) - the spawn-list self pointer is a
+        // different subobject and reads zeros/garbage for these fields.
+        void* localPc=Global(LocalPC);
+        std::int64_t rawExp=0;
+        if(localPc&&Read(localPc,0x2910,rawExp)){
+          if(expResetPending){expTracker.Reset(now,rawExp,e.level);expResetPending=false;}
+          else expTracker.Add(now,rawExp,e.level);
+        }
+        tickTracker.Sample(now,e.mana,e.manaMax,e.level);
+        if(cfg.buffTimers&&localPc)CaptureBuffs(localPc);
       }
       hud::HealthSample h{reinterpret_cast<std::uintptr_t>(spawn),e.hp,e.hpMax,
         e.type==0,e.owner!=0,e.id==localId};
@@ -1352,6 +1925,14 @@ void RefreshHudSpawns(ULONGLONG now) {
       // (and freeing) a fresh unordered_map of nodes every 100ms.
       if(old!=previousHealth.end())old->second=h;else previousHealth.emplace(e.id,h);
       seenHealth.insert(e.id);
+      e.sampledAt=now;
+      if(const auto pit=prevById.find(e.id);
+         pit!=prevById.end()&&pit->second.sampledAt){
+        e.prevPosition=pit->second.position;
+        e.prevHeading=pit->second.heading;
+        e.prevSampledAt=pit->second.sampledAt;
+        e.hasPrev=true;
+      }
       hudSpawns.push_back(e);
     }
     spawn=next;
@@ -1368,6 +1949,11 @@ void RefreshHudSpawns(ULONGLONG now) {
     if(!seenHealth.contains(it->first))it=previousHealth.erase(it);else ++it;
   }
   spawnTick=GetTickCount64();
+}
+hud::SmoothedSpawnMotion SmoothSpawn(const HudSpawn& e,ULONGLONG now) {
+  return hud::SmoothSpawnMotion(e.prevPosition.x,e.prevPosition.y,
+      e.prevHeading,e.position.x,e.position.y,e.heading,
+      e.prevSampledAt,e.sampledAt,now,e.hasPrev);
 }
 bool ScreenHeadPoint(Point p,float height,const D3DMATRIX& vp,const D3DVIEWPORT9& view,float &x,float &y,float* depth=nullptr) {
   if (!std::isfinite(p.x)||!std::isfinite(p.y)||!std::isfinite(p.z)||
@@ -1474,26 +2060,43 @@ void DrawOverheadBars(void *render,const D3DVIEWPORT9& view,const PlayerSnapshot
   // character; extend the effective range by the camera's distance
   // from the local player so their bars stay attached when zoomed out.
   // (Both distances are Euclidean magnitudes, so the gameplay/graphics
-  // axis conventions involved need not match.)
-  float effectiveRange=cfg.barRange;
-  {
+  // axis conventions involved need not match.) Cached for 16ms: this
+  // used to re-walk the spawns and re-read the local actor every pass.
+  static ULONGLONG camCachedAt=0;
+  static float camExtra=0;
+  const auto camNow=GetTickCount64();
+  if(camNow-camCachedAt>=16){
+    camCachedAt=camNow; camExtra=0;
     void* display=Global(addresses::Display);
     void* camObj=nullptr;Point camPos{};
     if(display&&Read(display,0x118,camObj)&&camObj&&Read(camObj,0xbc,camPos)&&
        std::isfinite(camPos.x)&&std::isfinite(camPos.y)&&std::isfinite(camPos.z)){
-      for(const auto& s:hudSpawns){
-        if(s.id!=localId||!s.actor)continue;
+      for(const auto& ls:hudSpawns){
+        if(ls.id!=localId||!ls.actor)continue;
         ActorFields localFields;
-        if(ReadActorFields(s.actor,localFields)){
+        if(ReadActorFields(ls.actor,localFields)){
           const float d=std::hypot(std::hypot(camPos.x-localFields.position.x,
                                               camPos.y-localFields.position.y),
                                    camPos.z-localFields.position.z);
-          if(std::isfinite(d))effectiveRange+=d;
+          if(std::isfinite(d))camExtra=d;
         }
         break;
       }
     }
   }
+  const float effectiveRange=cfg.barRange+camExtra;
+  const hud::PerfTuning tuning=Tuning();
+  const float npcRange=std::min(effectiveRange,
+      hud::EffectiveNpcBarRange(cfg.barRange,tuning)+camExtra);
+  // Select candidates from snapshot fields only (no memory reads), nearest
+  // first. The visibility/actor reads below then run only for bars that
+  // will actually draw, and on low-spec machines only for the nearest
+  // tuning.maxBarStacks non-exempt stacks. Tiers: 0=self, 1=target,
+  // 2=grouped player / own pet, 3=everyone else (capped, nearest first).
+  struct BarCandidate{const HudSpawn* spawn=nullptr;float distSq=0;int tier=3;};
+  static thread_local std::vector<BarCandidate> candidates;
+  candidates.clear();
+  const Point playerPos{player.x,player.y,player.z};
   for (const auto &e:hudSpawns) {
     // Pass 1 is the world pass (before native labels/UI), pass 2 is the
     // overlay pass (after UI). Player bars follow the layer setting;
@@ -1501,20 +2104,50 @@ void DrawOverheadBars(void *render,const D3DVIEWPORT9& view,const PlayerSnapshot
     if((pass==1 && e.type==0 && cfg.playerBarsOverlay)||
        (pass==2 && e.type!=0)||
        (pass==2 && e.type==0 && !cfg.playerBarsOverlay))continue;
-    // Range/category filters first: the visibility test below costs
-    // several process-memory reads per NPC.
     if ((e.id==localId && !cfg.barSelf) ||
         (e.owner ? !cfg.barPets : e.type==0 ? !cfg.barPlayers : !cfg.barNpcs) ||
-        (cfg.barsTargetOnly && e.object!=target) ||
-        std::hypot(std::hypot(e.position.x-player.x,e.position.y-player.y),e.position.z-player.z)>effectiveRange)
+        (cfg.barsTargetOnly && e.object!=target))
       continue;
+    const bool isTarget=e.object==target;
+    const float range=(isTarget||e.type==0)?effectiveRange:npcRange;
+    const float distSq=hud::DistanceSq(e.position,playerPos);
+    if(!std::isfinite(distSq)||distSq>range*range)continue;
+    const bool anyResource=
+      (cfg.hpBars&&hud::ResourceRatio(e.hp,e.hpMax)>=0)||
+      (cfg.manaBars&&hud::ShowManaBar(e.type==0,e.id==localId,grouped.contains(e.id))&&hud::ResourceRatio(e.mana,e.manaMax)>=0)||
+      (cfg.staminaBars&&hud::ShowStaminaBar(e.type==0)&&hud::ResourceRatio(e.stamina,e.staminaMax)>=0);
+    if(!anyResource)continue;
+    const int tier=e.id==localId?0:isTarget?1:
+      ((e.type==0&&grouped.contains(e.id))||(e.owner&&e.owner==localId))?2:3;
+    candidates.push_back({&e,distSq,tier});
+  }
+  // Nearest-first ordering only matters when stacks must be trimmed;
+  // in uncrowded scenes (and on full-spec machines) snapshot order is
+  // fine and sorting every frame is wasted work on low-core CPUs.
+  if(tuning.maxBarStacks>0){
+    int exempt=0;
+    for(const auto& c:candidates)if(c.tier<3)++exempt;
+    if(int(candidates.size())>tuning.maxBarStacks+exempt){
+      std::sort(candidates.begin(),candidates.end(),[](const BarCandidate& a,const BarCandidate& b){
+        return a.tier!=b.tier?a.tier<b.tier:a.distSq<b.distSq;});
+      int kept=0;
+      std::erase_if(candidates,[&](const BarCandidate& c){
+        if(c.tier<3)return false;
+        return kept++>=tuning.maxBarStacks;});
+    }
+  }
+  // Draw depth-tested bars (NPC/pet) first, then player bars:
+  // Canvas::Depth flushes the vertex buffer on every switch, and raw
+  // spawn order interleaves the two constantly in a crowd.
+  auto drawOne=[&](const BarCandidate& cand){
+    const auto& e=*cand.spawn;
     std::uint32_t actual=0;
-    if(!Read(e.object,0x148,actual)||actual!=e.id)continue;
+    if(!Read(e.object,0x148,actual)||actual!=e.id)return;
     ActorFields actorFields;
-    if(!ReadActorFields(e.actor,actorFields))continue;
-    if(e.type!=0 && !NpcModelVisible(e,actorFields,visibility))continue;
+    if(!ReadActorFields(e.actor,actorFields))return;
+    if(e.type!=0 && !NpcModelVisible(e,actorFields,visibility))return;
     float x=0,y=0,depth=0;
-    if(!ScreenHeadPoint(actorFields.position,e.height,vp,view,x,y,&depth))continue;
+    if(!ScreenHeadPoint(actorFields.position,e.height,vp,view,x,y,&depth))return;
     canvas.Depth(e.type!=0,depth);
     const bool allowMana=cfg.manaBars && hud::ShowManaBar(e.type==0,e.id==localId,grouped.contains(e.id));
     const bool allowStamina=cfg.staminaBars && hud::ShowStaminaBar(e.type==0);
@@ -1565,7 +2198,10 @@ void DrawOverheadBars(void *render,const D3DVIEWPORT9& view,const PlayerSnapshot
     bar(hpResource,cfg.hpBars,e.hp,e.hpMax,e.type==0?cfg.hpColor:cfg.npcHpColor);
     bar(1,cfg.manaBars && hud::ShowManaBar(e.type==0,e.id==localId,grouped.contains(e.id)),e.mana,e.manaMax,cfg.manaColor);
     bar(2,cfg.staminaBars && hud::ShowStaminaBar(e.type==0),e.stamina,e.staminaMax,cfg.staminaColor);
-  }
+  };
+  for(bool depthPass:{true,false})
+    for(const auto& cand:candidates)
+      if((cand.spawn->type!=0)==depthPass)drawOne(cand);
   canvas.Depth(false);
 }
 // Tag text rides with the tag icon: drawn in the larger font just
@@ -1582,10 +2218,14 @@ void DrawTagTexts(void* render,const D3DVIEWPORT9& view){
     if(it==texts.end())continue;
     ActorFields actorFields;
     if(!ReadActorFields(e.actor,actorFields))continue;
-    float x=0,y=0;
-    if(!ScreenHeadPoint(actorFields.position,e.height,vp,view,x,y))continue;
+    float x=0,y=0,depth=0;
+    if(!ScreenHeadPoint(actorFields.position,e.height,vp,view,x,y,&depth))continue;
+    // Depth-test tag text like NPC bars so it is occluded by meshes and
+    // walls instead of drawing over geometry.
+    canvas.Depth(true,depth);
     canvas.Text(x,y+4.f*cfg.scale,it->second,0xffffffffu,2,cfg.scale,true);
   }
+  canvas.Depth(false);
 }
 void LoadMap(const std::string &name) {
   map = {};
@@ -1620,11 +2260,12 @@ void LoadMap(const std::string &name) {
         "No map lines: install zone .txt files in the client's maps folder";
 }
 void PublishExternalMap(const PlayerSnapshot& player,bool force) {
-  if (!force && !ExternalMapWindow()) return;
+  if (!force && (!ExternalMapWindow() || ExternalMapIconic())) return;
   static ULONGLONG published=0;
-  const auto now=GetTickCount64(); if(!force && now-published<100)return; published=now;
+  const auto now=GetTickCount64(); if(!force && now-published<ULONGLONG(Tuning().externalMapPublishMs))return; published=now;
   ExternalMapState out;
   out.map=externalMapData; out.zone=zoneName;
+  out.paintMs=Tuning().externalMapPaintMs;
   out.player={player.x,player.y,player.z}; out.heading=player.heading;
   out.arrowScale=cfg.arrowScale;out.layers=cfg.layers;out.labels=cfg.labels;
   out.autoZ=cfg.autoZ;out.above=float(cfg.above);out.below=float(cfg.below);
@@ -1636,7 +2277,8 @@ void PublishExternalMap(const PlayerSnapshot& player,bool force) {
     if (pet ? (!cfg.pets || !e.ownerIsPlayer)
             : (e.type!=0 || (!cfg.players && !(cfg.group && group.contains(e.id)) &&
                               !(cfg.raid && raidNames.contains(e.name))))) continue;
-    out.markers.push_back({{-e.position.x,-e.position.y,e.position.z},e.heading,
+    const auto sm=SmoothSpawn(e,now);
+    out.markers.push_back({{-sm.x,-sm.y,e.position.z},sm.heading,
       pet?0xffc9a477u:hud::PlayerArrowColor(e.id)});
   }
   UpdateExternalMap(std::move(out));
@@ -1667,6 +2309,7 @@ void DrawZone(float cx, float cy, float radius, float range,
   struct ZoneCache {
     bool valid=false;
     float cx=0,cy=0,radius=0,range=0,halfW=0,halfH=0,scale=0;
+    float buildX=0,buildY=0; // exact player pos the cache was built at
     long long qx=0,qy=0,qz=0;
     int headingQ=0,layers=0,above=0,below=0;
     bool rotating=false,circle=false,labels=false,autoZ=false;
@@ -1675,7 +2318,7 @@ void DrawZone(float cx, float cy, float radius, float range,
     std::vector<Vertex> vertices;
   };
   static ZoneCache zoneCache;
-  const float posStep=std::max(range/150.f,0.5f);
+  const float posStep=std::max(range/float(std::max(1,Tuning().mapPosStepDivisor)),0.5f);
   const long long qx=std::llround(player.x/posStep);
   const long long qy=std::llround(player.y/posStep);
   const long long qz=std::llround(player.z/5.f);
@@ -1694,12 +2337,25 @@ void DrawZone(float cx, float cy, float radius, float range,
   const unsigned flushesBegin=canvas.FlushCount();
   bool cached=false;
   if(cacheHit){
-    canvas.AppendCachedVertices(zoneCache.vertices);
+    // Translate the cached lines by the exact movement since the cache
+    // was built, so the map scrolls smoothly with the player instead of
+    // stepping at each quantization boundary.
+    const float deltaX=player.x-zoneCache.buildX;
+    const float deltaY=player.y-zoneCache.buildY;
+    const float offsetX=projScale*(deltaX*projCos-deltaY*projSin);
+    const float offsetY=projScale*(deltaX*projSin+deltaY*projCos);
+    canvas.AppendCachedVertices(zoneCache.vertices,offsetX,offsetY);
     cached=true;
   } else {
+  // Map-space cull before projecting: on cache misses (moving/rotating)
+  // most zone lines are far outside the visible range, and this scan
+  // repeats every rebuild. Circle range maps 1:1 to world range; rect
+  // views use the corner distance.
+  const float cullRange=range*(circle?1.f:std::hypot(halfW,halfH)/std::max(radius,1.f));
   for (const auto &l : map.lines) {
     if (!(cfg.layers & (1 << l.layer)))
       continue;
+    if(!hud::SegmentNearCenter(l.a,l.b,{player.x,player.y,0},cullRange))continue;
     Point a = project(l.a), b = project(l.b);
     if (!clip(a, b))
       continue;
@@ -1715,6 +2371,7 @@ void DrawZone(float cx, float cy, float radius, float range,
     for (const auto &l : map.labels) {
       if (!(cfg.layers & (1 << l.layer)))
         continue;
+      if(!hud::SegmentNearCenter(l.p,l.p,{player.x,player.y,0},cullRange))continue;
       auto p = project(l.p);
       if (!pointInside(p))
         continue;
@@ -1731,6 +2388,7 @@ void DrawZone(float cx, float cy, float radius, float range,
       zoneCache.valid=true;zoneCache.cx=cx;zoneCache.cy=cy;
       zoneCache.radius=radius;zoneCache.range=range;
       zoneCache.halfW=halfW;zoneCache.halfH=halfH;zoneCache.scale=cfg.scale;
+      zoneCache.buildX=player.x;zoneCache.buildY=player.y;
       zoneCache.qx=qx;zoneCache.qy=qy;zoneCache.qz=qz;
       zoneCache.headingQ=headingQ;zoneCache.layers=cfg.layers;
       zoneCache.above=cfg.above;zoneCache.below=cfg.below;
@@ -1749,16 +2407,18 @@ void DrawZone(float cx, float cy, float radius, float range,
     auto v=hud::HeadingArrow({cx+p.x,cy+p.y},heading-(rotating?player.heading:0),size);
     canvas.Tri(canvas.V(v[0].x,v[0].y,color),canvas.V(v[1].x,v[1].y,color),canvas.V(v[2].x,v[2].y,color));
   };
+  const auto motionNow=GetTickCount64();
   for (const auto &e:hudSpawns) {
     if (e.id==localId) continue;
     const bool pet=e.owner!=0;
     if (pet ? (!cfg.pets || !e.ownerIsPlayer)
             : (e.type!=0 || (!cfg.players && !(cfg.group && groupIds.contains(e.id)) &&
                               !(cfg.raid && raidNames.contains(e.name))))) continue;
-    auto p=project({-e.position.x,-e.position.y,e.position.z});
+    const auto sm=SmoothSpawn(e,motionNow);
+    auto p=project({-sm.x,-sm.y,e.position.z});
     if (!pointInside(p)) continue;
     auto color=pet ? 0xffc9a477u : hud::PlayerArrowColor(e.id);
-    arrow(p,e.heading,color,7*cfg.scale*cfg.arrowScale);
+    arrow(p,sm.heading,color,7*cfg.scale*cfg.arrowScale);
   }
   arrow({0,0},player.heading,Accent,9*cfg.scale*cfg.arrowScale);
 }
@@ -1808,6 +2468,22 @@ void DrawMinimap(const PlayerSnapshot &player, const D3DVIEWPORT9 &view) {
                   unsigned(minute), h < 12 ? "AM" : "PM");
     canvas.Text(mapCX, mapCY + mapR + 11 * s, text, 0xfff7faff, 0, s, true);
   }
+  if (cfg.expRateShow) {
+    const double rate=expTracker.PointsPerHour(GetTickCount64());
+    if (rate>0) {
+      char text[64];
+      std::snprintf(text,sizeof(text),"%.0f exp/hr",rate);
+      canvas.Text(mapCX, mapCY + mapR + 24 * s, text, 0xff9fd8ff, 0, s, true);
+    }
+  }
+  if (cfg.tickBar) {
+    const double frac= tickTracker.CycleFraction(GetTickCount64());
+    if (frac>=0) {
+      const float w=100*s, bx=mapCX-w/2, by=mapCY+mapR+36*s;
+      canvas.Rect(bx,by,w,5*s,0xff2e394c);
+      if (frac>0)canvas.Rect(bx,by,w*float(frac),5*s,0xff7ac7ff);
+    }
+  }
   if (MapHit(float(mouse.x), float(mouse.y)) && !menu) {
     const float w = 290 * s, h = 62 * s;
     const float x = std::clamp(float(mouse.x) + 14 * s, 0.f,
@@ -1823,21 +2499,81 @@ void DrawMinimap(const PlayerSnapshot &player, const D3DVIEWPORT9 &view) {
   }
 }
 void DrawFullMap(const PlayerSnapshot &player, const D3DVIEWPORT9 &view) {
-  float s = cfg.scale, w = std::min(720.f * s, float(view.Width) - 40),
-        h = std::min(580.f * s, float(view.Height) - 40),
-        x = (view.Width - w) / 2, y = (view.Height - h) / 2;
+  float s = cfg.scale;
+  if (!cfg.mapWindowed) {
+    float w = std::min(720.f * s, float(view.Width) - 40),
+          h = std::min(580.f * s, float(view.Height) - 40),
+          x = (view.Width - w) / 2, y = (view.Height - h) / 2;
+    fullMapBounds = {x, y, w, h, 0};
+    // Fully transparent expanded map: no panel, border or captions, just
+    // the zone lines/labels and arrows over the game view. The invisible
+    // close button area (top-right) and Escape still close it.
+    buttons.push_back({x + w - 40, y, 40, 32 * s, 40});
+    DrawZone(x + w / 2, y + h / 2 + 12 * s, std::min(w, h) / 2 - 30 * s,
+             hud::MapRanges[cfg.zoom] * 2, player, false, false, w / 2 - 14 * s,
+             h / 2 - 42 * s);
+    return;
+  }
+  // Windowed expanded map: movable panel (drag the title bar, resize at
+  // the bottom-right corner) with an optional frame. Without a frame the
+  // top edge drags and the corner resizes, with a subtle grip drawn.
+  float w = std::clamp(cfg.mapWinW, 220.f, float(view.Width) - 20),
+        h = std::clamp(cfg.mapWinH, 180.f, float(view.Height) - 20);
+  if (cfg.mapWinX < 0 || cfg.mapWinY < 0) {
+    cfg.mapWinX = (float(view.Width) - w) / 2;
+    cfg.mapWinY = (float(view.Height) - h) / 2;
+  }
+  cfg.mapWinX = std::clamp(cfg.mapWinX, 0.f, std::max(0.f, float(view.Width) - 60));
+  cfg.mapWinY = std::clamp(cfg.mapWinY, 0.f, std::max(0.f, float(view.Height) - 60));
+  const float x = cfg.mapWinX, y = cfg.mapWinY;
+  const float titleH = cfg.mapFrame ? 22 * s : 0;
+  {
+    static bool panelDrag = false, panelResize = false, prevLeft = false;
+    static float dragOffX = 0, dragOffY = 0;
+    const bool leftDown = (GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0;
+    const float mx = float(mouse.x), my = float(mouse.y);
+    const bool inTitle = cfg.mapFrame && mx >= x && mx < x + w && my >= y && my < y + titleH;
+    const bool inTopEdge = !cfg.mapFrame && mx >= x && mx < x + w && my >= y && my < y + 10 * s;
+    const bool inCorner = mx >= x + w - 16 * s && mx < x + w && my >= y + h - 16 * s && my < y + h;
+    if (leftDown && !prevLeft) {
+      if (inCorner) panelResize = true;
+      else if (inTitle || inTopEdge) { panelDrag = true; dragOffX = mx - cfg.mapWinX; dragOffY = my - cfg.mapWinY; }
+    }
+    if (panelDrag && leftDown) { cfg.mapWinX = mx - dragOffX; cfg.mapWinY = my - dragOffY; }
+    if (panelResize && leftDown) {
+      cfg.mapWinW = std::clamp(mx - cfg.mapWinX, 220.f, 4000.f);
+      cfg.mapWinH = std::clamp(my - cfg.mapWinY, 180.f, 4000.f);
+    }
+    if (!leftDown && (panelDrag || panelResize)) { panelDrag = panelResize = false; Save(); }
+    prevLeft = leftDown;
+  }
   fullMapBounds = {x, y, w, h, 0};
-  // Fully transparent expanded map: no panel, border or captions, just
-  // the zone lines/labels and arrows over the game view. The invisible
-  // close button area (top-right) and Escape still close it.
+  if (cfg.mapFrame) {
+    canvas.Rect(x + 2 * s, y + 3 * s, w, h, 0x66000000);
+    const std::uint32_t panelFill=(std::uint32_t(std::clamp(cfg.mapOpacity,.1f,1.f)*255.f)<<24)|0x12151cu;
+    canvas.Rect(x, y, w, h, panelFill);
+    canvas.Line(x, y, x + w, y, Accent, 2 * s);
+    canvas.Line(x, y, x, y + h, Accent, 1.5f * s);
+    canvas.Line(x + w, y, x + w, y + h, Accent, 1.5f * s);
+    canvas.Line(x, y + h, x + w, y + h, Accent, 1.5f * s);
+    canvas.Text(x + 10 * s, y + 4 * s, "Map", Accent, 0, s);
+    canvas.Text(x + w - 24 * s, y + 3 * s, "X", Danger, 1, s);
+    buttons.push_back({x + w - 30 * s, y, 30 * s, 26 * s, 40});
+  }
   buttons.push_back({x + w - 40, y, 40, 32 * s, 40});
-  DrawZone(x + w / 2, y + h / 2 + 12 * s, std::min(w, h) / 2 - 30 * s,
-           hud::MapRanges[cfg.zoom] * 2, player, false, false, w / 2 - 14 * s,
-           h / 2 - 42 * s);
+  // Resize grip at the bottom-right corner.
+  const std::uint32_t gripColor = cfg.mapFrame ? Accent : 0x80ffffffu;
+  canvas.Line(x + w - 12 * s, y + h - 2 * s, x + w - 2 * s, y + h - 12 * s, gripColor, 1.5f * s);
+  canvas.Line(x + w - 8 * s, y + h - 2 * s, x + w - 2 * s, y + h - 8 * s, gripColor, 1.5f * s);
+  const float ix = x + 8 * s, iy = y + titleH + 6 * s;
+  const float iw = std::max(40.f, w - 16 * s), ih = std::max(40.f, h - titleH - 14 * s);
+  DrawZone(ix + iw / 2, iy + ih / 2 + 6 * s, std::min(iw, ih) / 2 - 18 * s,
+           hud::MapRanges[cfg.zoom] * 2, player, false, false, iw / 2 - 8 * s,
+           ih / 2 - 24 * s);
 }
 void DrawMenu(const D3DVIEWPORT9 &view) {
-  const float s=std::min(cfg.scale,std::max(.5f,(float(view.Height)-20)/600.f));
-  menuW=380*s; menuH=600*s;
+  const float s=std::min(cfg.scale,std::max(.5f,(float(view.Height)-20)/700.f));
+  menuW=380*s; menuH=700*s;
   menuX=std::clamp(cfg.x-menuW-10*s,10.f,std::max(10.f,float(view.Width)-menuW-10));
   menuY=std::clamp(cfg.y,10.f,std::max(10.f,float(view.Height)-menuH-10));
   const float x=menuX; float y=menuY;
@@ -1848,12 +2584,12 @@ void DrawMenu(const D3DVIEWPORT9 &view) {
   canvas.Text(x+menuW-24*s,y+10*s,"X",Danger,1,s);
   buttons.push_back({x+menuW-36*s,y,36*s,36*s,3});
   y+=40*s;
-  const char* pages[]={"Map","Combat","Bars","Nameplates","Camera","Tags","Death / FD","Gamepad","Pipes"};
-  for (int i=0;i<9;++i) {
+  const char* pages[]={"Map","Combat","Bars","Nameplates","Camera","Tags","Death / FD","Gamepad","Pipes","Chat","Colors"};
+  for (int i=0;i<11;++i) {
     float bx=x+10*s+(i%4)*90*s,by=y+(i/4)*29*s;
     canvas.Rect(bx,by,86*s,25*s,menuPage==i?0xff2b4059:0xff202936);
     canvas.Text(bx+6*s,by+5*s,pages[i],menuPage==i?Accent:TextColor,0,s);
-    buttons.push_back({bx,by,86*s,25*s,i==8?140:100+i});
+    buttons.push_back({bx,by,86*s,25*s,i==8?140:i==9?141:i==10?142:100+i});
   }
   y+=100*s;
   auto row=[&](const char* label,bool on,int action) {
@@ -1872,18 +2608,27 @@ void DrawMenu(const D3DVIEWPORT9 &view) {
     canvas.Text(x+14*s,y+3*s,label,Accent,0,s);
     buttons.push_back({x+10*s,y-2*s,menuW-20*s,24*s,id}); y+=25*s;
   };
+  auto header=[&](const char* label){
+    canvas.Text(x+14*s,y,label,Accent,1,s);
+    canvas.Line(x+14*s,y+17*s,x+menuW-14*s,y+17*s,0xff2e394c,s);
+    y+=21*s;
+  };
   if (menuPage==0) {
     row("Show minimap",cfg.minimap,4); row("Rotate with player",cfg.rotate,5);
     row("Auto Z fade",cfg.autoZ,6); row("All player arrows",cfg.players,42);
     row("Friendly pet arrows",cfg.pets,43); row("Show group player arrows",cfg.group,7);
     row("Show raid player arrows",cfg.raid,37);
     row("Map labels (expanded map)",cfg.labels,21);
+    row("Exp/hour under clock",cfg.expRateShow,177);
     for (int i=0;i<4;++i) { auto label="Layer "+std::to_string(i); row(label.c_str(),cfg.layers&(1<<i),30+i); }
     adjust("Auto Z above: "+std::to_string(cfg.above),19,18);
     adjust("Auto Z below: "+std::to_string(cfg.below),26,27);
     adjust("Map range: "+std::to_string(int(hud::MapRanges[cfg.zoom])),1,2);
     adjust("HUD scale (%): "+std::to_string(int(cfg.scale*100)),68,69);
-    row("Expanded map",fullMap,70); action("Reload map files",20);
+    row("Expanded map",fullMap,70);
+    row("Map windowed",cfg.mapWindowed,178); row("Map window frame",cfg.mapFrame,179);
+    adjust("Map window opacity %: "+std::to_string(int(cfg.mapOpacity*100+.5f)),181,182);
+    action("Reload map files",20);
     canvas.Text(x+14*s,y,"Arrow size: "+std::to_string(int(cfg.arrowScale*100))+"%",TextColor,0,s);
     y+=18*s;
     arrowSliderBounds={x+20*s,y,menuW-40*s,12*s,75};
@@ -1893,11 +2638,30 @@ void DrawMenu(const D3DVIEWPORT9 &view) {
     buttons.push_back(arrowSliderBounds); y+=18*s;
     action("Open external map window",74);
   } else if (menuPage==1) {
+    header("Combat text");
     row("Floating combat text",cfg.floating,8); row("Healing / HP gains",cfg.healing,41);
     row("Melee / misses",cfg.melee,9); row("Spell damage",cfg.spells,10);
     row("Damage to me",cfg.self,11); row("Other people's damage",cfg.others,12);
     adjust("Big hit threshold: "+std::to_string(cfg.bigHit),22,23);
-    canvas.Text(x+14*s,y+12*s,"Green healing uses received HP changes.",TextColor,0,s);
+    adjust("Floating text size: "+std::to_string(int(hud::FloatTextScales[std::clamp(cfg.floatSizeIdx,0,4)]*100+.5f))+"%",183,184);
+    row("Buff timers",cfg.buffTimers,185);
+    row("Approx tick bar",cfg.tickBar,186);
+    canvas.Text(x+14*s,y+12*s,"Green healing uses received HP changes.",TextColor,0,s); y+=26*s;
+    header("Overlays");
+    row("Target-of-target bar",cfg.assistBar,150); row("Raid HP bars",cfg.raidBars,151);
+    row("Raid bars: show all",cfg.raidOptions.showAll,152); row("Raid bars: group order",cfg.raidOptions.byGroup,153);
+  } else if (menuPage==9) {
+    header("Chat display");
+    adjust(std::string("Chat timestamps: ")+(cfg.chatTimestamps==0?"off":cfg.chatTimestamps==1?"long":cfg.chatTimestamps==2?"short":"short+secs"),157,158);
+    adjust(std::string("Abbreviated chat: ")+(cfg.abbrevChat==0?"off":cfg.abbrevChat==1?"chat only":"chat+log"),160,161);
+    row("Class tags in chat",cfg.classChatColors,162);
+    row("Chat triggers",cfg.triggers,159);
+    row("Auto-consent tells",cfg.autoConsent,176);
+    header("Sounds");
+    row("Tell sound",cfg.tellSound,156);
+    adjust("Tell sound: "+cfg.tellSoundName,171,172);
+    row("Invite sound",cfg.inviteSound,175);
+    adjust("Invite sound: "+cfg.inviteSoundName,173,174);
   } else if (menuPage==2) {
     row("Health bars",cfg.hpBars,44); row("Mana bars",cfg.manaBars,45);
     row("Stamina / endurance bars",cfg.staminaBars,46);
@@ -1924,6 +2688,13 @@ void DrawMenu(const D3DVIEWPORT9 &view) {
     row("Auto-attack target brackets",names.brackets,56);
     row("Pink / white auto-attack flash",names.attackFlash,57);
     adjust("Color changes / second: "+std::to_string(names.flashChangesPerSecond).substr(0,4),58,59);
+    row("Player status colors",names.playerStatusColors,187);
+    row("Player class colors",names.playerClassColors,188);
+    row("Target ring",cfg.targetRing,154);
+    adjust(std::string("Ring style: ")+(cfg.targetRingTexture.empty()?hud::TargetRingStyleName(cfg.targetRingStyle):("texture:"+cfg.targetRingTexture)),163,164);
+    adjust("Ring size: "+std::to_string(int(cfg.targetRingOuter)),165,166);
+    adjust("Ring inner %: "+std::to_string(int(cfg.targetRingInner*100+.5f)),167,168);
+    adjust(std::string("Ring texture: ")+(cfg.targetRingTexture.empty()?"(procedural)":cfg.targetRingTexture),169,170);
   } else if (menuPage==4) {
     row("Camera enhancements",cfg.camera,13);
     adjust("FOV (Zeal units): "+std::to_string(int(cfg.fov)),14,15);
@@ -1992,6 +2763,18 @@ void DrawMenu(const D3DVIEWPORT9 &view) {
       const char* layouts[]={"Z/R sticks","U/R + Z trigger","Z/R + U/V triggers"};adjust(std::string("Joystick axes: ")+layouts[options.joystickLayout],146,147);
       if(padInput<16)adjust("Joystick button: "+(options.joystickButtons[padInput]<0?std::string("POV / none"):std::to_string(options.joystickButtons[padInput]+1)),148,149);
     }else{
+      // Clickable binding list: click a row to select that input.
+      const float listX=x+10*s, colW2=(menuW-20*s)/2;
+      for(int i=0;i<pad::Count;++i){
+        const float bx=listX+(i>=12?colW2:0), by=y+float(i%12)*16*s;
+        const bool sel=i==padInput;
+        if(sel)canvas.Rect(bx,by,colW2-4*s,14*s,0xff2b4059);
+        std::string label=std::string(GamepadInputName(i))+": "+GamepadCommandName(options.bindings[i]);
+        label=canvas.Fit(label,colW2-12*s,0,s);
+        canvas.Text(bx+3*s,by+2*s,label,sel?Accent:TextColor,0,s);
+        buttons.push_back({bx,by,colW2-4*s,15*s,1800+i});
+      }
+      y+=12*16*s+6*s;
       action("Map: press controller, then keyboard key...",310);
       auto command=GamepadCommandName(options.bindings[padInput]);if(command.size()>38)command=command.substr(0,35)+"...";
       canvas.Text(x+14*s,y,"Assigned: "+command,TextColor,0,s);y+=25*s;
@@ -2011,21 +2794,495 @@ void DrawMenu(const D3DVIEWPORT9 &view) {
     canvas.Text(x+14*s,y+32*s,"Zeal endpoint: zeal_<game process ID>",TextColor,0,s);
     canvas.Text(x+14*s,y+60*s,"/gusto pipes status shows connected readers.",TextColor,0,s);
     canvas.Text(x+14*s,y+82*s,"/pipe <text> sends a custom JSON message.",TextColor,0,s);
+  } else if(menuPage==10){
+    // Colors: every Gusto-specific nameplate tint. Sub-grouped so all
+    // 35 slots fit the menu; each row shows a live swatch and cycles
+    // through the shared palette (bar + Zeal default colors).
+    const auto pal=GetNameplatePalettes();
+    auto colorRow=[&](const std::string& label,std::uint32_t color,int minus,int plus){
+      canvas.Rect(x+14*s,y+2*s,14*s,12*s,color);
+      canvas.Text(x+34*s,y,label+": "+PaletteColorName(color),TextColor,0,s);
+      canvas.Text(x+menuW-65*s,y,"-",Accent,1,s);
+      canvas.Text(x+menuW-32*s,y,"+",Accent,1,s);
+      buttons.push_back({x+menuW-80*s,y-2*s,30*s,21*s,minus});
+      buttons.push_back({x+menuW-46*s,y-2*s,30*s,21*s,plus}); y+=23*s;
+    };
+    const char* groups[]={"Player status","Player class","NPC con / target"};
+    adjust(std::string("Color group: ")+groups[colorGroup],500,501);
+    if(colorGroup==0){
+      const char* labels[]={"PvP enemy","PvP ally","AFK","Link-dead","LFG","Guild LFG","Group","Raid","Roleplay","My guild","Other guild","Adventurer (default)"};
+      for(int i=0;i<12;++i)colorRow(labels[i],pal.status[i],510+2*i,511+2*i);
+    }else if(colorGroup==1){
+      for(int i=0;i<16;++i)colorRow(hud::ClassShortName(i+1),pal.cls[i],540+2*i,541+2*i);
+      canvas.Text(x+14*s,y+8*s,"Needs Player class colors on Nameplates.",TextColor,0,s);y+=24*s;
+    }else{
+      const char* labels[]={"Even level","Yellow (+1..3)","Red (+4+)","Dark blue","Light blue","Green","Target highlight"};
+      for(int i=0;i<7;++i)colorRow(labels[i],pal.con[i],580+2*i,581+2*i);
+      canvas.Text(x+14*s,y+8*s,"NPC tints need NPC con colors + pink target",TextColor,0,s);y+=20*s;
+      canvas.Text(x+14*s,y+8*s,"on the Nameplates page.",TextColor,0,s);y+=24*s;
+    }
+    action("Reset nameplate colors to defaults",595);
   }
 }
 
+// Zeal assist bar: name + HP of the spawn inferred to be fighting your
+// target (last victim/attacker from combat packets), for assistWindowMs.
+void DrawAssistBar(void *render,const D3DVIEWPORT9& view,const PlayerSnapshot& player){
+  (void)render;(void)player;
+  if(!cfg.assistBar)return;
+  const auto now=GetTickCount64();
+  for(auto* links:{&lastAttackerByVictim,&lastVictimByAttacker})
+    for(auto it=links->begin();it!=links->end();){
+      if(now-it->second.born>ULONGLONG(cfg.assistWindowMs)*2)it=links->erase(it);
+      else ++it;
+    }
+  auto state=GetClientState(); void* target=state?state->GetTarget():nullptr;
+  if(!target)return;
+  std::uint32_t targetId=0;
+  if(!Read(target,0x148,targetId)||!targetId)return;
+  const auto& links=cfg.assistMode==0?lastVictimByAttacker:lastAttackerByVictim;
+  const auto found=links.find(targetId);
+  if(found==links.end()||now-found->second.born>ULONGLONG(cfg.assistWindowMs))return;
+  const HudSpawn* spawn=nullptr;
+  for(const auto& e:hudSpawns)if(e.id==found->second.other){spawn=&e;break;}
+  if(!spawn)return;
+  float ratio=hud::ResourceRatio(spawn->hp,spawn->hpMax);
+  if(ratio<0)ratio=0;
+  const float s=cfg.scale,w=210*s,h=34*s;
+  const float x=cfg.assistX>=0?cfg.assistX:view.Width/2-w/2;
+  const float y=cfg.assistY>=0?cfg.assistY:64*s;
+  canvas.Rect(x-2*s,y-2*s,w+4*s,h+4*s,0xe8000000);
+  const std::string label=(cfg.assistMode==0?"Assist: ":"Defend: ")+
+    canvas.Fit(spawn->name,std::max(10.f,w-70*s),0,s);
+  canvas.Text(x+6*s,y+3*s,label,TextColor,0,s);
+  canvas.Text(x+w-6*s,y+3*s,std::to_string(int(ratio*100))+"%",TextColor,0,s,true);
+  canvas.Rect(x+6*s,y+20*s,w-12*s,7*s,0xd92e394c);
+  if(ratio>0)canvas.Rect(x+6*s,y+20*s,(w-12*s)*ratio,7*s,spawn->type==0?cfg.hpColor:cfg.npcHpColor);
+}
+// Zeal raid bars: raid roster HP grid, class-priority or by-group order.
+void DrawRaidBars(const D3DVIEWPORT9& view){
+  if(!cfg.raidBars)return;
+  const auto& roster=RaidRoster();
+  if(roster.empty())return;
+  std::unordered_map<std::string_view,const HudSpawn*> byName;
+  byName.reserve(hudSpawns.size()*2+1);
+  for(const auto& e:hudSpawns)if(e.type==0)byName[std::string_view(e.name)]=&e;
+  std::vector<hud::RaidMemberInfo> members;
+  members.reserve(roster.size());
+  for(const auto& r:roster){
+    hud::RaidMemberInfo m;
+    m.name=r.name;m.cls=r.cls;m.group=r.group;m.groupLeader=r.groupLeader;
+    if(const auto it=byName.find(r.name);it!=byName.end()){
+      m.inZone=true;m.self=it->second->id==localId;
+      const float ratio=hud::ResourceRatio(it->second->hp,it->second->hpMax);
+      m.hpPercent=ratio>=0?int(ratio*100):0;
+    }
+    members.push_back(std::move(m));
+  }
+  const auto order=hud::OrderRaidBars(members,cfg.raidOptions);
+  const float s=cfg.scale,rowH=16*s,colW=176*s,barOff=68*s,barW=100*s;
+  float x=cfg.raidBarX,y=cfg.raidBarY;
+  int row=0,prevGroup=-2;
+  auto advance=[&](){
+    ++row;y+=rowH;
+    if(row>=cfg.raidBarRows){row=0;y=cfg.raidBarY;x+=colW;}
+  };
+  for(const int idx:order){
+    if(x+colW>float(view.Width))break;
+    const auto& m=members[idx];
+    if(cfg.raidOptions.byGroup){
+      const int gk=m.group>=0&&m.group<=11?m.group:12;
+      if(gk!=prevGroup){
+        prevGroup=gk;
+        canvas.Text(x,y+2*s,gk==12?"Ungrouped:":"Group "+std::to_string(gk+1)+":",Accent,0,s);
+        advance();
+        if(x+colW>float(view.Width))break;
+      }
+    }
+    const HudSpawn* spawn=nullptr;
+    if(const auto it=byName.find(m.name);it!=byName.end())spawn=it->second;
+    float ratio=0; std::uint32_t color=0xff808080;
+    if(spawn){
+      const float r=hud::ResourceRatio(spawn->hp,spawn->hpMax);
+      ratio=r>=0?r:0;
+      color=ratio>=.5f?0xff35d85b:ratio>=.25f?0xffffd45e:0xffff5555;
+    }
+    canvas.Rect(x-2*s,y-1*s,colW-4*s,rowH-2*s,0x99000000);
+    canvas.Text(x+2*s,y+2*s,canvas.Fit(m.name,barOff-4*s,0,s),m.self?Accent:TextColor,0,s);
+    canvas.Rect(x+barOff,y+4*s,barW,8*s,0xd92e394c);
+    if(ratio>0)canvas.Rect(x+barOff,y+4*s,barW*ratio,8*s,color);
+    if(cfg.raidBarsClickable&&spawn)buttons.push_back({x,y,colW,rowH,6000+idx});
+    advance();
+  }
+}
+// Zeal-style target rings. Textures are user .tga strips from
+// <game>/targetrings (same folder Zeal uses); type 2 and RLE type 10,
+// 32bpp, padded to power-of-two D3D textures.
+struct RingTexEntry{IDirect3DTexture9* tex=nullptr;float uScale=1,vScale=1;};
+std::map<std::string,RingTexEntry> ringTextures;
+std::vector<std::string> ringTextureNames;
+bool ringTexturesScanned=false;
+std::string LowerAscii(std::string_view s){
+  std::string out;
+  for(char c:s)out+=(c>='A'&&c<='Z')?char(c-'A'+'a'):c;
+  return out;
+}
+const std::vector<std::string>& RingTextureNames(){
+  if(ringTexturesScanned)return ringTextureNames;
+  ringTexturesScanned=true;
+  const auto dir=SpellGameDirectory()/L"targetrings";
+  std::error_code ec;
+  if(!std::filesystem::is_directory(dir,ec))return ringTextureNames;
+  for(const auto& entry:std::filesystem::directory_iterator(dir,ec)){
+    if(ec)break;
+    if(!entry.is_regular_file(ec))continue;
+    if(LowerAscii(entry.path().extension().string())!=".tga")continue;
+    ringTextureNames.push_back(entry.path().stem().string());
+  }
+  std::sort(ringTextureNames.begin(),ringTextureNames.end());
+  return ringTextureNames;
+}
+int RingTextureIndex(){
+  if(cfg.targetRingTexture.empty())return 0;
+  const auto& names=RingTextureNames();
+  for(int i=0;i<int(names.size());++i)
+    if(LowerAscii(names[i])==LowerAscii(cfg.targetRingTexture))return i+1;
+  return 0;
+}
+void CycleRingTexture(int dir);
+bool DecodeRingTGA(const std::vector<BYTE>& data,std::uint32_t& w,std::uint32_t& h,
+                   std::vector<std::uint32_t>& out){
+  if(data.size()<18||data[1]!=0)return false;
+  const BYTE type=data[2];
+  if(type!=2&&type!=10)return false;
+  const std::uint32_t width=std::uint32_t(data[12])|(std::uint32_t(data[13])<<8);
+  const std::uint32_t height=std::uint32_t(data[14])|(std::uint32_t(data[15])<<8);
+  if(!width||!height||width>4096||height>4096||data[16]!=32)return false;
+  const bool topOrigin=(data[17]&0x20)!=0;
+  size_t pos=18+data[0];
+  out.assign(size_t(width)*height,0);
+  auto putPixel=[&](size_t pixel,std::uint32_t value){
+    if(pixel>=out.size())return false;
+    size_t y=pixel/width;
+    if(!topOrigin)y=height-1-y;
+    out[y*width+(pixel%width)]=value;
+    return true;
+  };
+  auto readPx=[&](std::uint32_t& value){
+    if(pos+4>data.size())return false;
+    std::memcpy(&value,data.data()+pos,4);pos+=4;return true;
+  };
+  if(type==2){
+    for(size_t i=0;i<out.size();++i){std::uint32_t v=0;if(!readPx(v)||!putPixel(i,v))return false;}
+  }else{
+    size_t pixel=0;
+    while(pixel<out.size()){
+      if(pos>=data.size())return false;
+      const BYTE header=data[pos++];
+      const size_t count=(header&0x7f)+1;
+      if(header&0x80){
+        std::uint32_t v=0;if(!readPx(v))return false;
+        for(size_t k=0;k<count;++k)if(!putPixel(pixel++,v))return false;
+      }else{
+        for(size_t k=0;k<count;++k){std::uint32_t v=0;if(!readPx(v)||!putPixel(pixel++,v))return false;}
+      }
+    }
+  }
+  w=width;h=height;return true;
+}
+RingTexEntry* LoadRingTexture(const std::string& name){
+  const std::string key=LowerAscii(name);
+  if(const auto found=ringTextures.find(key);found!=ringTextures.end())
+    return found->second.tex?&found->second:nullptr;
+  RingTexEntry entry;
+  if(auto* device=canvas.Device()){
+    const std::wstring wideName(name.begin(),name.end());
+    const auto path=SpellGameDirectory()/L"targetrings"/(wideName+L".tga");
+    std::ifstream input(path,std::ios::binary);
+    std::error_code ec;
+    if(input&&std::filesystem::file_size(path,ec)<=8*1024*1024&&!ec){
+      std::vector<BYTE> data((std::istreambuf_iterator<char>(input)),{});
+      std::uint32_t w=0,h=0;std::vector<std::uint32_t> pixels;
+      if(DecodeRingTGA(data,w,h,pixels)){
+        auto pot=[](std::uint32_t v){std::uint32_t p=1;while(p<v&&p<4096)p<<=1;return p;};
+        const std::uint32_t pw=pot(w),ph=pot(h);
+        IDirect3DTexture9* tex=nullptr;
+        if(SUCCEEDED(device->CreateTexture(pw,ph,1,0,D3DFMT_A8R8G8B8,D3DPOOL_MANAGED,&tex,nullptr))){
+          D3DLOCKED_RECT locked{};
+          if(SUCCEEDED(tex->LockRect(0,&locked,nullptr,0))){
+            auto* rows=static_cast<std::uint32_t*>(locked.pBits);
+            const size_t pitch=locked.Pitch/sizeof(std::uint32_t);
+            for(std::uint32_t y=0;y<h;++y){
+              std::copy(pixels.begin()+std::ptrdiff_t(y*w),pixels.begin()+std::ptrdiff_t((y+1)*w),rows+y*pitch);
+              std::fill(rows+y*pitch+w,rows+(y+1)*pitch,0);
+            }
+            for(std::uint32_t y=h;y<ph;++y)std::fill(rows+y*pitch,rows+(y+1)*pitch,0);
+            tex->UnlockRect(0);
+            entry={tex,float(w)/float(pw),float(h)/float(ph)};
+          }else tex->Release();
+        }
+      }
+    }
+  }
+  ringTextures[key]=entry;
+  return entry.tex?&ringTextures[key]:nullptr;
+}
+void CycleRingTexture(int dir){
+  const auto& names=RingTextureNames();
+  const int count=int(names.size())+1; // including None at index 0
+  int idx=RingTextureIndex();
+  idx=((idx+dir)%count+count)%count;
+  if(idx==0){cfg.targetRingTexture.clear();return;}
+  const std::string& wanted=names[size_t(idx-1)];
+  if(LoadRingTexture(wanted))cfg.targetRingTexture=wanted;
+}
+void ReleaseRingTextures(){
+  for(auto& [key,entry]:ringTextures)if(entry.tex)entry.tex->Release();
+  ringTextures.clear();ringTextureNames.clear();ringTexturesScanned=false;
+}
+// Zeal target ring: flat annulus at the target's feet (outer radius in
+// world units, inner from the inner percentage), con or target color at
+// configurable transparency, optional cone walls, and an auto-attack
+// fade pulse. Drawn in the world pass with world depth.
+void DrawTargetRing(void* render,const D3DVIEWPORT9& view,const PlayerSnapshot& player){
+  if(!cfg.targetRing||!render)return;
+  auto state=GetClientState(); void* target=state?state->GetTarget():nullptr;
+  if(!target)return;
+  const HudSpawn* found=nullptr;
+  for(const auto& e:hudSpawns)if(e.object==target){found=&e;break;}
+  if(!found)return;
+  if(cfg.targetRingDisableSelf&&found->id==localId)return;
+  D3DMATRIX vp{};
+  if(!Read(render,0x16c0,vp))return;
+  ActorFields actorFields;
+  if(!ReadActorFields(found->actor,actorFields))return;
+  const float outer=cfg.targetRingOuter;
+  if(!std::isfinite(outer)||outer<.5f||outer>80)return;
+  const float inner=hud::TargetRingInnerRadius(outer,cfg.targetRingInner);
+  std::uint32_t base=cfg.targetRingTargetColor?0xffff70c9u
+      :hud::ConColorForLevels(int(player.level),found->level);
+  BYTE attacking=0;
+  Read(reinterpret_cast<void*>(VA(0xddf618,0x83f9c)),0x83f92,attacking);
+  float fade=1.f;
+  if(cfg.targetRingIndicator&&attacking)
+    fade=hud::AttackFadeFactor(GetTickCount64(),cfg.targetRingFlash);
+  if(fade<1.f){
+    auto scaled=[&](int shift){return std::uint32_t(((base>>shift)&255)*fade);};
+    base=(base&0xFF000000u)|(scaled(16)<<16)|(scaled(8)<<8)|scaled(0);
+  }
+  const float alphaF=std::clamp(1.f-cfg.targetRingTransparency,.02f,1.f);
+  const std::uint32_t color=(base&0x00FFFFFFu)|(std::uint32_t(alphaF*255.f)<<24);
+  // Texture rings render in their own colors (white multiply); only the
+  // attack fade and transparency apply.
+  const std::uint32_t texShade=std::uint32_t(255.f*fade);
+  const std::uint32_t texColor=(texShade<<16)|(texShade<<8)|texShade|
+      (std::uint32_t(alphaF*255.f)<<24);
+  // Textures render in their own colors at full opacity (no alpha);
+  // the configured transparency applies only to the solid cone walls.
+  const std::uint32_t texColorBand=texColor|0xFF000000u;
+  // Ground the ring at the target's feet. RoF2 actor origins sit at
+  // model-center height (live-confirmed: the ring floated at the waist),
+  // so drop half the model height from the actor origin.
+  float groundZ=actorFields.position.z;
+  if(found->height>0&&found->height<200)
+    groundZ=actorFields.position.z-found->height*.5f;
+  const float cz=groundZ;
+  auto proj=[&](float radius,float ang,float z,float& x,float& y,float& d){
+    const Point p{actorFields.position.x+std::cos(ang)*radius,
+                  actorFields.position.y+std::sin(ang)*radius,cz+z-1.5f};
+    return ScreenHeadPoint(p,0,vp,view,x,y,&d);
+  };
+  RingTexEntry* ringTex=nullptr;
+  if(!cfg.targetRingTexture.empty())ringTex=LoadRingTexture(cfg.targetRingTexture);
+  const float headingRad=found->heading*2*hud::Pi/512.f;
+  const float timeRad=float(GetTickCount64()%6000)/6000.f*2*hud::Pi;
+  const float rotation=cfg.targetRingMatchHeading?headingRad:timeRad;
+  canvas.Depth(true,0);
+  auto quad=[&](float r1,float r2,float a1,float a2,float z,std::uint32_t col,
+                float u1=0,float u2=0,float v1=0,float v2=0,bool textured=false){
+    float x1,y1,d1,x2,y2,d2,x3,y3,d3,x4,y4,d4;
+    if(!proj(r1,a1,z,x1,y1,d1)||!proj(r2,a1,z,x2,y2,d2)||
+       !proj(r2,a2,z,x3,y3,d3)||!proj(r1,a2,z,x4,y4,d4))return;
+    canvas.Depth(true,(d1+d2+d3+d4)*.25f);
+    if(textured){
+      canvas.Tri(canvas.V(x1,y1,col,u1,v1),canvas.V(x2,y2,col,u2,v1),canvas.V(x4,y4,col,u1,v2));
+      canvas.Tri(canvas.V(x2,y2,col,u2,v1),canvas.V(x3,y3,col,u2,v2),canvas.V(x4,y4,col,u1,v2));
+    }else{
+      canvas.Tri(canvas.V(x1,y1,col),canvas.V(x2,y2,col),canvas.V(x4,y4,col));
+      canvas.Tri(canvas.V(x2,y2,col),canvas.V(x3,y3,col),canvas.V(x4,y4,col));
+    }
+  };
+  auto wall=[&](float r,float a1,float a2,float zTop,std::uint32_t col){
+    float x1,y1,d1,x2,y2,d2,x3,y3,d3,x4,y4,d4;
+    if(!proj(r,a1,0,x1,y1,d1)||!proj(r,a1,zTop,x2,y2,d2)||
+       !proj(r,a2,zTop,x3,y3,d3)||!proj(r,a2,0,x4,y4,d4))return;
+    canvas.Depth(true,(d1+d2+d3+d4)*.25f);
+    canvas.Tri(canvas.V(x1,y1,col),canvas.V(x2,y2,col),canvas.V(x4,y4,col));
+    canvas.Tri(canvas.V(x2,y2,col),canvas.V(x3,y3,col),canvas.V(x4,y4,col));
+  };
+  auto band=[&](float ri,float ro,int segments,float rot,std::uint32_t col,
+                const RingTexEntry* tex=nullptr){
+    for(int i=0;i<segments;++i){
+      const float a1=rot+float(i)*2*hud::Pi/float(segments);
+      const float a2=rot+float(i+1)*2*hud::Pi/float(segments);
+      if(tex)quad(ri,ro,a1,a2,.3f,col,0,tex->uScale,
+                  tex->vScale*(1.f-float(i)/segments),tex->vScale*(1.f-float(i+1)/segments),true);
+      else quad(ri,ro,a1,a2,.3f,col);
+    }
+  };
+  constexpr int kSeg=64;
+  if(ringTex){
+    canvas.UseRingTexture(ringTex->tex);
+    band(inner,outer,kSeg,rotation,texColorBand,ringTex);
+    canvas.UseRingTexture(nullptr);
+    if(cfg.targetRingCone)for(int i=0;i<kSeg;++i){
+      const float a1=rotation+float(i)*2*hud::Pi/kSeg,a2=rotation+float(i+1)*2*hud::Pi/kSeg;
+      quad(inner,outer,a1,a2,0,texColor);wall(outer,a1,a2,.3f,texColor);wall(inner,a1,a2,.3f,texColor);
+    }
+  }else if(cfg.targetRingStyle==1){ // Dashed
+    const int ticks=16;const float step=2*hud::Pi/ticks;
+    for(int i=0;i<ticks;++i){const float a=rotation+float(i)*step;quad(inner,outer,a,a+step*.5f,.3f,color);}
+  }else if(cfg.targetRingStyle==2){ // Arrows
+    const int ticks=16;
+    const float tipR=outer*1.3f;
+    for(int i=0;i<ticks;++i){
+      const float a=rotation+float(i)*2*hud::Pi/ticks;
+      float x1,y1,d1,x2,y2,d2,x3,y3,d3;
+      if(!proj(inner,a-.11f,.3f,x1,y1,d1)||!proj(inner,a+.11f,.3f,x2,y2,d2)||
+         !proj(tipR,a,.3f,x3,y3,d3))continue;
+      canvas.Depth(true,(d1+d2+d3)/3.f);
+      canvas.Tri(canvas.V(x1,y1,color),canvas.V(x2,y2,color),canvas.V(x3,y3,color));
+    }
+  }else if(cfg.targetRingStyle==3){ // Dots
+    const int ticks=16;const float step=2*hud::Pi/ticks;
+    for(int i=0;i<ticks;++i){const float a=rotation+float(i)*step+step*.3f;quad(inner,outer,a,a+step*.4f,.3f,color);}
+  }else if(cfg.targetRingStyle==4){ // Double
+    const float bandW=(outer-inner)*.3f;
+    for(int i=0;i<kSeg;++i){
+      const float a1=rotation+float(i)*2*hud::Pi/kSeg,a2=rotation+float(i+1)*2*hud::Pi/kSeg;
+      quad(inner,inner+bandW,a1,a2,.3f,color);quad(outer-bandW,outer,a1,a2,.3f,color);
+    }
+  }else{ // Classic (Zeal solid annulus + optional cone)
+    band(inner,outer,kSeg,0,color);
+    if(cfg.targetRingCone)for(int i=0;i<kSeg;++i){
+      const float a1=float(i)*2*hud::Pi/kSeg,a2=float(i+1)*2*hud::Pi/kSeg;
+      quad(inner,outer,a1,a2,0,color);wall(outer,a1,a2,.3f,color);wall(inner,a1,a2,.3f,color);
+    }
+  }
+  canvas.Depth(false);
+}
+struct TriggerRule { hud::TriggerDef def; std::regex pattern; };
+std::vector<TriggerRule> triggerRules;
+std::vector<hud::ActiveTrigger> triggerEvents;
+std::string rollPlayerState;
+std::string triggerLoadedFor, hudCharacterName;
+std::vector<std::string> tellHistory;
+void RecordTell(const std::string& name) {
+  if(name.empty())return;
+  std::erase(tellHistory,name);
+  tellHistory.insert(tellHistory.begin(),name);
+  if(tellHistory.size()>32)tellHistory.resize(32);
+}
+bool LoadTriggerFile(const std::string& filename,const std::string& character,
+                     int& count,std::string& error) {
+  triggerRules.clear(); triggerEvents.clear(); count=0;
+  const std::string wanted=filename.empty()?character+"-Triggers.txt":filename;
+  if(wanted.empty()||wanted=="-Triggers.txt"){error="character unknown";return false;}
+  const auto dir=SpellGameDirectory();
+  if(dir.empty()){error="game folder unknown";return false;}
+  const auto path=dir/std::filesystem::path(wanted);
+  std::error_code ec;
+  if(std::filesystem::file_size(path,ec)>1024*1024||ec){error="cannot open "+wanted;return false;}
+  std::ifstream input(path);
+  if(!input){error="cannot open "+wanted;return false;}
+  std::string line; int lineno=0;
+  while(std::getline(input,line)) {
+    ++lineno;
+    if(!line.empty()&&line.back()=='\r')line.pop_back();
+    if(line.empty())continue;
+    hud::TriggerDef def;
+    if(!hud::ParseTriggerLine(line,def)){
+      triggerRules.clear();
+      error="line "+std::to_string(lineno)+": "+line;
+      return false;
+    }
+    try{ triggerRules.push_back({def,std::regex(def.pattern)}); }
+    catch(...){ triggerRules.clear(); error="bad pattern on line "+std::to_string(lineno); return false; }
+  }
+  count=int(triggerRules.size());
+  return true;
+}
+void DrawTriggers(const D3DVIEWPORT9& view) {
+  (void)view;
+  if(!cfg.triggers)return;
+  const auto now=GetTickCount64();
+  hud::PruneActiveTriggers(triggerEvents,now);
+  const float s=cfg.scale;
+  for(std::size_t i=0;i<triggerEvents.size();++i){
+    const auto& e=triggerEvents[i];
+    std::uint32_t color=e.color;
+    if((color>>24)==0)color|=0xff000000u;
+    const auto remaining=(e.expiresMs-now+999)/1000;
+    canvas.Text(cfg.triggerX,cfg.triggerY+float(i)*16*s,
+                e.label+" "+std::to_string(remaining)+"s",color,0,s);
+  }
+}
+// Buff panel, independent of the minimap (position via /gusto buffpos).
+// Shortest remaining first, urgency colors (red <1m, gold <5m).
+void DrawBuffTimers(const D3DVIEWPORT9& view) {
+  (void)view;
+  if(!cfg.buffTimers)return;
+  const float s=cfg.scale;
+  const auto& names=SpellNames();
+  auto spellLabel=[&](int spellId){
+    if(const auto found=names.find(spellId);found!=names.end())return found->second;
+    return std::string("Spell ")+std::to_string(spellId);
+  };
+  auto drawList=[&](std::vector<BuffTimerInfo> list,float y,int maxShown){
+    std::sort(list.begin(),list.end(),[](const BuffTimerInfo& a,const BuffTimerInfo& b){
+      const int sa=hud::BuffRemainingSeconds(a.durationTicks);
+      const int sb=hud::BuffRemainingSeconds(b.durationTicks);
+      if(sa<0||sb<0)return sa>=0&&sb<0;
+      return sa<sb;});
+    int shown=0;
+    for(const auto& b:list){
+      if(shown>=maxShown)break;
+      const int secs=hud::BuffRemainingSeconds(b.durationTicks);
+      const std::uint32_t color=secs<0?TextColor:secs<60?Danger:secs<300?0xffffd45e:TextColor;
+      const std::string label=spellLabel(b.spellId);
+      canvas.Text(cfg.buffX,y+float(shown)*13*s,
+                  canvas.Fit(label,220*s,0,s)+" "+hud::FormatBuffDuration(b.durationTicks),
+                  color,0,s);
+      ++shown;
+    }
+    return shown;
+  };
+  const int own=drawList(localBuffs,cfg.buffY,8);
+  if(own>0)
+    buttons.push_back({cfg.buffX-2*s,cfg.buffY-2*s,234*s,
+                       float(own)*13*s+10*s,190});
+}
 void DrawEffects(void *render, const D3DVIEWPORT9 &viewport, ULONGLONG now) {
   D3DMATRIX vp{};
   if (!Read(render, 0x16c0, vp))
     return;
   std::erase_if(effects, [&](const auto &e) { return e.Life(now) >= 1; });
   for (const auto &e : effects) {
-    // Resolve through the 100ms spawn snapshot instead of a native
+    // Resolve through the spawn snapshot instead of a native
     // GetSpawnById call per effect per frame. Effects for spawns not
     // yet in the snapshot appear within one refresh interval.
     void* target=nullptr;
-    for (const auto& s : hudSpawns)
-      if (s.id==e.target && reinterpret_cast<std::uintptr_t>(s.object)==e.identity) { target=s.object; break; }
+    {
+      static thread_local std::unordered_map<std::uint32_t,const HudSpawn*> byId;
+      if(&e==&effects.front()){
+        byId.clear();
+        byId.reserve(hudSpawns.size()*2+1);
+        for(const auto& s:hudSpawns)byId.emplace(s.id,&s);
+      }
+      if(const auto found=byId.find(e.target);
+         found!=byId.end()&&reinterpret_cast<std::uintptr_t>(found->second->object)==e.identity)
+        target=found->second->object;
+    }
     float x=0,y=0;
     if (!target || !ScreenHead(target,vp,viewport,x,y)) continue;
     x+=e.x; y+=e.y-e.Rise(now);
@@ -2037,13 +3294,15 @@ void DrawEffects(void *render, const D3DVIEWPORT9 &viewport, ULONGLONG now) {
       e.damage == 0 ? "MISS" : std::to_string(e.damage);
     const int font = e.critical ? 2 : 1;
     const float alpha = e.Alpha(now);
-    const float size = (e.critical ? 24.f : 18.f) * cfg.scale;
-    const float gap = 4.f * cfg.scale;
-    const float textWidth = canvas.Width(text, font, cfg.scale);
+    const float effScale = cfg.scale *
+        hud::FloatTextScales[std::clamp(cfg.floatSizeIdx, 0, 4)];
+    const float size = (e.critical ? 24.f : 18.f) * effScale;
+    const float gap = 4.f * effScale;
+    const float textWidth = canvas.Width(text, font, effScale);
     if (e.spell > 0 && canvas.SpellIcon(e.spell, x - (textWidth + size + gap) / 2,
                                       y, size, Alpha(0xffffffff, alpha)))
       x += (size + gap) / 2;
-    canvas.Text(x, y, text, Alpha(color, alpha), font, cfg.scale, true);
+    canvas.Text(x, y, text, Alpha(color, alpha), font, effScale, true);
   }
 }
 void CaptureHit(void *packet) {
@@ -2053,6 +3312,11 @@ void CaptureHit(void *packet) {
       Read(packet, 5, spell) && Read(packet, 9, damage) && target &&
       damage >= 0 && damage < 1000000000) {
     Guard guard;
+    if (source && target && source!=target) {
+      const auto linkNow=GetTickCount64();
+      lastAttackerByVictim[target]={source,linkNow};
+      lastVictimByAttacker[source]={target,linkNow};
+    }
     bool isSpell = spell > 0;
     bool mine = source == localId || (petId && source == petId),
          toMe = target == localId;
@@ -2133,13 +3397,326 @@ bool FocusedWindowEditsText(void* focusedWindow,bool& editing){
  }
  return true;
 }
+bool ParseBoolArg(const std::string& tok,bool current,bool& out){
+  std::string lower=tok;
+  for(auto& c:lower)c=char(std::tolower(static_cast<unsigned char>(c)));
+  if(lower=="on"){out=true;return true;}
+  if(lower=="off"){out=false;return true;}
+  if(lower=="toggle"){out=!current;return true;}
+  return false;
+}
+bool ParseFloatArg(const std::string& tok,float& out){
+  char* end=nullptr; out=std::strtof(tok.c_str(),&end);
+  return end&&*end=='\0'&&std::isfinite(out);
+}
+bool ParseIntArg(const std::string& tok,int& out){
+  char* end=nullptr; const long v=std::strtol(tok.c_str(),&end,10);
+  if(!end||*end!='\0')return false;
+  out=int(std::clamp(v,-1000000L,1000000L)); return true;
+}
+// Caller holds Guard. Mirrors Zeal /assistbar (inference mode only).
+std::string AssistBarCommand(const std::vector<std::string>& args){
+  if(args.empty()||args[0]=="status")
+    return "Assist bar "+std::string(cfg.assistBar?"on":"off")+" mode="+
+      (cfg.assistMode?"defend":"assist")+" window="+std::to_string(cfg.assistWindowMs)+
+      "ms at "+(cfg.assistX>=0?std::to_string(int(cfg.assistX))+","+std::to_string(int(cfg.assistY)):"auto");
+  bool value=false;
+  if(ParseBoolArg(args[0],cfg.assistBar,value)){
+    cfg.assistBar=value;Save();
+    return std::string("Assist bar ")+(value?"on":"off");
+  }
+  if(args[0]=="position"&&args.size()>=3){
+    float x=0,y=0;
+    if(ParseFloatArg(args[1],x)&&ParseFloatArg(args[2],y)){
+      cfg.assistX=std::clamp(x,0.f,16000.f);cfg.assistY=std::clamp(y,0.f,16000.f);Save();
+      return "Assist bar position "+std::to_string(int(cfg.assistX))+" "+std::to_string(int(cfg.assistY));
+    }
+  }
+  if(args[0]=="mode"&&args.size()>=2&&(args[1]=="assist"||args[1]=="defend")){
+    cfg.assistMode=args[1]=="defend"?1:0;Save();
+    return "Assist bar mode "+args[1];
+  }
+  if(args[0]=="window"&&args.size()>=2){
+    int ms=0;
+    if(ParseIntArg(args[1],ms)){
+      cfg.assistWindowMs=std::clamp(ms,500,60000);Save();
+      return "Assist bar window "+std::to_string(cfg.assistWindowMs)+"ms";
+    }
+  }
+  return "Usage: assistbar [on|off|toggle|status|position X Y|mode assist|defend|window MS]";
+}
+// Caller holds Guard. Mirrors Zeal /raidbars (font/barsize/background use
+// the HUD scale instead of bitmap fonts; grid sets rows, columns flow to
+// the screen edge).
+std::string RaidBarCommand(const std::vector<std::string>& args){
+  auto status=[&]{
+    const std::vector<int> priority(cfg.raidOptions.classPriority.begin(),cfg.raidOptions.classPriority.end());
+    return "Raid bars "+std::string(cfg.raidBars?"on":"off")+
+      " groups="+(cfg.raidOptions.byGroup?"on":"off")+
+      " showall="+(cfg.raidOptions.showAll?"on":"off")+
+      " clickable="+(cfg.raidBarsClickable?"on":"off")+
+      " threshold="+std::to_string(cfg.raidOptions.threshold)+
+      " priority="+hud::JoinClassIds(priority)+
+      " filter="+hud::JoinClassFlags(cfg.raidOptions.classFilter)+
+      " always="+hud::JoinClassFlags(cfg.raidOptions.classAlways)+
+      " never="+hud::JoinClassFlags(cfg.raidOptions.classNever);
+  };
+  if(args.empty()||args[0]=="status")return status();
+  bool value=false;
+  if(ParseBoolArg(args[0],cfg.raidBars,value)){
+    cfg.raidBars=value;Save();
+    return std::string("Raid bars ")+(value?"on":"off");
+  }
+  if(args.size()>=2){
+    if(args[0]=="groups"&&ParseBoolArg(args[1],cfg.raidOptions.byGroup,value)){cfg.raidOptions.byGroup=value;Save();return std::string("Raid bars group sort ")+(value?"on":"off");}
+    if(args[0]=="showall"&&ParseBoolArg(args[1],cfg.raidOptions.showAll,value)){cfg.raidOptions.showAll=value;Save();return std::string("Raid bars showall ")+(value?"on":"off");}
+    if(args[0]=="clickable"&&ParseBoolArg(args[1],cfg.raidBarsClickable,value)){cfg.raidBarsClickable=value;Save();return std::string("Raid bars clickable ")+(value?"on":"off");}
+  }
+  if(args[0]=="threshold"&&args.size()>=2){
+    int v=0;
+    if(ParseIntArg(args[1],v)){
+      cfg.raidOptions.threshold=std::clamp(v,0,100);Save();
+      return "Raid bars filter threshold "+std::to_string(cfg.raidOptions.threshold)+"%";
+    }
+  }
+  if(args[0]=="position"&&args.size()>=3){
+    float x=0,y=0;
+    if(ParseFloatArg(args[1],x)&&ParseFloatArg(args[2],y)){
+      cfg.raidBarX=std::clamp(x,0.f,16000.f);cfg.raidBarY=std::clamp(y,0.f,16000.f);Save();
+      return "Raid bars position "+std::to_string(int(cfg.raidBarX))+" "+std::to_string(int(cfg.raidBarY));
+    }
+  }
+  if(args[0]=="grid"&&args.size()>=2){
+    int rows=0;
+    if(ParseIntArg(args[1],rows)){
+      cfg.raidBarRows=std::clamp(rows,1,72);Save();
+      return "Raid bars grid rows "+std::to_string(cfg.raidBarRows);
+    }
+  }
+  if(args[0]=="priority"||args[0]=="always"||args[0]=="never"||args[0]=="filter"){
+    std::string list;
+    for(std::size_t i=1;i<args.size();++i){ if(!list.empty())list+=' '; list+=args[i]; }
+    const auto ids=hud::ParseClassList(list);
+    if(args[0]=="priority"){
+      std::array<int,16> perm{}; int n=0;
+      for(int id:ids)if(n<16)perm[n++]=id;
+      for(int id:hud::DefaultClassPriority()){
+        if(n>=16)break;
+        bool have=false; for(int i=0;i<n;++i)have=have||perm[i]==id;
+        if(!have)perm[n++]=id;
+      }
+      cfg.raidOptions.classPriority=perm;Save();
+      return "Raid bars priority "+hud::JoinClassIds(ids);
+    }
+    auto& flags=args[0]=="always"?cfg.raidOptions.classAlways:
+      args[0]=="never"?cfg.raidOptions.classNever:cfg.raidOptions.classFilter;
+    flags.fill(false);
+    for(int id:ids)flags[id-1]=true;
+    Save();
+    return "Raid bars "+args[0]+" "+hud::JoinClassIds(ids);
+  }
+  if(args[0]=="barwidth"||args[0]=="barheight"||args[0]=="font"||args[0]=="background")
+    return "Raid bar size follows the HUD scale; use position/grid/threshold/groups/showall.";
+  return "Usage: raidbars [on|off|toggle|status|groups on|off|showall on|off|clickable on|off|threshold N|position X Y|grid ROWS|priority|always|never|filter <classes>]";
+}
+// Caller holds Guard.
+std::string TimestampCommand(const std::vector<std::string>& args){
+  auto describe=[&]{
+    return std::string("Chat timestamps ")+
+      (cfg.chatTimestamps==0?"off":cfg.chatTimestamps==1?"long [hh:mm:ss tt]":
+       cfg.chatTimestamps==2?"short [HH:mm]":"short+secs [HH:mm:ss]");
+  };
+  if(args.empty()||args[0]=="status")return describe();
+  int mode=cfg.chatTimestamps;
+  if(args[0]=="off"||args[0]=="0")mode=0;
+  else if(args[0]=="on"||args[0]=="1")mode=1;
+  else if(args[0]=="2")mode=2;
+  else if(args[0]=="3")mode=3;
+  else if(args[0]=="toggle")mode=(mode+1)%4;
+  else return "Usage: timestamp [0|1|2|3|on|off|toggle|status]";
+  cfg.chatTimestamps=mode; Save();
+  return describe();
+}
+// Caller holds Guard.
+std::string TriggerCommand(const std::vector<std::string>& args){
+  auto status=[&]{
+    std::string out="Triggers "+std::string(cfg.triggers?"on":"off")+", "+
+      std::to_string(triggerRules.size())+" loaded ("+
+      (cfg.triggerFile.empty()?hudCharacterName+"-Triggers.txt":cfg.triggerFile)+")";
+    if(!triggerEvents.empty()){
+      const auto now=GetTickCount64();
+      out+="; active:";
+      for(const auto& e:triggerEvents)
+        out+=" "+e.label+" ("+std::to_string((e.expiresMs>now?(e.expiresMs-now+999)/1000:0))+"s)";
+    }
+    return out;
+  };
+  if(args.empty()||args[0]=="status")return status();
+  bool value=false;
+  if(ParseBoolArg(args[0],cfg.triggers,value)){
+    cfg.triggers=value;
+    if(value&&triggerRules.empty()){
+      int loaded=0; std::string error;
+      if(!cfg.triggerFile.empty())
+        LoadTriggerFile(cfg.triggerFile,hudCharacterName,loaded,error);
+      else if(!hudCharacterName.empty())
+        LoadTriggerFile("",hudCharacterName,loaded,error);
+    }
+    Save();
+    return std::string("Triggers ")+(value?"on":"off");
+  }
+  if(args[0]=="clear"){triggerEvents.clear();return "Cleared active trigger events";}
+  if(args[0]=="list"){
+    if(triggerRules.empty())return "No triggers are loaded";
+    std::string out="Triggers:";
+    for(const auto& rule:triggerRules)
+      out+=" ["+std::string(rule.def.action==hud::TriggerAction::Add?"Add":
+        rule.def.action==hud::TriggerAction::Refresh?"Refresh":"Clear")+
+        " "+rule.def.label+" "+std::to_string(rule.def.durationSec)+"s]";
+    return out;
+  }
+  if(args[0]=="load"){
+    const std::string filename=args.size()>=2?args[1]:"";
+    if(!filename.empty()){
+      bool clean=filename.size()<=128&&filename.find("..")==std::string::npos;
+      for(char c:filename){
+        const bool ok=(c>='A'&&c<='Z')||(c>='a'&&c<='z')||(c>='0'&&c<='9')||c=='_'||c=='-'||c=='.';
+        if(!ok)clean=false;
+      }
+      if(!clean)return "Usage: triggers load [filename] (plain file name in the game folder)";
+    }
+    if(filename.empty()&&hudCharacterName.empty())
+      return "Character unknown yet; zone in once, then load triggers";
+    int loaded=0; std::string error;
+    if(!LoadTriggerFile(filename,hudCharacterName,loaded,error))
+      return "Triggers load failed: "+error;
+    cfg.triggerFile=filename;
+    triggerLoadedFor=hudCharacterName;
+    Save();
+    return "Loaded "+std::to_string(loaded)+" triggers from "+
+      (filename.empty()?hudCharacterName+"-Triggers.txt":filename);
+  }
+  if(args[0]=="position"&&args.size()>=3){
+    float x=0,y=0;
+    if(ParseFloatArg(args[1],x)&&ParseFloatArg(args[2],y)){
+      cfg.triggerX=std::clamp(x,0.f,16000.f);cfg.triggerY=std::clamp(y,0.f,16000.f);Save();
+      return "Trigger position "+std::to_string(int(cfg.triggerX))+" "+std::to_string(int(cfg.triggerY));
+    }
+  }
+  if(args[0]=="font")return "Trigger font follows the HUD font; /triggers font is not supported";
+  return "Usage: triggers [on|off|toggle|status|clear|list|load [file]|position X Y]";
+}
+// Caller holds Guard.
+std::string AbbrevCommand(const std::vector<std::string>& args){
+  auto describe=[&]{
+    return "Abbreviated chat set to "+std::to_string(cfg.abbrevChat)+" ("+
+      (cfg.abbrevChat==0?"Off":cfg.abbrevChat==1?"Chat only":"Chat and Log")+")";
+  };
+  if(args.empty()||args[0]=="status")return describe();
+  if(args[0]=="off"||args[0]=="0")cfg.abbrevChat=0;
+  else if(args[0]=="on"||args[0]=="1")cfg.abbrevChat=1;
+  else if(args[0]=="2")cfg.abbrevChat=2;
+  else if(args[0]=="toggle")cfg.abbrevChat=cfg.abbrevChat>0?0:1;
+  else return "Usage: abbreviatedchat [0|1|2|on|off|toggle|status]";
+  Save();
+  return describe();
+}
+// Caller holds Guard. Zeal /targetring parity plus style/texture options.
+std::string TargetRingCommand(const std::vector<std::string>& args){
+  auto describe=[&]{
+    return "Target ring "+std::string(cfg.targetRing?"on":"off")+
+      " style="+(cfg.targetRingTexture.empty()
+        ?std::string(hud::TargetRingStyleName(cfg.targetRingStyle))
+        :"texture:"+cfg.targetRingTexture)+
+      " size="+std::to_string(int(cfg.targetRingOuter))+
+      " inner="+std::to_string(int(cfg.targetRingInner*100+.5f))+"%"+
+      " cone="+(cfg.targetRingCone?"on":"off")+
+      " color="+(cfg.targetRingTargetColor?"target":"con")+
+      " indicator="+(cfg.targetRingIndicator?"on":"off")+
+      " matchheading="+(cfg.targetRingMatchHeading?"on":"off")+
+      " disableself="+(cfg.targetRingDisableSelf?"on":"off");
+  };
+  if(args.empty()||args[0]=="status")return describe();
+  bool value=false;
+  if(ParseBoolArg(args[0],cfg.targetRing,value)){
+    cfg.targetRing=value;Save();
+    return std::string("Target ring ")+(value?"on":"off");
+  }
+  auto boolOpt=[&](const char* key,bool& field,const char* label)->std::string{
+    if(args.size()>=2&&ParseBoolArg(args[1],field,value))field=value;
+    else field=!field;
+    Save();
+    return std::string("Target ring ")+label+" "+(field?"on":"off");
+  };
+  if(args[0]=="indicator")return boolOpt("indicator",cfg.targetRingIndicator,"attack indicator");
+  if(args[0]=="cone")return boolOpt("cone",cfg.targetRingCone,"cone");
+  if(args[0]=="targetcolor")return boolOpt("targetcolor",cfg.targetRingTargetColor,"target color");
+  if(args[0]=="matchheading")return boolOpt("matchheading",cfg.targetRingMatchHeading,"match heading");
+  if(args[0]=="disableself")return boolOpt("disableself",cfg.targetRingDisableSelf,"disable for self");
+  if(args[0]=="style"&&args.size()>=2){
+    const int style=hud::ParseTargetRingStyle(args[1]);
+    if(style<0)return "Ring styles: classic dashed arrows dots double (or number 0-4)";
+    cfg.targetRingStyle=style;cfg.targetRingTexture.clear();Save();
+    return std::string("Ring style ")+hud::TargetRingStyleName(style);
+  }
+  if(args[0]=="textures"){
+    const auto& names=RingTextureNames();
+    if(names.empty())return "No ring textures: drop .tga files in the targetrings folder by eqgame.exe";
+    std::string out="Ring textures:";
+    for(const auto& n:names)out+=" "+n;
+    return out;
+  }
+  if(args[0]=="texture"&&args.size()>=2){
+    if(args[1]=="none"||args[1]=="off"){cfg.targetRingTexture.clear();Save();return "Ring texture off";}
+    std::string canonical;
+    for(const auto& n:RingTextureNames())
+      if(LowerAscii(n)==LowerAscii(args[1]))canonical=n;
+    if(canonical.empty())return "Unknown ring texture '"+args[1]+"' (see /targetring textures)";
+    if(!LoadRingTexture(canonical))return "Could not load ring texture '"+canonical+"'";
+    cfg.targetRingTexture=canonical;Save();
+    return "Ring texture "+canonical;
+  }
+  if((args[0]=="size"||args[0]=="outer")&&args.size()>=2){
+    float f=0;
+    if(ParseFloatArg(args[1],f)){cfg.targetRingOuter=std::clamp(f,1.f,40.f);Save();return "Ring size "+std::to_string(int(cfg.targetRingOuter));}
+  }
+  if(args[0]=="inner"&&args.size()>=2){
+    float f=0;
+    if(ParseFloatArg(args[1],f)){
+      if(f>1.f)f/=100.f;
+      cfg.targetRingInner=std::clamp(f,.05f,.95f);Save();
+      return "Ring inner "+std::to_string(int(cfg.targetRingInner*100+.5f))+"%";
+    }
+  }
+  if((args[0]=="transparency"||args[0]=="alpha")&&args.size()>=2){
+    float f=0;
+    if(ParseFloatArg(args[1],f)){cfg.targetRingTransparency=std::clamp(f,0.f,1.f);Save();return "Ring transparency "+std::to_string(cfg.targetRingTransparency);}
+  }
+  if(args[0]=="flash"&&args.size()>=2){
+    float f=0;
+    if(ParseFloatArg(args[1],f)){cfg.targetRingFlash=std::clamp(f,.1f,5.f);Save();return "Ring flash speed "+std::to_string(cfg.targetRingFlash);}
+  }
+  if(args.size()==1){
+    float f=0; // Zeal compat: bare number sets the inner percentage.
+    if(ParseFloatArg(args[0],f)){
+      if(f>1.f)f/=100.f;
+      cfg.targetRingInner=std::clamp(f,.05f,.95f);Save();
+      return "Ring inner "+std::to_string(int(cfg.targetRingInner*100+.5f))+"%";
+    }
+  }
+  return "Usage: targetring [on|off|toggle|status|indicator|style classic|dashed|arrows|dots|double|texture <name>|textures|size 1-40|inner <pct>|transparency 0-1|cone|targetcolor|matchheading|disableself|flash <speed>]";
+}
 void PollHudGamepad(){
   // PollGamepad itself throttles hardware polls to 16ms; skip its
   // chat/focus pre-reads on the redundant second call per frame too.
+  // With the feature off (the common case) those pre-reads are pure cost
+  // on a dual-core machine, so skip them entirely until it is enabled or
+  // held input needs releasing.
   static ULONGLONG lastPollHud=0;
   const auto pollNow=GetTickCount64();
-  if(lastPollHud&&pollNow-lastPollHud<16)return;
+  if(lastPollHud&&pollNow-lastPollHud<ULONGLONG(Tuning().gamepadPollMs))return;
   lastPollHud=pollNow;
+  if(!GamepadPollActive())return;
   bool chat=true;int chatMode=0;void* manager=nullptr;void* focusedWindow=nullptr;
   const bool ready=InGame() && Global(LocalPC)!=nullptr;
   // Native GetFocusWnd (0x875eb0) reads +0x64. ManagerMode +0xa4 is
@@ -2424,7 +4001,8 @@ void DrawHudWorldBars(IDirect3DDevice9* device,void* render,IDirect3DStateBlock9
   if(!saved){saved=CaptureDeviceStateBlock(device);if(!saved)return;ownSaved=true;}
   D3DVIEWPORT9 view{};
   if(SUCCEEDED(device->GetViewport(&view))&&canvas.Init(device)){
-    canvas.Begin();DrawOverheadBars(render,view,player,1);DrawTagTexts(render,view);canvas.Flush();
+    canvas.circleSegments=Tuning().circleSegments;
+    canvas.Begin();DrawOverheadBars(render,view,player,1);DrawTagTexts(render,view);DrawTargetRing(render,view,player);canvas.Flush();
   }
   if(ownSaved)saved->Apply();
 }
@@ -2450,6 +4028,25 @@ void DrawHudOverlay(IDirect3DDevice9 *device, void *render) {
   }
   lifeViewer={player.x,player.y,player.z};lifeViewerValid=true;
   RefreshHudSpawns(GetTickCount64());
+  // Track the last two targets for /targetprevious, and flush any
+  // auto-consent queued by the chat hook (submitting commands from the
+  // chat detour itself would re-enter command interpretation).
+  {
+    void* curTarget=state->GetTarget();
+    if(curTarget!=trackedTarget){
+      trackedPrevTarget=trackedTarget; trackedPrevTargetId=trackedTargetId;
+      trackedTarget=curTarget; trackedTargetId=0;
+      if(curTarget)Read(curTarget,0x148,trackedTargetId);
+    }
+    if(!pendingConsentName.empty()){
+      SubmitHudCommand(("/consent "+pendingConsentName).c_str());
+      pendingConsentName.clear();
+    }
+    while(!pendingHudCommands.empty()){
+      SubmitHudCommand(pendingHudCommands.front().c_str());
+      pendingHudCommands.pop_front();
+    }
+  }
   // A noncapturing menu/preview press may be released outside the window.
   if (ownedLeft && !dragging && !(GetAsyncKeyState(VK_LBUTTON)&0x8000)) {
     if (arrowSliding) {arrowSliding=false;Save();}
@@ -2459,6 +4056,16 @@ void DrawHudOverlay(IDirect3DDevice9 *device, void *render) {
   zoneName = zone.longNameValid ? zone.longName : zone.shortName;
   if (mapZone != zone.shortName)
     LoadMap(zone.shortName);
+  if (zone.characterNameValid) {
+    hudCharacterName=zone.characterName;
+    if (cfg.triggers && cfg.triggerFile.empty() &&
+        triggerLoadedFor!=hudCharacterName) {
+      triggerLoadedFor=hudCharacterName;
+      int loaded=0; std::string loadError;
+      if(!LoadTriggerFile("",hudCharacterName,loaded,loadError))
+        lastError="Triggers: "+loadError;
+    }
+  }
   PublishExternalMap(player);
   if (!window) {
     // Creation parameters are immutable for a device; only query them
@@ -2491,6 +4098,7 @@ void DrawHudOverlay(IDirect3DDevice9 *device, void *render) {
     lastError = "HUD font atlas or viewport unavailable";
     return;
   }
+  canvas.circleSegments=Tuning().circleSegments;
   canvas.Begin();
   buttons.clear();
   DrawOverheadBars(render,viewport,player,2);
@@ -2500,6 +4108,10 @@ void DrawHudOverlay(IDirect3DDevice9 *device, void *render) {
     DrawEffects(render, viewport, GetTickCount64());
   else
     effects.clear();
+  DrawAssistBar(render,viewport,player);
+  DrawRaidBars(viewport);
+  DrawTriggers(viewport);
+  DrawBuffTimers(viewport);
   if (cfg.minimap)
     DrawMinimap(player, viewport);
   if (menu)
@@ -2522,8 +4134,13 @@ void ResetHudState() {
   ReleaseGamepad(InGame());
   Guard guard;
   ResetLifeEffects();lifeViewerValid=false;
-  effects.clear();
+  effects.clear(); lastAttackerByVictim.clear(); lastVictimByAttacker.clear();
+  triggerEvents.clear(); rollPlayerState.clear();
   hudSpawns.clear(); previousHealth.clear(); spawnTick=0; mapGesture.Cancel();
+  trackedTarget=trackedPrevTarget=nullptr; trackedTargetId=trackedPrevTargetId=0;
+  draggingCorpseId=0; draggingCorpseName.clear();
+  pendingConsentName.clear(); pendingHudCommands.clear(); expResetPending=true;
+  localBuffs.clear(); tickTracker=hud::TickTracker{};
   externalMapData.reset(); UpdateExternalMap({}); arrowSliding=false;
   map = {};
   mapZone.clear();
@@ -2560,6 +4177,372 @@ void ShutdownHudOverlay() {
   ownedFov = false;
   ReleaseCachedStateBlock();
   canvas.Release();
+  ReleaseRingTextures();
+}
+std::string NormName(std::string_view s);
+bool ConsentEligible(const std::string& name);
+void HudChatText(const char* text) {
+  if(!text)return;
+  Guard guard;
+  const std::string_view line=text;
+  const auto sender=hud::ParseTellSender(line);
+  if(!sender.empty())RecordTell(sender);
+  if(cfg.autoConsent&&!sender.empty()){
+    if(const auto consentFrom=hud::ConsentMeTellSender(line);
+       !consentFrom.empty()&&(cfg.autoConsentAll||ConsentEligible(consentFrom)))
+      pendingConsentName=consentFrom;
+  }
+  const bool isInvite=line.find(" invites you to join ")!=std::string_view::npos;
+  const bool tellLike=!sender.empty()||
+      line.find(" tells you")!=std::string_view::npos||
+      line.find(" told you")!=std::string_view::npos||
+      line.find(" says to you")!=std::string_view::npos;
+  if(cfg.tellSound&&tellLike)PlayTellSound();
+  if(cfg.inviteSound&&isInvite)PlayInviteSound();
+  if(!cfg.triggers||triggerRules.empty())return;
+  const auto now=GetTickCount64();
+  for(const auto& rule:triggerRules){
+    bool match=false;
+    try{ match=std::regex_match(text,rule.pattern); }catch(...){ match=false; }
+    if(match){ hud::ActivateTriggerEvent(triggerEvents,rule.def,now); break; }
+  }
+}
+std::string SelfDisplayName() {
+  if(!hudCharacterName.empty())return hudCharacterName;
+  for(const auto& e:hudSpawns)if(e.id==localId)return e.name;
+  return {};
+}
+std::string NormName(std::string_view s){
+  // Names may carry EQ link markers (\x12<token>Name\x12); strip any
+  // leading/trailing non-letters so comparisons use the clean name.
+  auto isAlpha=[](char c){return (c>='A'&&c<='Z')||(c>='a'&&c<='z');};
+  while(!s.empty()&&!isAlpha(s.front()))s.remove_prefix(1);
+  while(!s.empty()&&!isAlpha(s.back()))s.remove_suffix(1);
+  return hud::LowerAscii(s);
+}
+bool KnownPlayerName(std::string_view name) {
+  if(name.empty())return false;
+  const std::string want=NormName(name);
+  if(want==NormName(SelfDisplayName()))return true;
+  for(const auto& e:hudSpawns){
+    if(e.type!=0)continue;
+    if(want==NormName(e.name))return true;
+  }
+  for(const auto& r:RaidRoster())if(want==NormName(r.name))return true;
+  return false;
+}
+std::optional<std::string> HudAbbreviateChat(const char* text, bool logLine) {
+  if(!text)return std::string{};
+  Guard guard;
+  if(cfg.abbrevChat<=0)return std::string(text);
+  if(cfg.abbrevChat==1&&logLine)return std::string(text);
+  auto result=hud::AbbreviateChatLine(text,SelfDisplayName(),rollPlayerState);
+  if(result.suppress)return std::nullopt;
+  // Only rewrite lines spoken by known players. NPC/pet dialogue and
+  // other quoted lines keep their original form.
+  const std::string& rewritten=result.text;
+  const auto bracket=rewritten.find("] [");
+  if(bracket!=std::string::npos){
+    const auto senderBegin=bracket+3;
+    const auto senderEnd=rewritten.find("]:",senderBegin);
+    if(senderEnd!=std::string::npos&&
+       !KnownPlayerName(std::string_view(rewritten).substr(senderBegin,senderEnd-senderBegin)))
+      return std::string(text);
+  }
+  return result.text;
+}
+// RoF2-native class identification in chat: RoF2 renders STML color
+// tags literally, so instead of coloring the sender name we prefix it
+// with its class tag ("[WAR] [Bob]: ..." abbreviated, "[WAR] Bob says"
+// raw). Only known players are tagged.
+std::string HudClassTagText(const char* text) {
+  if(!text||!cfg.classChatColors)return text?text:"";
+  Guard guard;
+  // Cache the name->class map for 250ms: rebuilding it (with a string
+  // allocation per spawn) on every chat line caused visible slowdown
+  // in busy chat.
+  static std::unordered_map<std::string,int> cachedMap;
+  static int cachedSelfCls=0;
+  static ULONGLONG cachedAt=0;
+  if(GetTickCount64()-cachedAt>=250){
+    cachedAt=GetTickCount64();
+    cachedMap.clear(); cachedSelfCls=0;
+    for(const auto& e:hudSpawns){
+      if(e.type!=0||e.cls<1||e.cls>16)continue;
+      cachedMap[NormName(e.name)]=e.cls;
+      if(e.id==localId)cachedSelfCls=e.cls;
+    }
+  }
+  const auto& byLower=cachedMap;
+  const int selfCls=cachedSelfCls;
+  auto shortFor=[&](std::string_view name)->std::string{
+    const auto it=byLower.find(NormName(name));
+    const int cls=it!=byLower.end()?it->second:
+        ((name=="You"||name=="you")?selfCls:0);
+    return cls>=1&&cls<=16?hud::ClassShortName(cls):"";
+  };
+  const std::string_view line=text;
+  if(line.starts_with("[")){
+    const auto sep=line.find("] [");
+    const auto end=sep==std::string_view::npos
+        ?std::string_view::npos:line.find("]:",sep+3);
+    if(end==std::string_view::npos){
+      return text;
+    }
+    const std::string_view sender=line.substr(sep+3,end-(sep+3));
+    const std::string tag=shortFor(sender);
+    if(!tag.empty()){
+      // Class tag replaces the channel prefix: "[MNK Amgeon]: ..." .
+      std::string out="[";
+      out+=tag+" ";
+      out.append(line.substr(sep+3));
+      return out;
+    }
+    return text;
+  }
+  auto isAlpha=[](char c){return (c>='A'&&c<='Z')||(c>='a'&&c<='z');};
+  // Skip leading markup/link bytes (\x12 markers, <a...> tags, token digits).
+  std::size_t i=0;
+  while(i<line.size()&&!isAlpha(line[i])){
+    if(line[i]=='<'){
+      const auto close=line.find('>',i);
+      if(close==std::string_view::npos)return text;
+      i=close+1;
+    }else ++i;
+  }
+  std::size_t j=i;
+  while(j<line.size()&&isAlpha(line[j]))++j;
+  if(j==i||j>=line.size())return text;
+  const std::string_view name=line.substr(i,j-i);
+  // Skip markup/spaces between the name and the verb
+  // ("<a ...>Amgeon</a> tells ...").
+  std::size_t k=j;
+  for(;;){
+    while(k<line.size()&&(line[k]==' '||line[k]=='\t'||line[k]=='\x12'))++k;
+    if(k<line.size()&&line[k]=='<'){
+      const auto close=line.find('>',k);
+      if(close==std::string_view::npos)return text;
+      k=close+1;
+      continue;
+    }
+    break;
+  }
+  if(k>=line.size())return text;
+  static constexpr std::string_view verbs[]={
+      "says","tell","tells","say","shouts","shout","auctions","yells","yell"};
+  const std::string_view after=line.substr(k);
+  bool speech=false;
+  for(std::string_view verb:verbs)
+    if(after.starts_with(verb)&&(after.size()==verb.size()||after[verb.size()]==' '||after[verb.size()]=='\''))speech=true;
+  if(!speech)return text;
+  const std::string tag=shortFor(name);
+  if(tag.empty())return text;
+  return "["+tag+"] "+std::string(text);
+}
+std::string HudTimestampedText(const char* text) {
+  if(!text)return {};
+  Guard guard;
+  if(cfg.chatTimestamps<=0)return text;
+  SYSTEMTIME local{};
+  GetLocalTime(&local);
+  const auto stamp=hud::FormatChatTimestamp(cfg.chatTimestamps,local.wHour,
+                                            local.wMinute,local.wSecond);
+  if(stamp.empty())return text;
+  return stamp+" "+text;
+}
+void RecordOutgoingTell(const std::string& name) {
+  Guard guard;
+  RecordTell(name);
+}
+std::vector<std::string> HudTellCandidates(const std::string& prefix) {
+  Guard guard;
+  std::vector<std::string> names=tellHistory;
+  for(const auto& e:RaidRoster())names.push_back(e.name);
+  const auto& grouped=GroupPlayerIds();
+  for(const auto& e:hudSpawns)if(e.type==0&&grouped.contains(e.id))names.emplace_back(e.name);
+  for(const auto& e:hudSpawns)if(e.type==0)names.emplace_back(e.name);
+  std::string self;
+  for(const auto& e:hudSpawns)if(e.id==localId){self=e.name;break;}
+  if(!self.empty())
+    names.erase(std::remove(names.begin(),names.end(),self),names.end());
+  return hud::FilterTellCandidates(names,prefix);
+}
+bool ConsentEligible(const std::string& name){
+  if(name.empty())return false;
+  const std::string wanted=NormName(name);
+  int selfGuild=0;
+  for(const auto& e:hudSpawns)if(e.id==localId){selfGuild=e.guild;break;}
+  for(const auto& e:hudSpawns){
+    if(e.type!=0||NormName(e.name)!=wanted)continue;
+    if(GroupPlayerIds().contains(e.id))return true;
+    if(RaidPlayerNames().contains(e.name))return true;
+    return selfGuild>0&&e.guild==selfGuild;
+  }
+  return RaidPlayerNames().contains(name);
+}
+std::string ReadSpawnName(void* spawn){
+  char buf[64]{};
+  if(!spawn||!Read(spawn,0xa4,buf))return {};
+  buf[sizeof(buf)-1]='\0';
+  return buf;
+}
+struct CorpseCandidate{void* object=nullptr;std::uint32_t id=0;std::string rawName;};
+std::string ReadDisplayedName(void* spawn){
+  char buf[64]{};
+  if(!spawn||!Read(spawn,0xe4,buf))return {};
+  buf[sizeof(buf)-1]='\0';
+  return buf;
+}
+// PC corpse detection on RoF2: the spawn keeps the player record
+// (type 0, Name = owner only), while DisplayedName (+0xe4) carries the
+// "<Player>'s corpse" label the client itself uses for targeting.
+// Dead StandState (0x78) on a type-0 spawn is the fallback signal.
+bool IsPcCorpseSpawnAt(void* spawn){
+  BYTE type=255;
+  if(!spawn||!Read(spawn,0x125,type))return false;
+  if(type!=0&&type!=2)return false;
+  if(hud::IsPlayerCorpseName(ReadDisplayedName(spawn)))return true;
+  BYTE stand=255;
+  if(type==0&&Read(spawn,0x35c,stand)&&stand==0x78)return true;
+  if(type==2)return hud::IsPlayerCorpseName(ReadSpawnName(spawn));
+  return false;
+}
+bool NearestPlayerCorpse(float maxDist,CorpseCandidate& out){
+  float selfX=0,selfY=0;bool haveSelf=false;
+  for(const auto& e:hudSpawns)if(e.id==localId){selfX=e.position.x;selfY=e.position.y;haveSelf=true;break;}
+  if(!haveSelf)return false;
+  void* spawn=nullptr;
+  if(!Read(Global(SpawnManager),8,spawn))return false;
+  std::unordered_set<void*> seen;
+  float bestSq=maxDist*maxDist;bool found=false;
+  while(spawn&&seen.size()<4096&&seen.insert(spawn).second){
+    BYTE type=255;float x=0,y=0;void* next=nullptr;std::uint32_t id=0;
+    Read(spawn,0x125,type);Read(spawn,0x68,x);Read(spawn,0x64,y);Read(spawn,0x148,id);
+    if((type==0||type==2)&&IsPcCorpseSpawnAt(spawn)){
+      const float dx=x-selfX,dy=y-selfY,distSq=dx*dx+dy*dy;
+      if(distSq<bestSq){
+        // Prefer the displayed corpse name for /target (the client
+        // accepts "Amgeon's corpse" verbatim, verified live).
+        std::string dispName=ReadDisplayedName(spawn);
+        bestSq=distSq;
+        out={spawn,id,hud::IsPlayerCorpseName(dispName)?std::move(dispName)
+                                                       :ReadSpawnName(spawn)};
+        found=true;
+      }
+    }
+    if(!Read(spawn,8,next))break;
+    spawn=next;
+  }
+  return found;
+}
+std::string NearestPlayerCorpseOwner(float maxDist){
+  CorpseCandidate corpse;
+  if(!NearestPlayerCorpse(maxDist,corpse))return {};
+  return hud::StripCorpseOwnerName(corpse.rawName);
+}
+// Zeal /drag convenience on RoF2's native /corpsedrag: drag the targeted
+// player corpse, or auto-target the nearest one within 250 units first.
+std::string DragCommand(const std::string& arg){
+  if(arg=="off"||arg=="stop"||arg=="drop"){
+    // Drop needs the dragged corpse targeted (native /corpsedrop acts
+    // on the current target), so re-target it by name first.
+    if(!draggingCorpseName.empty())
+      QueueHudCommand("/target "+draggingCorpseName);
+    QueueHudCommand("/corpsedrop");
+    draggingCorpseId=0;
+    draggingCorpseName.clear();
+    return "Drag stopped.";
+  }
+  const auto* state=GetClientState();
+  void* target=state?state->GetTarget():nullptr;
+  std::uint32_t targetId=0;
+  if(target&&IsPcCorpseSpawnAt(target)){
+    Read(target,0x148,targetId);
+    std::string dispName=ReadDisplayedName(target);
+    std::string corpseName=hud::IsPlayerCorpseName(dispName)
+        ? dispName : ReadSpawnName(target);
+    if(targetId&&targetId==draggingCorpseId){
+      draggingCorpseId=0;
+      draggingCorpseName.clear();
+      QueueHudCommand("/corpsedrop");
+      return "Drag stopped.";
+    }
+    draggingCorpseId=targetId;
+    draggingCorpseName=corpseName;
+    QueueHudCommand("/corpsedrag");
+    return {};
+  }
+  CorpseCandidate corpse;
+  if(NearestPlayerCorpse(250.f,corpse)&&!corpse.rawName.empty()){
+    if(corpse.id&&corpse.id==draggingCorpseId){
+      draggingCorpseId=0;
+      draggingCorpseName.clear();
+      QueueHudCommand("/target "+corpse.rawName);
+      QueueHudCommand("/corpsedrop");
+      return "Drag stopped.";
+    }
+    draggingCorpseId=corpse.id;
+    draggingCorpseName=corpse.rawName;
+    QueueHudCommand("/target "+corpse.rawName);
+    QueueHudCommand("/corpsedrag");
+    return {};
+  }
+  // Alias fallback: behave exactly like native /corpsedrag on the
+  // current target even when corpse detection above misses.
+  QueueHudCommand("/corpsedrag");
+  return {};
+}
+std::string TellConsentCommand(){
+  const auto* state=GetClientState();
+  std::string owner;
+  if(state){
+    void* target=state->GetTarget();
+    if(target&&IsPcCorpseSpawnAt(target))
+      owner=hud::StripCorpseOwnerName(ReadSpawnName(target));
+  }
+  if(owner.empty())owner=NearestPlayerCorpseOwner(50.f);
+  if(owner.empty())
+    return "TellConsent: target a player corpse (or get within 50 units of one).";
+  QueueHudCommand("/tell "+owner+" Consent me");
+  return "TellConsent: told "+owner+" 'Consent me'.";
+}
+std::string ConsentClassCommand(int cls,const char* label){
+  int count=0;
+  for(const auto& m:RaidRoster())if(m.cls==cls&&!m.name.empty()){
+    QueueHudCommand("/consent "+m.name);
+    ++count;
+  }
+  if(!count)return std::string("No ")+label+" in raid to consent.";
+  return "Consented "+std::to_string(count)+" "+label+" in raid.";
+}
+std::string TargetPreviousCommand(){
+  if(!trackedPrevTargetId)return "No previous target.";
+  for(const auto& e:hudSpawns)
+    if(e.id==trackedPrevTargetId&&e.object==trackedPrevTarget){
+      QueueHudCommand("/target "+std::string(e.name));
+      return {};
+    }
+  return "Previous target is no longer in zone.";
+}
+std::string ExpStatusText(){
+  const auto now=GetTickCount64();
+  char buf[160];
+  std::snprintf(buf,sizeof(buf),
+      "Exp: %lld pts, %.0f pts/hr over %.1f min (%zu samples)",
+      static_cast<long long>(expTracker.LastRaw()),
+      expTracker.PointsPerHour(now),expTracker.WindowMinutes(now),
+      expTracker.SampleCount());
+  return buf;
+}
+std::string SitCommand(bool wantSit){
+  void* selfObj=nullptr;
+  for(const auto& e:hudSpawns)if(e.id==localId){selfObj=e.object;break;}
+  BYTE standState=0;
+  if(!selfObj||!Read(selfObj,0x35c,standState))
+    return "Sit state unavailable.";
+  if(hud::SitActionFor(standState,wantSit)!=hud::SitAction::None)
+    QueueHudCommand("/sit");
+  return {};
 }
 bool HandleHudCommand(std::string_view text, std::string &reply) {
   if(HandlePipeCommand(text,reply))return true;
@@ -2567,6 +4550,149 @@ bool HandleHudCommand(std::string_view text, std::string &reply) {
   std::string cmd, sub, value;
   input >> cmd >> sub >> value;
   bool root = cmd == "/gusto" || cmd == "/zeal";
+  {
+    std::vector<std::string> toks;
+    { std::istringstream probe{std::string(text)}; std::string w; while(probe>>w)toks.push_back(w); }
+    auto rest=[&](std::size_t skip){
+      return toks.size()>skip?std::vector<std::string>(toks.begin()+std::ptrdiff_t(skip),toks.end())
+                             :std::vector<std::string>{};
+    };
+    if(cmd=="/assistbar"||cmd=="/raidbars"||cmd=="/timestamp"||cmd=="/triggers"){
+      Guard guard;
+      reply=cmd=="/assistbar"?AssistBarCommand(rest(1)):
+        cmd=="/raidbars"?RaidBarCommand(rest(1)):
+        cmd=="/timestamp"?TimestampCommand(rest(1)):TriggerCommand(rest(1));
+      return true;
+    }
+    if(cmd=="/abbreviatedchat"||cmd=="/abc"){
+      Guard guard;reply=AbbrevCommand(rest(1));return true;
+    }
+    if(cmd=="/classchatcolors"||cmd=="/clc"){
+      Guard guard;bool value=false;auto args=rest(1);
+      if(args.empty()||args[0]=="status"){reply=std::string("Class tags in chat ")+(cfg.classChatColors?"on":"off");return true;}
+      if(ParseBoolArg(args[0],cfg.classChatColors,value)){cfg.classChatColors=value;Save();reply=std::string("Class tags in chat ")+(value?"on":"off");return true;}
+      reply="Usage: classchatcolors [on|off|toggle|status]";
+      return true;
+    }
+    if(root&&sub=="assistbar"){Guard guard;reply=AssistBarCommand(rest(2));return true;}
+    if(root&&sub=="raidbars"){Guard guard;reply=RaidBarCommand(rest(2));return true;}
+    if(root&&sub=="timestamp"){Guard guard;reply=TimestampCommand(rest(2));return true;}
+    if(root&&sub=="triggers"){Guard guard;reply=TriggerCommand(rest(2));return true;}
+    if(root&&(sub=="abbreviatedchat"||sub=="abc")){Guard guard;reply=AbbrevCommand(rest(2));return true;}
+    if(root&&(sub=="classchatcolors"||sub=="clc")){
+      Guard guard;bool value=false;auto args=rest(2);
+      if(args.empty()||args[0]=="status"){reply=std::string("Class tags in chat ")+(cfg.classChatColors?"on":"off");return true;}
+      if(ParseBoolArg(args[0],cfg.classChatColors,value)){cfg.classChatColors=value;Save();reply=std::string("Class tags in chat ")+(value?"on":"off");return true;}
+      reply="Usage: /gusto classchatcolors [on|off|toggle|status]";
+      return true;
+    }
+    if(root&&(sub=="tellsound"||sub=="invitesound")){
+      const bool invite=sub=="invitesound";
+      Guard guard;auto args=rest(2);bool value=false;
+      auto describe=[&]{
+        return std::string(invite?"Invite sound ":"Tell sound ")+
+          std::string(invite?(cfg.inviteSound?"on":"off"):(cfg.tellSound?"on":"off"))+
+          " ("+(invite?cfg.inviteSoundName:cfg.tellSoundName)+
+          ", asset "+std::to_string(invite?inviteSoundAssetId:tellSoundId)+")";
+      };
+      if(args.empty()||args[0]=="status"){reply=describe();return true;}
+      if(args[0]=="file"&&args.size()>=2){
+        std::string name=args[1];
+        for(size_t i=2;i<args.size();++i)name+=" "+args[i];
+        const int idx=hud::FindNotificationSound(name);
+        if(idx<0){reply="Sounds: None Gate Ka-ching! Ding! Zoom Trumpet Lightning1 Lightning2 Fishing Arrow Uh Aa-uh Oof Gurgle OpenBox OpenBag";return true;}
+        if(invite){cfg.inviteSoundName=hud::kNotificationSounds[idx].label;inviteSoundAssetId=-1;}
+        else{cfg.tellSoundName=hud::kNotificationSounds[idx].label;tellSoundId=-1;}
+        Save();
+        if(invite?(cfg.inviteSound):(cfg.tellSound))(invite?PlayInviteSound():PlayTellSound());
+        reply=describe();return true;
+      }
+      if(args[0]=="test"){(invite?PlayInviteSound():PlayTellSound());reply=describe();return true;}
+      bool& field=invite?cfg.inviteSound:cfg.tellSound;
+      if(ParseBoolArg(args[0],field,value)){
+        field=value;Save();
+        if(value)(invite?PlayInviteSound():PlayTellSound());
+        reply=describe();return true;
+      }
+      reply=invite?"Usage: /gusto invitesound [on|off|toggle|status|test|file <name>]"
+                  :"Usage: /gusto tellsound [on|off|toggle|status|test|file <name>]";
+      return true;
+    }
+    if(cmd=="/targetring"){Guard guard;reply=TargetRingCommand(rest(1));return true;}
+    if(root&&sub=="targetring"){Guard guard;reply=TargetRingCommand(rest(2));return true;}
+    {
+      auto replyConsent=[&]{
+        if(tellHistory.empty())return std::string("No recent tell sender to consent.");
+        QueueHudCommand("/consent "+tellHistory.front());
+        return "Consented "+tellHistory.front()+".";
+      };
+      const bool consentClerics=cmd=="/consentclerics"||(root&&sub=="consentclerics");
+      const bool consentMonks=cmd=="/consentmonks"||(root&&sub=="consentmonks");
+      const bool consentRogues=cmd=="/consentrogues"||(root&&sub=="consentrogues");
+      if(consentClerics||consentMonks||consentRogues){
+        Guard guard;
+        reply=consentClerics?ConsentClassCommand(2,"clerics"):
+          consentMonks?ConsentClassCommand(7,"monks"):ConsentClassCommand(9,"rogues");
+        return true;
+      }
+      if(cmd=="/tellconsent"||cmd=="/tc"||(root&&(sub=="tellconsent"||sub=="tc"))){
+        Guard guard;reply=TellConsentCommand();return true;
+      }
+      if(cmd=="/replyconsent"||cmd=="/rc"||(root&&(sub=="replyconsent"||sub=="rc"))){
+        Guard guard;reply=replyConsent();return true;
+      }
+      if(cmd=="/targetprevious"||(root&&sub=="targetprevious")){
+        Guard guard;reply=TargetPreviousCommand();return true;
+      }
+      if(cmd=="/resetexp"||(root&&sub=="resetexp")){
+        expResetPending=true;reply="Exp rate reset.";return true;
+      }
+      if(root&&sub=="exp"){reply=ExpStatusText();return true;}
+      if(root&&sub=="autoconsent"){
+        bool value=false;auto args=rest(2);
+        if(args.empty()||args[0]=="status"){reply=std::string("Auto-consent ")+(cfg.autoConsent?(cfg.autoConsentAll?"all":"group/raid/guild"):"off");return true;}
+        if(args[0]=="all"){cfg.autoConsent=true;cfg.autoConsentAll=true;Save();reply="Auto-consent all (anyone)";return true;}
+        if(args[0]=="group"){cfg.autoConsent=true;cfg.autoConsentAll=false;Save();reply="Auto-consent group/raid/guild";return true;}
+        if(ParseBoolArg(args[0],cfg.autoConsent,value)){cfg.autoConsent=value;if(!value)cfg.autoConsentAll=false;Save();reply=std::string("Auto-consent ")+(value?"on":"off");return true;}
+        reply="Usage: /gusto autoconsent [on|off|toggle|all|group|status]";
+        return true;
+      }
+      if(cmd=="/drag"||(root&&sub=="drag")){
+        Guard guard;
+        auto dragArgs=cmd=="/drag"?rest(1):rest(2);
+        reply=DragCommand(dragArgs.empty()?"":dragArgs[0]);
+        return true;
+      }
+      if(cmd=="/buffpos"||(root&&sub=="buffpos")){
+        auto args=cmd=="/buffpos"?rest(1):rest(2);
+        if(args.size()<2){reply="Usage: /buffpos X Y (current "+
+          std::to_string(int(cfg.buffX))+" "+std::to_string(int(cfg.buffY))+")";return true;}
+        char* end=nullptr;
+        const long bx=std::strtol(args[0].c_str(),&end,10);
+        const long by=end&&*end==0?std::strtol(args[1].c_str(),&end,10):-1;
+        if(end&&*end==0){
+          cfg.buffX=std::clamp(float(bx),0.f,16000.f);
+          cfg.buffY=std::clamp(float(by),0.f,16000.f);
+          Save();
+          reply="Buff position "+std::to_string(int(cfg.buffX))+" "+
+                std::to_string(int(cfg.buffY));
+          return true;
+        }
+        reply="Usage: /buffpos X Y";
+        return true;
+      }
+      if(cmd=="/sit"||(root&&sub=="sit")){
+        auto args=cmd=="/sit"?rest(1):rest(2);
+        if(!args.empty()){
+          bool wantSit=true;
+          if(args[0]=="on"||args[0]=="down"||args[0]=="sit")wantSit=true;
+          else if(args[0]=="off"||args[0]=="stand"||args[0]=="up")wantSit=false;
+          else{reply="Usage: /sit [on|off] (no argument toggles)";return true;}
+          Guard guard;reply=SitCommand(wantSit);return true;
+        }
+      }
+    }
+  }
   if (root && (sub.empty() || sub == "menu" || sub == "options")) {
     if (!initialized) {
       reply = "Gusto HUD hooks unavailable for this client.";
@@ -2630,6 +4756,22 @@ bool HandleHudCommand(std::string_view text, std::string &reply) {
             ", effects=" + std::to_string(effects.size()) +
             ", gamepad=" + GamepadStatus() + ", death/FD=" + std::to_string(LifeEffectCount()) + ", laugh=" + std::to_string(skeletonLaughId) +
             ", spawns=" + std::to_string(hudSpawns.size()) +
+            ", perf=" + std::string(Tuning().lowSpec?"low-spec":"full") +
+            ", cores=" + std::to_string(DetectedCores()) +
+            ", maxBarStacks=" + std::to_string(Tuning().maxBarStacks) +
+            ", assistBar=" + std::to_string(cfg.assistBar) +
+            ", raidBars=" + std::to_string(cfg.raidBars) +
+            ", targetRing=" + std::to_string(cfg.targetRing) +
+            ", ringStyle=" + std::to_string(cfg.targetRingStyle) +
+            ", ringTex=" + (cfg.targetRingTexture.empty() ? std::string("none") : cfg.targetRingTexture) +
+            ", timestamps=" + std::to_string(cfg.chatTimestamps) +
+            ", triggers=" + std::to_string(triggerRules.size()) +
+            "/" + std::to_string(triggerEvents.size()) +
+            ", abbrevChat=" + std::to_string(cfg.abbrevChat) +
+            ", classTags=" + std::to_string(cfg.classChatColors) +
+            ", autoConsent=" + std::to_string(cfg.autoConsent) +
+            ", " + ExpStatusText() +
+            ", buffs=" + std::to_string(localBuffs.size()) +
             ", local mana=" + std::to_string(localManaCurrent) + "/" + std::to_string(localManaMaximum) +
             ", input=" + (originalProcessMouse && originalLeftDown && originalRightDown ? "attached" : "unavailable") +
             ", camera=" + (originalCamera ? "attached" : "waiting") +
@@ -2649,6 +4791,12 @@ bool HandleHudCommand(std::string_view text, std::string &reply) {
       mapZone.clear();
     else if (sub == "full")
       fullMap = !fullMap;
+    else if (sub == "window")
+      toggle(cfg.mapWindowed, value);
+    else if (sub == "frame")
+      toggle(cfg.mapFrame, value);
+    else if (sub == "opacity" && parse(value, f) && f >= 10 && f <= 100)
+      cfg.mapOpacity = f / 100.f;
     else if (sub == "external")
       OpenHudExternalMap();
     else if (sub == "scale" && parse(value, f) && f >= .5f && f <= 3)
@@ -2661,12 +4809,13 @@ bool HandleHudCommand(std::string_view text, std::string &reply) {
       toggle(cfg.labels, value);
     else {
       reply =
-          "Usage: /minimap [on|off|rotate|autoz|group|labels|reload|full|zoom "
+          "Usage: /minimap [on|off|rotate|autoz|group|labels|reload|full|window|frame|opacity 10-100|zoom "
           "1..5|scale 0.5..3]";
       return true;
     }
     reply = std::string("Minimap ") + (cfg.minimap ? "on" : "off") +
-            "; range " + std::to_string(int(hud::MapRanges[cfg.zoom]));
+            "; range " + std::to_string(int(hud::MapRanges[cfg.zoom])) +
+            "; expanded map " + (cfg.mapWindowed ? (cfg.mapFrame ? "windowed, framed" : "windowed, frameless") : "fullscreen");
   } else if (floatCmd) {
     if (sub.empty() || sub == "on" || sub == "off")
       toggle(cfg.floating, sub);

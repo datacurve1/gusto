@@ -13,6 +13,7 @@ struct ExternalMapState {
   std::string zone;
   hud::Point player;
   float heading=0, arrowScale=1, above=30, below=30;
+  int paintMs=100;
   bool labels=true, autoZ=true;
   int layers=15;
   std::vector<ExternalMapMarker> markers;
@@ -20,6 +21,7 @@ struct ExternalMapState {
 bool OpenExternalMap();
 void CloseExternalMap();
 HWND ExternalMapWindow();
+bool ExternalMapIconic();
 bool ExternalMapRunning();
 void UpdateExternalMap(ExternalMapState state);
 }

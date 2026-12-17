@@ -20,6 +20,7 @@ Hailstone's runtime interfaces are not used for client access.
 | `/minimap reload` | Reload this zone's external map files |
 | `/minimap external` | Open the independent full-map window |
 | `/minimap full` | Toggle the expanded Gusto map |
+| `/minimap window on|off`, `/minimap frame on|off` | Expanded map as a movable/resizable panel, with or without a frame |
 | `/fcd on`, `/fcd off` | Floating damage, miss and healing text |
 | `/fcd melee on`, `/fcd spells on` | Filter melee / spell hits |
 | `/fcd self on`, `/fcd others off` | Incoming hits / unrelated combat |
@@ -30,6 +31,24 @@ Hailstone's runtime interfaces are not used for client access.
 | `/camera zoom 100` | Native maximum zoom; range 5–200 |
 | `/camera smooth 0.12` | Orientation smoothing time; range 0–0.5 seconds |
 | `/camera mode 0` through `4` | Select a native camera mode |
+| `/assistbar on` (alias `/gusto assistbar`) | Target-of-target bar; `position X Y`, `mode assist|defend`, `window MS` |
+| `/raidbars on` (alias `/gusto raidbars`) | Raid HP grid; `groups`, `showall`, `clickable`, `threshold`, `position`, `grid`, `priority|always|never|filter <classes>` |
+| `/targetring [on|off|indicator|style …|texture …|size 1-40|inner <pct>\|…]` | Zeal-style target ring (styles, textures, attack pulse) |
+| `/timestamp 0|1|2|3` | Chat timestamps: off, long `[hh:mm:ss tt]`, short `[HH:mm]`, short+secs |
+| `/triggers on|off|clear|list|load [file]|position X Y` | Chat-parse countdown timers from `<character>-Triggers.txt` |
+| `/gusto tellsound on|off` | Play the mail sound on incoming tells and group invites |
+| `/abbreviatedchat 0|1|2` (alias `/abc`) | `[S] [Name]: msg` chat rewriting; `1` chat only, `2` chat+log |
+| `/classchatcolors on|off` (alias `/clc`) | Prefix chat senders with class tags (`[WAR] Bob`) |
+| `/consentclerics`, `/consentmonks`, `/consentrogues` | Consent every raid member of that class (Zeal) |
+| `/tellconsent` (alias `/tc`) | Tell the owner of your target/nearest player corpse "Consent me" |
+| `/replyconsent` (alias `/rc`) | Consent the sender of your most recent tell |
+| `/gusto autoconsent on|off|all|group` | Auto-grant consent on "Consent me" tells: group/raid/guild members (Zeal behavior) or `all` for anyone (Chat page toggle = group mode, off by default) |
+| `/targetprevious` | Toggle between your current and previous target (Zeal) |
+| `/gusto exp`, `/resetexp` | Experience points/hour status / reset its baseline; Map page shows the rate under the minimap clock |
+| `/sit on|off` | Sit down / stand up without toggling (Zeal; plain `/sit` still toggles natively) |
+| Combat page: Floating text size | Floating combat text scale 75–200% (Zeal `/fcd` size) |
+| `/drag [off]` (alias `/gusto drag`) | Alias for RoF2's native `/corpsedrag` (drag targeted player corpse; auto-targets the nearest one within 250 units when untargeted); `/drag` again on the dragged corpse, or `/drag off`, drops it via `/corpsedrop` |
+| Combat page: Buff timers / Approx tick bar | Buff timers are a separate panel (not tied to the minimap; move it by dragging it, or with `/buffpos X Y`): shortest own-buff remaining times with urgency colors. The tick bar stays under the minimap clock. All sampled at snapshot cadence |
 
 `/map` aliases `/minimap`. `/gusto map`, `/gusto floating` and `/gusto camera`
 also accept the corresponding options. Camera changes default to **off**.
@@ -52,12 +71,24 @@ down hooks prevent the cursor-hiding/mouselook path, and the HUD supplies the
 arrow cursor for its client area. The OS double-click time and distance
 settings are respected. Right-click toggles rotation; Alt+right-click opens the
 menu. The wheel and +/- still zoom. `/minimap full` or the menu's Expanded map
-switch opens a persistent map; Escape closes it. The expanded map has a
-fully transparent background — only the zone lines, labels and arrows are
-drawn over the game view, with no panel or captions.
+switch opens a persistent map; Escape closes it. By default the expanded
+map has a fully transparent background — only the zone lines, labels and
+arrows are drawn over the game view, with no panel or captions. With
+**Map windowed** on (Map page or `/minimap window`), it instead draws in
+a movable/resizable panel: drag the title bar to move, the bottom-right
+corner grip to resize (position/size persist). **Map window frame**
+toggles the panel border/title; frameless panels drag by their top edge
+and still show the resize grip. **Map window opacity** (Map page slider
+or `/minimap opacity 10-100`) fades the framed panel background. Movement
+is smoothed on every tier: cached zone lines are translated by your exact
+position delta between cache rebuilds (instead of stepping), and player/pet
+arrows are extrapolated between spawn snapshots from their last velocity
+(capped at one snapshot interval, never across teleports), so dots glide
+even where snapshots refresh slowly on low-core machines.
 
-The settings menu has nine pages: **Map, Combat, Bars, Nameplates,
-Camera, Tags, Death / FD, Gamepad and Pipes**. See [death/FD models and sound](life_effects.md). Every feature setting is exposed there; Slow Turn and
+The settings menu has eleven pages: **Map, Combat, Bars, Nameplates,
+Camera, Tags, Death / FD, Gamepad, Pipes, Chat and Colors**, with section
+headers grouping related controls on the Combat and Chat pages. See [death/FD models and sound](life_effects.md). Every feature setting is exposed there; Slow Turn and
 Toggle All Bags retain their existing keybind controls. Settings persist in
 `%LOCALAPPDATA%\Gusto\hud.ini` inside the Wine prefix on Wine. A menu action
 writes the settings section once, and opening/closing the menu does not grab
@@ -90,10 +121,154 @@ fatigue inversion. Your endurance reads the active profile at `+0x3390` and
 uses the native `Max_Endurance` getter; remote-player values are still shown
 only when actually available.
 
+### Low-spec (dual-core) machines
+
+When the process sees at most two logical processors, Gusto applies a
+low-spec tuning automatically (there is no toggle; `/gusto status` reports
+`perf=low-spec` and the core count). The minimap stays on and looks the
+same; internally it uses 32-segment circles instead of 96 and skips zone
+lines outside the visible range before projecting them, which the
+external map window also does (and it pauses repainting while minimized).
+Overhead bars are selected nearest-first: you, your target, grouped
+players and your own pet always keep their bars, and at most 16 other
+stacks draw, nearest first. NPC/pet bars are limited to 50 units (plus
+camera zoom-out distance) unless your target is farther away; player bars
+keep the configured **Maximum distance**. The spawn snapshot refreshes at
+200 ms instead of 100 ms, external-map updates publish/paint at 200 ms,
+and the controller polls at about 30 Hz instead of 60 Hz — and not at all
+while the gamepad feature is off. To go shorter than 50 units, lower
+**Maximum distance** on the Bars page (it now goes down to 10 units in
+5-unit steps, for melee-only bars) — that setting applies on every
+machine. On machines with more than two cores nothing changes.
+
+**Single-core machines** (one logical processor in the affinity mask —
+which is what Wine reports for your laptop) go one tier lower: at most
+8 non-exempt bar stacks, NPC bars limited to 40 units, spawn snapshot
+300 ms, external-map publish/paint 300 ms (and no publishing while that
+window is minimized), controller polls at 20 Hz, 24-segment circles, a
+coarser minimap vertex cache (lines rebuild less often while moving).
+Bar nearest-first sorting is also skipped entirely when no trimming is
+needed, on every tier.
+
+### Assist bar, raid bars, target ring and chat percents
+
+The **assist bar** (Combat page, off by default) shows the name and HP bar
+of the spawn inferred from combat packets to be fighting your target:
+*who your target last damaged* in assist mode, or *who last damaged your
+target* in defend mode. Inference expires after the window (10 s default,
+`/assistbar window <ms>`); `/assistbar position X Y` moves it (default:
+top center). There is no `/assist` auto-poll mode.
+
+**Raid bars** (Combat page, off by default) draw the raid roster (matched
+to zone spawns by name; out-of-zone members draw grey at 0%) in a grid at
+`/raidbars position X Y` and `/raidbars grid <rows>` rows per column. Class mode (the
+default) follows Zeal: class priority order, a member shows when injured
+below the class threshold (filtered classes use `threshold`, others 99%),
+or always when `showall` or the class is in `always`; classes in `never`
+are hidden and *you* are skipped. Group mode lists groups 1–12 then
+ungrouped, leader first, everyone shown. With `clickable on`, clicking a
+bar targets that member. Class lists use shorts (`WAR CLR PAL RNG SHD DRU
+MNK BRD ROG SHM NEC WIZ MAG ENC BST BER`) and persist in `hud.ini`. Bar
+size follows the HUD scale (Zeal's bitmap-font sizing is not ported).
+
+The **target ring** mirrors Zeal's: a flat annulus under your current
+target (outer radius 10 units by default, inner edge at 50%), drawn in
+the world pass with depth testing. Color follows the target's con color
+(same thresholds as nameplate tints) at 30% opacity by default, or the
+pink target color with `targetcolor`. While you are auto-attacking, the
+ring pulses toward black (attack indicator, `/targetring flash <speed>`)
+instead of switching color. Optional cone walls raise the band edge.
+Styles: `classic` (solid annulus + cone), `dashed`, `arrows`, `dots`,
+`double` — arrows/dashed/dots rotate slowly (full turn per 6 s) or match
+the target's heading with `matchheading`. You can also drop Zeal-style
+`.tga` ring textures (uncompressed or RLE, 32bpp) into a `targetrings`
+folder beside `eqgame.exe` and select one with `/targetring texture
+<name>`, `/targetring textures`, or the Nameplates page's **Ring
+texture** cycler (None + every `.tga` found there); textures render in
+their own colors at full opacity with no transparency alpha applied
+(the cone walls keep the transparency setting) and rotate like Zeal's,
+texture V flipped to match Zeal's wrap direction.
+Like Zeal, the ring hides on yourself by default (`disableself` to
+change). Commands: `/targetring [on|off|toggle|indicator|style …|texture
+…|textures|size 1-40|inner <pct>|transparency 0-1|cone|targetcolor|
+matchheading|disableself|flash <speed>]`; a bare number sets the inner
+percentage as in Zeal. The Nameplates page has style/size/inner controls.
+
+Outgoing chat expands Zeal percent tokens in say/tell/group/raid/guild/
+auction/me text: `%n`/`%mana` (your mana %), `%h`/`%hp` (your HP %),
+`%th`/`%targethp` (target HP %), `%t` (target name) and `%loc`
+(`y, x, z` as `/loc` prints it). `%%` is a literal percent; tokens whose
+value is unavailable are left as typed.
+
+### Chat timestamps, triggers, tell sounds and tab completion
+
+`/timestamp` prefixes displayed chat lines with the local time (`1` long
+`[hh:mm:ss tt]`, `2` short `[HH:mm]`, `3` short+secs; `0`/off disables).
+Prefixing happens in the existing chat-display detour after tag-protocol
+filtering, so suppressed protocol lines stay hidden and pipe output is
+unprefixed.
+
+**Triggers** (`/triggers`, Combat page) implement Zeal's format: each line
+of `<character>-Triggers.txt` in the game folder is
+`Action^Label^Pattern^DurationSec^ColorHex` with `Action` = `Add`,
+`Refresh` or `Clear`, a full-match `std::regex` pattern, duration up to
+36000 s and an ARGB hex color (`0xff00ff00`). Only the first matching
+trigger fires per chat line; active countdowns draw at
+`/triggers position X Y`. The default per-character file loads on zone-in
+when triggers are enabled; `/triggers load <file>` loads another plain
+file name from the game folder (`/triggers load` returns to the default).
+A malformed line rejects the whole file and is reported by `/gusto status`
+in `lastError`. Events clear on zone reset.
+
+**Tell sound** and **Invite sound** (Combat page, Zeal-style) each pick
+a named notification sound — None, Gate, Ka-ching!, Ding!, Zoom,
+Trumpet, Lightning1/2, Fishing, Arrow, Uh, Aa-uh, Oof, Gurgle, OpenBox,
+OpenBag — via menu cyclers or `/gusto tellsound file <name>` /
+`/gusto invitesound file <name>`; changing or enabling plays a test
+blip. Incoming tells and group invites play their configured sound:
+RoF2 loads sound banks lazily per zone, so on first use Gusto force-loads
+the named asset through the client's own `WaveLoad` and then plays the
+real sound; a synthesized per-sound tone is only a last resort.
+`/gusto tellsound status` reports the last playback result and the last
+chat line seen for diagnosis. In the chat edit box,
+**Tab / Shift+Tab** completes tell and consent names after
+`/tell <partial>`, cycling candidates from your tell history (incoming
+and outgoing), raid roster, group and zone players; any other key ends
+the cycle. Completion is skipped while the line contains item links.
+
+**Abbreviated chat** (`/abbreviatedchat`, Combat page) rewrites player
+chat lines to `[prefix] [Sender]: message` using Zeal's channel prefixes
+(`S/F/Fr/To/P/R/G/A/Sh/O`, bald numeric channel numbers kept as-is).
+Lines without a known channel — and lines spoken by anyone who is not a
+known player (NPC dialogue, pets, system speakers) — keep their original
+form. The two-line
+`/random` output collapses to `[min-max]: result rolled by Name.` (the
+first line is suppressed from chat and log). Mode `1` abbreviates the
+chat window only, `2` also the log file. Triggers and tell detection run
+on the original line, timestamps wrap the abbreviated form.
+
+**Class tags in chat** (`/classchatcolors`, Combat page): RoF2's chat
+display renders STML `<c>` color tags literally (live-verified), so
+instead of coloring names Gusto prefixes known-player senders with
+their class: `[WAR Bob]: …` abbreviated (replacing the channel prefix),
+`[WAR] Bob says, …` raw. NPC/pet lines are untouched.
+
 ### Nameplates and markers
 
 NPC con colors, pink NPC targets, auto-attack brackets and pink/white flashing
-have independent Nameplates-page switches. Flashing only runs while attacking
+have independent Nameplates-page switches. Player nameplates can also be
+tinted: **Player status colors** follows Zeal's priority (PvP enemy red /
+PvP ally pink > AFK orange > LFG yellow > group light-green > raid
+light-purple > own guild white > other guild pale > adventurer blue),
+using the client's AFK/LFG/guild/PvP fields plus group/raid membership;
+**Player class colors** tints by class (fill-in where status is
+adventurer, or standalone). Pink target highlighting still wins over
+both. Every tint Gusto applies is adjustable on the **Colors** page:
+pick a sub-group (Player status, Player class, NPC con / target) and
+cycle each row's color with −/+ (swatches show the live color; choices
+are the bar palette plus Zeal's default colors). **Reset nameplate
+colors to defaults** restores Zeal's palette. Link-dead and roleplay states have no verified client fields on
+RoF2 and are not colored. Flashing only runs while attacking
 a pink-highlighted NPC target, defaults to **15.5 color changes per second**,
 and has a 1–16 changes/second control. Brackets apply only to the attacked NPC.
 Changing a setting refreshes live NPC tints; changing targets/attack state also

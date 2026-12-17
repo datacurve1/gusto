@@ -1,8 +1,11 @@
 #include "gusto/client/rof2/interpret_cmd_hook.hpp"
 #include "gusto/client/rof2/pvp_guard.hpp"
 
+#include "gusto/client/rof2/globals.hpp"
+#include "gusto/client/rof2/hud_model.hpp"
 #include "gusto/client/rof2/tag_hooks.hpp"
 #include "gusto/client/rof2/hud_overlay.hpp"
+#include <cmath>
 #include <string>
 #include <windows.h>
 #include <tlhelp32.h>
@@ -38,6 +41,10 @@ namespace gusto::client::rof2
 
         InterpretCmdFunction g_original = nullptr;
         DspChatFunction g_dspChat = nullptr;
+        HMODULE g_module = nullptr;
+        ValidatedClient g_validation;
+        void* g_lastSelf = nullptr;
+        void* g_lastWho = nullptr;
         void* g_trampoline = nullptr;
         volatile LONG g_installed = 0;
         struct ThreadHandle
@@ -377,12 +384,75 @@ namespace gusto::client::rof2
             return message;
         }
 
+        template <class T> bool ReadFieldAt(void* object, std::size_t offset, T& out)
+        {
+            if (!object) return false;
+            SIZE_T got = 0;
+            auto* address = static_cast<BYTE*>(object) + offset;
+            return ReadProcessMemory(GetCurrentProcess(), address, &out,
+                                     sizeof(out), &got) &&
+                   got == sizeof(out);
+        }
+
+        int SpawnPercent(void* spawn)
+        {
+            int current = 0, maximum = 0;
+            if (!ReadFieldAt(spawn, 0x2e4, current) ||
+                !ReadFieldAt(spawn, 0x2dc, maximum))
+                return -1;
+            const float ratio = hud::ResourceRatio(current, maximum);
+            return ratio >= 0 ? int(ratio * 100.0f + .5f) : -1;
+        }
+
+        std::string SpawnNameAt(void* spawn, std::size_t offset)
+        {
+            char buffer[64]{};
+            if (!ReadFieldAt(spawn, offset, buffer)) return {};
+            buffer[sizeof(buffer) - 1] = '\0';
+            return buffer;
+        }
+
+        // Zeal % replacements, resolved against the live client at send time.
+        hud::ChatPercentValues CurrentChatPercents()
+        {
+            hud::ChatPercentValues values;
+            if (!g_module || !g_validation.IsValidFor(g_module)) return values;
+            void* local = ResolvePointer(g_module, g_validation,
+                                         addresses::LocalPlayer,
+                                         addresses::PlayerClientReferenceSize);
+            void* target = ResolvePointer(g_module, g_validation,
+                                          addresses::Target,
+                                          addresses::PlayerClientReferenceSize);
+            values.hpPct = SpawnPercent(local);
+            int mana = 0, maxMana = 0, endurance = 0, maxEndurance = 0;
+            ReadHudLocalResources(mana, maxMana, endurance, maxEndurance);
+            if (maxMana > 0)
+                values.manaPct = int(float(mana) * 100.0f / float(maxMana) + .5f);
+            values.targetHpPct = SpawnPercent(target);
+            values.targetName = SpawnNameAt(target, 0xe4);
+            if (values.targetName.empty())
+                values.targetName = SpawnNameAt(target, 0xa4);
+            float x = 0, y = 0, z = 0;
+            if (ReadFieldAt(local, 0x64, y) && ReadFieldAt(local, 0x68, x) &&
+                ReadFieldAt(local, 0x6c, z) && std::isfinite(x) &&
+                std::isfinite(y) && std::isfinite(z))
+            {
+                char buffer[96]{};
+                std::snprintf(buffer, sizeof(buffer), "%.2f, %.2f, %.2f",
+                              double(y), double(x), double(z));
+                values.loc = buffer;
+            }
+            return values;
+        }
+
         void __fastcall InterpretCmdHook(
             void* self,
             void*,
             void* who,
             const char* text)
         {
+            g_lastSelf = self;
+            g_lastWho = who;
 
             char safeText[1024]{};
             std::size_t copied = 0;
@@ -441,10 +511,41 @@ namespace gusto::client::rof2
                 }
             }
 
+            {
+                // Remember who we tell so chat tab-completion can cycle them.
+                std::string_view view(text);
+                const auto sp1 = view.find_first_of(" \t");
+                if (sp1 != std::string_view::npos) {
+                    std::string cmd(view.substr(0, sp1));
+                    for (auto& c : cmd)
+                        if (c >= 'A' && c <= 'Z') c = char(c - 'A' + 'a');
+                    if (cmd == "/tell" || cmd == "/t") {
+                        const auto nameBegin = view.find_first_not_of(" \t", sp1);
+                        if (nameBegin != std::string_view::npos) {
+                            const auto nameEnd = view.find_first_of(" \t", nameBegin);
+                            const auto name = view.substr(
+                                nameBegin, nameEnd == std::string_view::npos
+                                               ? std::string_view::npos
+                                               : nameEnd - nameBegin);
+                            if (!name.empty() && name.size() <= 63)
+                                RecordOutgoingTell(std::string(name));
+                        }
+                    }
+                }
+            }
+
+            std::string expanded;
+            const char* dispatchText = text;
+            if (std::strchr(text, '%') && hud::IsChatTextForPercents(text))
+            {
+                expanded = hud::ExpandChatPercents(text, CurrentChatPercents());
+                if (expanded != text) dispatchText = expanded.c_str();
+            }
+
             const auto original = g_original;
 
             if (original)
-                original(self, who, text);
+                original(self, who, dispatchText);
         }
 
         bool WriteRelativeJump(
@@ -477,6 +578,9 @@ namespace gusto::client::rof2
 
         if (!validation.IsValidFor(module))
             return false;
+
+        g_module = module;
+        g_validation = validation;
 
         const auto dspChatAddress =
             ResolvePreferredVA(module, DspChatVA, 1);
@@ -588,6 +692,13 @@ namespace gusto::client::rof2
 
 
 
+        return true;
+    }
+
+    bool SubmitHudCommand(const char* command)
+    {
+        if (!command || !g_original || !g_lastSelf) return false;
+        g_original(g_lastSelf, g_lastWho, command);
         return true;
     }
 }

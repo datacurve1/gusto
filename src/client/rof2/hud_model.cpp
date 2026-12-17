@@ -1,7 +1,11 @@
 #include "gusto/client/rof2/hud_model.hpp"
 #include <algorithm>
+#include <charconv>
 #include <cmath>
+#include <cstdio>
 #include <locale>
+#include <regex>
+#include <unordered_map>
 #include <sstream>
 namespace gusto::client::rof2::hud {
 bool ValidZoneName(std::string_view s) {
@@ -146,6 +150,710 @@ float SmoothAngle(float current, float target, float dt, float seconds) {
   float delta = std::remainder(target - current, 512.f);
   return current + Smooth(0, delta, dt, seconds);
 }
+namespace {
+bool TokenEq(std::string_view text, std::string_view lowerToken) {
+  if (text.size() < lowerToken.size()) return false;
+  for (std::size_t i = 0; i < lowerToken.size(); ++i) {
+    char c = text[i];
+    if (c >= 'A' && c <= 'Z') c = char(c - 'A' + 'a');
+    if (c != lowerToken[i]) return false;
+  }
+  return true;
+}
+std::string PctText(int pct) {
+  return std::to_string(std::clamp(pct, 0, 100));
+}
+} // namespace
+std::string ExpandChatPercents(std::string_view text,
+                               const ChatPercentValues &values) {
+  struct Token { const char *name; int pct; const std::string *word; };
+  // Longest first so %targethp/%th win over %t.
+  const Token tokens[] = {
+      {"%targethp", values.targetHpPct, nullptr},
+      {"%mana", values.manaPct, nullptr},
+      {"%loc", -1, &values.loc},
+      {"%th", values.targetHpPct, nullptr},
+      {"%hp", values.hpPct, nullptr},
+      {"%n", values.manaPct, nullptr},
+      {"%h", values.hpPct, nullptr},
+      {"%t", -1, &values.targetName},
+  };
+  std::string out;
+  out.reserve(text.size() + 16);
+  for (std::size_t i = 0; i < text.size();) {
+    if (text[i] != '%') { out += text[i++]; continue; }
+    if (TokenEq(text.substr(i), "%%")) { out += '%'; i += 2; continue; }
+    bool matched = false;
+    for (const auto &tok : tokens) {
+      const std::string_view name = tok.name;
+      if (!TokenEq(text.substr(i), name)) continue;
+      matched = true;
+      if (tok.word) {
+        if (!tok.word->empty()) out += *tok.word;
+        else out.append(text.substr(i, name.size()));
+      } else if (tok.pct >= 0) {
+        out += PctText(tok.pct);
+      } else {
+        out.append(text.substr(i, name.size()));
+      }
+      i += name.size();
+      break;
+    }
+    if (!matched) out += text[i++];
+  }
+  return out;
+}
+bool IsChatTextForPercents(std::string_view text) {
+  while (!text.empty() && (text.front() == ' ' || text.front() == '\t'))
+    text.remove_prefix(1);
+  if (text.empty()) return false;
+  if (text.front() != '/') return true;
+  const auto end = text.find_first_of(" \t");
+  const std::string_view cmd = text.substr(0, end);
+  static constexpr std::string_view channels[] = {
+      "/tell", "/t", "/say", "/ooc", "/gsay", "/rsay", "/raidsay",
+      "/gu", "/guildsay", "/auc", "/me", "/emote", "/shout", "/reply"};
+  for (std::string_view channel : channels) {
+    std::string lower(cmd);
+    for (auto &c : lower)
+      if (c >= 'A' && c <= 'Z') c = char(c - 'A' + 'a');
+    if (lower == channel) return true;
+  }
+  return false;
+}
+const char *ClassShortName(int cls) {
+  switch (cls) {
+    case 1: return "WAR"; case 2: return "CLR"; case 3: return "PAL";
+    case 4: return "RNG"; case 5: return "SHD"; case 6: return "DRU";
+    case 7: return "MNK"; case 8: return "BRD"; case 9: return "ROG";
+    case 10: return "SHM"; case 11: return "NEC"; case 12: return "WIZ";
+    case 13: return "MAG"; case 14: return "ENC"; case 15: return "BST";
+    case 16: return "BER";
+    default: return "";
+  }
+}
+int ClassIdFromShortName(std::string_view name) {
+  std::string upper;
+  for (char c : name) {
+    if (c == ' ' || c == '\t' || c == ',') continue;
+    upper += (c >= 'a' && c <= 'z') ? char(c - 'a' + 'A') : c;
+  }
+  for (int cls = 1; cls <= 16; ++cls)
+    if (upper == ClassShortName(cls)) return cls;
+  return 0;
+}
+std::vector<int> ParseClassList(std::string_view text) {
+  std::vector<int> out;
+  std::size_t i = 0;
+  while (i < text.size()) {
+    while (i < text.size() &&
+           (text[i] == ' ' || text[i] == '\t' || text[i] == ','))
+      ++i;
+    std::size_t j = i;
+    while (j < text.size() && text[j] != ' ' && text[j] != '\t' &&
+           text[j] != ',')
+      ++j;
+    if (j > i) {
+      const int cls = ClassIdFromShortName(text.substr(i, j - i));
+      if (cls && std::find(out.begin(), out.end(), cls) == out.end())
+        out.push_back(cls);
+    }
+    i = j;
+  }
+  return out;
+}
+std::array<int, 16> DefaultClassPriority() {
+  // Zeal's default: likelihood of needing healing/monitoring first.
+  return {1, 3, 5, 14, 12, 7, 4, 9, 15, 8, 2, 10, 6, 13, 11, 16};
+}
+std::string JoinClassIds(const std::vector<int> &ids) {
+  std::string out;
+  for (int cls : ids) {
+    if (!out.empty()) out += ' ';
+    out += ClassShortName(cls);
+  }
+  return out;
+}
+std::string JoinClassFlags(const std::array<bool, 16> &flags) {
+  std::vector<int> ids;
+  for (int cls = 1; cls <= 16; ++cls)
+    if (flags[cls - 1]) ids.push_back(cls);
+  return JoinClassIds(ids);
+}
+std::vector<int> OrderRaidBars(const std::vector<RaidMemberInfo> &members,
+                               const RaidBarOptions &options) {
+  std::vector<int> rank(17, 16);
+  for (int i = 0; i < 16; ++i) {
+    const int cls = options.classPriority[i];
+    if (cls >= 1 && cls <= 16) rank[cls] = i;
+  }
+  auto classRank = [&](int cls) {
+    return cls >= 1 && cls <= 16 ? rank[cls] : 16;
+  };
+  std::vector<int> order(members.size());
+  for (std::size_t i = 0; i < members.size(); ++i) order[i] = int(i);
+  std::vector<int> out;
+  if (options.byGroup) {
+    auto groupKey = [](const RaidMemberInfo &m) {
+      return m.group >= 0 && m.group <= 11 ? m.group : 12;
+    };
+    std::stable_sort(order.begin(), order.end(), [&](int a, int b) {
+      const auto &ma = members[a], &mb = members[b];
+      if (groupKey(ma) != groupKey(mb)) return groupKey(ma) < groupKey(mb);
+      if (ma.groupLeader != mb.groupLeader) return ma.groupLeader;
+      if (classRank(ma.cls) != classRank(mb.cls))
+        return classRank(ma.cls) < classRank(mb.cls);
+      return ma.name < mb.name;
+    });
+    return order;
+  }
+  for (int cls : options.classPriority) {
+    if (cls < 1 || cls > 16 || options.classNever[cls - 1]) continue;
+    const bool showClass = options.showAll || options.classAlways[cls - 1];
+    const int threshold =
+        options.classFilter[cls - 1]
+            ? std::clamp(options.threshold, 0, 100)
+            : 99;
+    for (std::size_t i = 0; i < members.size(); ++i) {
+      const auto &m = members[i];
+      if (m.cls != cls || m.self) continue;
+      const int hp = m.inZone ? std::clamp(m.hpPercent, 0, 100) : 0;
+      if (!showClass && hp >= threshold) continue;
+      out.push_back(int(i));
+    }
+  }
+  // Unknown-class members (no class byte from this client) last, same rule.
+  for (std::size_t i = 0; i < members.size(); ++i) {
+    const auto &m = members[i];
+    if (m.cls >= 1 && m.cls <= 16 && m.cls <= 16 &&
+        std::find(options.classPriority.begin(),
+                  options.classPriority.end(),
+                  m.cls) != options.classPriority.end())
+      continue;
+    if (m.self) continue;
+    const int hp = m.inZone ? std::clamp(m.hpPercent, 0, 100) : 0;
+    if (!options.showAll && hp >= 99) continue;
+    out.push_back(int(i));
+  }
+  return out;
+}
+std::string FormatChatTimestamp(int mode, int hour24, int minute, int second) {
+  hour24 = std::clamp(hour24, 0, 23);
+  minute = std::clamp(minute, 0, 59);
+  second = std::clamp(second, 0, 59);
+  char buffer[32]{};
+  if (mode == 1) {
+    int hour = hour24 % 12;
+    if (hour == 0) hour = 12;
+    std::snprintf(buffer, sizeof(buffer), "[%02d:%02d:%02d %s]", hour, minute,
+                  second, hour24 >= 12 ? "PM" : "AM");
+  } else if (mode == 2) {
+    std::snprintf(buffer, sizeof(buffer), "[%02d:%02d]", hour24, minute);
+  } else if (mode == 3) {
+    std::snprintf(buffer, sizeof(buffer), "[%02d:%02d:%02d]", hour24, minute,
+                  second);
+  } else {
+    return {};
+  }
+  return buffer;
+}
+std::string ParseTellSender(std::string_view text) {
+  // RoF2 wraps sender names in STML/link markup, so strip <...> spans
+  // from the sender portion before validating it as a single name token.
+  std::size_t pos = std::string_view::npos;
+  for (std::string_view marker :
+       {" tells you,", " told you,", " says to you,"}) {
+    if (const auto found = text.find(marker);
+        found != std::string_view::npos && found < pos)
+      pos = found;
+  }
+  if (pos == std::string_view::npos || pos == 0 || pos > 255) return {};
+  const std::string_view raw = text.substr(0, pos);
+  std::string sender;
+  for (std::size_t i = 0; i < raw.size();) {
+    if (raw[i] == '<') {
+      const auto close = raw.find('>', i);
+      if (close == std::string_view::npos) return {};
+      i = close + 1;
+      continue;
+    }
+    if (raw[i] == '\x12') { ++i; continue; }
+    sender += raw[i++];
+  }
+  while (!sender.empty() &&
+         !((sender.front() >= 'A' && sender.front() <= 'Z') ||
+           (sender.front() >= 'a' && sender.front() <= 'z')))
+    sender.erase(sender.begin());
+  while (!sender.empty() && (sender.back() == ' ' || sender.back() == '\t'))
+    sender.pop_back();
+  if (sender.empty() || sender.size() > 63) return {};
+  for (char c : sender) {
+    const auto u = static_cast<unsigned char>(c);
+    if (u < 32 || u == 127 || c == ' ' || c == '\t' || c == '\'' ||
+        c == '"' || c == '<' || c == '>')
+      return {};
+  }
+  return sender;
+}
+bool IsTellOrInviteText(std::string_view text) {
+  return !ParseTellSender(text).empty() ||
+         text.find(" invites you to join ") != std::string_view::npos;
+}
+bool ParseTellCompletionPrefix(std::string_view text,
+                               std::string &commandPart,
+                               std::string &partial) {
+  commandPart.clear();
+  partial.clear();
+  std::size_t i = 0;
+  while (i < text.size() && (text[i] == ' ' || text[i] == '\t')) ++i;
+  const std::size_t cmdStart = i;
+  while (i < text.size() && text[i] != ' ' && text[i] != '\t') ++i;
+  const std::string_view cmd = text.substr(cmdStart, i - cmdStart);
+  std::string lower(cmd);
+  for (auto &c : lower)
+    if (c >= 'A' && c <= 'Z') c = char(c - 'A' + 'a');
+  if (lower != "/tell" && lower != "/t" && lower != "/consent") return false;
+  while (i < text.size() && (text[i] == ' ' || text[i] == '\t')) ++i;
+  if (i == cmdStart + cmd.size()) return false; // no separator typed
+  for (std::size_t j = i; j < text.size(); ++j) {
+    const unsigned char c = static_cast<unsigned char>(text[j]);
+    if (!(std::isalpha(c) || c == '-' || c == '\'')) return false;
+  }
+  commandPart = std::string(text.substr(0, i));
+  partial = std::string(text.substr(i));
+  return true;
+}
+std::vector<std::string> FilterTellCandidates(
+    const std::vector<std::string> &names, std::string_view prefix) {
+  std::vector<std::string> out;
+  for (const std::string &name : names) {
+    if (name.size() < prefix.size()) continue;
+    bool match = true;
+    for (std::size_t i = 0; i < prefix.size(); ++i) {
+      char a = name[i], b = prefix[i];
+      if (a >= 'A' && a <= 'Z') a = char(a - 'A' + 'a');
+      if (b >= 'A' && b <= 'Z') b = char(b - 'A' + 'a');
+      if (a != b) { match = false; break; }
+    }
+    if (!match) continue;
+    bool dup = false;
+    for (const auto &kept : out)
+      if (kept == name) { dup = true; break; }
+    if (!dup) out.push_back(name);
+  }
+  return out;
+}
+bool TabCompletion::Start(std::string partial,
+                          std::vector<std::string> values) {
+  prefix = std::move(partial);
+  candidates = std::move(values);
+  index = -1;
+  return !candidates.empty();
+}
+const std::string *TabCompletion::Current() const {
+  if (index < 0 || index >= int(candidates.size())) return nullptr;
+  return &candidates[size_t(index)];
+}
+const std::string *TabCompletion::Next(bool reverse) {
+  if (candidates.empty()) return nullptr;
+  const int count = int(candidates.size());
+  if (reverse)
+    index = index <= 0 ? count - 1 : index - 1;
+  else
+    index = index + 1 >= count ? 0 : index + 1;
+  return &candidates[size_t(index)];
+}
+void TabCompletion::Reset() {
+  prefix.clear();
+  candidates.clear();
+  index = -1;
+}
+bool ParseTriggerLine(std::string_view line, TriggerDef &out) {
+  std::vector<std::string_view> fields;
+  std::size_t start = 0;
+  for (;;) {
+    const auto pos = line.find('^', start);
+    if (pos == std::string_view::npos) {
+      fields.push_back(line.substr(start));
+      break;
+    }
+    fields.push_back(line.substr(start, pos - start));
+    start = pos + 1;
+  }
+  if (fields.size() != 5) return false;
+  TriggerDef def;
+  if (fields[0] == "Add") def.action = TriggerAction::Add;
+  else if (fields[0] == "Refresh") def.action = TriggerAction::Refresh;
+  else if (fields[0] == "Clear") def.action = TriggerAction::Clear;
+  else return false;
+  def.label = std::string(fields[1]);
+  def.pattern = std::string(fields[2]);
+  if (def.label.empty() || def.pattern.empty()) return false;
+  int duration = 0;
+  const auto dur = std::from_chars(fields[3].data(),
+                                   fields[3].data() + fields[3].size(),
+                                   duration);
+  if (dur.ec != std::errc{} || dur.ptr != fields[3].data() + fields[3].size() ||
+      duration < 0 || duration > 36000)
+    return false;
+  def.durationSec = duration;
+  unsigned long color = 0;
+  std::string colorText(fields[4]);
+  try {
+    std::size_t used = 0;
+    color = std::stoul(colorText, &used, 0);
+    if (used != colorText.size()) return false;
+  } catch (...) {
+    return false;
+  }
+  def.color = std::uint32_t(color);
+  try {
+    const std::regex compiled(def.pattern);
+    (void)compiled;
+  } catch (const std::regex_error &) {
+    return false;
+  }
+  out = std::move(def);
+  return true;
+}
+bool TriggerPatternMatches(const std::string &pattern, std::string_view text) {
+  try {
+    return std::regex_match(text.begin(), text.end(), std::regex(pattern));
+  } catch (const std::regex_error &) {
+    return false;
+  }
+}
+void ActivateTriggerEvent(std::vector<ActiveTrigger> &active,
+                          const TriggerDef &def, std::uint64_t nowMs) {
+  if (def.action == TriggerAction::Clear) {
+    std::erase_if(active, [&](const ActiveTrigger &e) {
+      return e.label == def.label;
+    });
+    return;
+  }
+  if (def.action == TriggerAction::Refresh) {
+    std::erase_if(active, [&](const ActiveTrigger &e) {
+      return e.label == def.label;
+    });
+  }
+  active.push_back({def.label, def.color, nowMs,
+                    nowMs + std::uint64_t(def.durationSec) * 1000});
+}
+void PruneActiveTriggers(std::vector<ActiveTrigger> &active,
+                         std::uint64_t nowMs) {
+  std::erase_if(active, [&](const ActiveTrigger &e) {
+    return nowMs >= e.expiresMs;
+  });
+}
+AbbreviatedChatLine AbbreviateChatLine(std::string_view text,
+                                       std::string_view selfName,
+                                       std::string &rollPlayer) {
+  AbbreviatedChatLine out;
+  out.text = std::string(text);
+  if (text.size() > 1024) return out;
+  // Incoming RoF2 lines wrap sender names in link markup
+  // (<a href="...">Name</a> tells you, ...), which breaks quote/verb
+  // parsing. Parse a tag-stripped copy; the original is kept for the
+  // no-match return above.
+  std::string cleanedStorage;
+  std::string_view cleaned = text;
+  if (text.find('<') != std::string_view::npos ||
+      text.find('\x12') != std::string_view::npos) {
+    cleanedStorage.reserve(text.size());
+    for (std::size_t i = 0; i < text.size();) {
+      if (text[i] == '<') {
+        const auto close = text.find('>', i);
+        if (close == std::string_view::npos) break;
+        i = close + 1;
+        continue;
+      }
+      // EQ name links wrap senders in \x12 markers (with a leading token
+      // digit); drop the marker bytes, sender cleanup removes the rest.
+      if (text[i] == '\x12') { ++i; continue; }
+      cleanedStorage += text[i++];
+    }
+    cleaned = cleanedStorage;
+  }
+  text = cleaned;
+  auto trimRight = [](std::string_view s) {
+    while (!s.empty() && (s.back() == ' ' || s.back() == '\t')) s.remove_suffix(1);
+    return s;
+  };
+  // /random rolls (two lines); suffix may be "." or ".**".
+  auto stripRollSuffix = [&](std::string_view s) {
+    s = trimRight(s);
+    if (s.ends_with(".**")) return s.substr(0, s.size() - 3);
+    if (s.ends_with('.')) return s.substr(0, s.size() - 1);
+    return std::string_view{};
+  };
+  const std::string_view rollPlayerPrefix = "**A Magic Die is rolled by ";
+  if (text.starts_with(rollPlayerPrefix)) {
+    const std::string_view name = stripRollSuffix(text.substr(rollPlayerPrefix.size()));
+    bool valid = !name.empty();
+    for (char c : name) {
+      const bool ok = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
+                      (c >= '0' && c <= '9') || c == '_';
+      if (!ok) valid = false;
+    }
+    if (valid) {
+      rollPlayer = std::string(name);
+      out.suppress = true;
+      out.text.clear();
+      return out;
+    }
+  }
+  const std::string_view rollMid = "**It could have been any number from ";
+  if (text.starts_with(rollMid)) {
+    std::string_view rest = text.substr(rollMid.size());
+    auto parseNum = [](std::string_view &s) {
+      std::size_t n = 0;
+      while (n < s.size() && s[n] >= '0' && s[n] <= '9') ++n;
+      std::string_view digits = s.substr(0, n);
+      s.remove_prefix(n);
+      return digits;
+    };
+    const std::string_view lo = parseNum(rest);
+    if (rest.starts_with(" to ")) {
+      rest.remove_prefix(4);
+      const std::string_view hi = parseNum(rest);
+      const std::string_view tail = ", but this time it turned up a ";
+      if (!lo.empty() && !hi.empty() && rest.starts_with(tail)) {
+        rest.remove_prefix(tail.size());
+        const std::string_view val = stripRollSuffix(rest);
+        if (!val.empty()) {
+          if (rollPlayer.empty()) rollPlayer = "?????";
+          out.text = "[" + std::string(lo) + "-" + std::string(hi) + "]: " +
+                     std::string(val) + " rolled by " + rollPlayer + ".";
+          rollPlayer.clear();
+          return out;
+        }
+      }
+    }
+    return out;
+  }
+  // Speech lines: "<head>,? '<message>'", message spans first..last quote.
+  const auto firstQuote = text.find('\'');
+  if (firstQuote == std::string_view::npos) return out;
+  const auto lastQuote = text.rfind('\'');
+  if (lastQuote <= firstQuote) return out;
+  if (!trimRight(text.substr(lastQuote + 1)).empty()) return out;
+  std::string_view head = trimRight(text.substr(0, firstQuote));
+  if (head.ends_with(',')) head = trimRight(head.substr(0, head.size() - 1));
+  const std::string_view message =
+      text.substr(firstQuote + 1, lastQuote - firstQuote - 1);
+  std::string sender, prefix;
+  auto setSender = [&](std::string_view s) {
+    s = trimRight(s);
+    while (!s.empty() && !((s.front() >= 'A' && s.front() <= 'Z') ||
+                            (s.front() >= 'a' && s.front() <= 'z')))
+      s.remove_prefix(1);
+    sender = std::string(s);
+    if (sender == "You" && !selfName.empty()) sender = std::string(selfName);
+  };
+  bool matched = false;
+  static constexpr std::string_view channelPhrases[] = {
+      " says to your ", " says to the ", " tells your ", " tells the "};
+  for (std::string_view phrase : channelPhrases) {
+    const auto at = head.find(phrase);
+    if (at == std::string_view::npos) continue;
+    const std::string_view channel = head.substr(at + phrase.size());
+    if (channel == "party" || channel == "group") { setSender(head.substr(0, at)); prefix = "P"; matched = true; }
+    else if (channel == "raid") { setSender(head.substr(0, at)); prefix = "R"; matched = true; }
+    else if (channel == "guild") { setSender(head.substr(0, at)); prefix = "G"; matched = true; }
+    break;
+  }
+  if (!matched) {
+    struct Suffix { std::string_view text; const char *prefix; };
+    static constexpr Suffix suffixes[] = {
+        {" tells you", "Fr"}, {" told you", "Fr"},
+        {" says out of character", "O"},
+        {" auctions", "A"}, {" auction", "A"},
+        {" shouts", "Sh"}, {" shout", "Sh"},
+        {" says", "S"}, {" say", "S"}, {" BROADCAST", "B"}};
+    for (const auto &suf : suffixes) {
+      if (head.ends_with(suf.text)) {
+        setSender(head.substr(0, head.size() - suf.text.size()));
+        prefix = suf.prefix;
+        matched = true;
+        break;
+      }
+    }
+  }
+  if (!matched && head.starts_with("You tell ")) {
+    setSender("You");
+    prefix = "Fr";
+    matched = true;
+  }
+  if (!matched) {
+    // Numeric channel: "<sender> says to <word>:<digits>".
+    const auto toAt = head.find(" says to ");
+    if (toAt != std::string_view::npos) {
+      const std::string_view rest = head.substr(toAt + 9);
+      const auto colon = rest.find(':');
+      if (colon != std::string_view::npos && colon > 0) {
+        bool wordOk = true;
+        for (std::size_t i = 0; i < colon; ++i) {
+          const char c = rest[i];
+          if (!((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
+                (c >= '0' && c <= '9') || c == '_'))
+            wordOk = false;
+        }
+        const std::string_view digits = rest.substr(colon + 1);
+        bool numOk = !digits.empty();
+        for (char c : digits)
+          if (c < '0' || c > '9') numOk = false;
+        if (wordOk && numOk) {
+          setSender(head.substr(0, toAt));
+          prefix = std::string(digits);
+          matched = true;
+        }
+      }
+    }
+  }
+  if (!matched || sender.empty()) return out;
+  out.text = "[" + prefix + "] [" + sender + "]: " + std::string(message);
+  return out;
+}
+const char *TargetRingStyleName(int style) {
+  switch (style) {
+    case 0: return "classic";
+    case 1: return "dashed";
+    case 2: return "arrows";
+    case 3: return "dots";
+    case 4: return "double";
+    default: return "";
+  }
+}
+int ParseTargetRingStyle(std::string_view text) {
+  if (text.size() == 1 && text[0] >= '0' && text[0] <= '4')
+    return text[0] - '0';
+  std::string lower;
+  for (char c : text)
+    lower += (c >= 'A' && c <= 'Z') ? char(c - 'A' + 'a') : c;
+  for (int i = 0; i < TargetRingStyleCount; ++i)
+    if (lower == TargetRingStyleName(i)) return i;
+  return -1;
+}
+float TargetRingInnerRadius(float outer, float innerPercent) {
+  if (!std::isfinite(outer) || outer <= 0) return 0;
+  if (!std::isfinite(innerPercent)) innerPercent = .5f;
+  innerPercent = std::clamp(innerPercent, 0.f, .95f);
+  return outer * (1.f - innerPercent);
+}
+std::uint32_t ConColorForLevels(int playerLevel, int npcLevel) {
+  // Same thresholds/palette as the nameplate con tints (nameplate_hooks).
+  constexpr std::uint32_t kWhite = 0xfff0f0f0, kYellow = 0xfff0f000,
+                          kRed = 0xfff00000, kBlue = 0xff0040f0,
+                          kLightBlue = 0xff00f0f0, kGreen = 0xff00f000;
+  if (playerLevel <= 0 || npcLevel <= 0) return kWhite;
+  const int difference = npcLevel - playerLevel;
+  if (difference == 0) return kWhite;
+  if (difference > 0) return difference <= 3 ? kYellow : kRed;
+  int greenThreshold = -16, lightBlueThreshold = -11;
+  if (playerLevel <= 7) { greenThreshold = -4; lightBlueThreshold = -4; }
+  else if (playerLevel <= 8) { greenThreshold = -5; lightBlueThreshold = -4; }
+  else if (playerLevel <= 12) { greenThreshold = -6; lightBlueThreshold = -4; }
+  else if (playerLevel <= 16) { greenThreshold = -7; lightBlueThreshold = -5; }
+  else if (playerLevel <= 20) { greenThreshold = -8; lightBlueThreshold = -6; }
+  else if (playerLevel <= 24) { greenThreshold = -9; lightBlueThreshold = -7; }
+  else if (playerLevel <= 28) { greenThreshold = -10; lightBlueThreshold = -8; }
+  else if (playerLevel <= 30) { greenThreshold = -11; lightBlueThreshold = -9; }
+  else if (playerLevel <= 32) { greenThreshold = -12; lightBlueThreshold = -9; }
+  else if (playerLevel <= 36) { greenThreshold = -13; lightBlueThreshold = -10; }
+  else if (playerLevel <= 40) { greenThreshold = -11; lightBlueThreshold = -6; }
+  else if (playerLevel <= 44) { greenThreshold = -16; lightBlueThreshold = -12; }
+  else if (playerLevel <= 48) { greenThreshold = -17; lightBlueThreshold = -13; }
+  else if (playerLevel <= 52) { greenThreshold = -18; lightBlueThreshold = -14; }
+  else if (playerLevel <= 54) { greenThreshold = -19; lightBlueThreshold = -15; }
+  else if (playerLevel <= 56) { greenThreshold = -20; lightBlueThreshold = -15; }
+  else if (playerLevel <= 60) { greenThreshold = -21; lightBlueThreshold = -16; }
+  else if (playerLevel <= 61) { greenThreshold = -19; lightBlueThreshold = -14; }
+  else if (playerLevel <= 62) { greenThreshold = -17; lightBlueThreshold = -12; }
+  if (difference <= greenThreshold) return kGreen;
+  if (difference <= lightBlueThreshold) return kLightBlue;
+  return kBlue;
+}
+float AttackFadeFactor(std::uint64_t nowMs, float cyclesPerSecond) {
+  if (!std::isfinite(cyclesPerSecond) || cyclesPerSecond <= 0) return 1.f;
+  const double phase = std::fmod(double(nowMs) * double(cyclesPerSecond) / 1000., 1.);
+  const float tri = phase < .5 ? float(phase * 2.) : float(2. - phase * 2.);
+  return std::clamp(tri, 0.f, 1.f);
+}
+std::string LowerAscii(std::string_view text) {
+  std::string out;
+  for (char c : text)
+    out += (c >= 'A' && c <= 'Z') ? char(c - 'A' + 'a') : c;
+  return out;
+}
+int FindNotificationSound(std::string_view nameOrFile) {
+  std::string lower;
+  for (char c : nameOrFile)
+    lower += (c >= 'A' && c <= 'Z') ? char(c - 'A' + 'a') : c;
+  for (int i = 0; i < NotificationSoundCount; ++i) {
+    std::string label, file;
+    for (char c : std::string_view(kNotificationSounds[i].label))
+      label += (c >= 'A' && c <= 'Z') ? char(c - 'A' + 'a') : c;
+    for (char c : std::string_view(kNotificationSounds[i].file))
+      file += (c >= 'A' && c <= 'Z') ? char(c - 'A' + 'a') : c;
+    if (lower == label || (!file.empty() && lower == file)) return i;
+  }
+  return -1;
+}
+std::uint32_t ClassNameplateColor(int cls) {
+  switch (cls) {
+    case 1: return 0xffc78c46;  // WAR
+    case 2: return 0xffffffff;  // CLR
+    case 3: return 0xfff58cba;  // PAL
+    case 4: return 0xff178019;  // RNG
+    case 5: return 0xff808080;  // SHD
+    case 6: return 0xff228b22;  // DRU
+    case 7: return 0xff20b2aa;  // MNK
+    case 8: return 0xffa0a0a0;  // BRD
+    case 9: return 0xff696969;  // ROG
+    case 10: return 0xff00ced1; // SHM
+    case 11: return 0xff006400; // NEC
+    case 12: return 0xff4169e1; // WIZ
+    case 13: return 0xffdc143c; // MAG
+    case 14: return 0xffff00ff; // ENC
+    case 15: return 0xff8b4513; // BST
+    case 16: return 0xffff4500; // BER
+    default: return 0;
+  }
+}
+NameplatePalettes DefaultNameplatePalettes() {
+  NameplatePalettes pal;
+  pal.status = {0xffff0000u, 0xffff8080u, 0xffff8000u, 0xffff0000u,
+                0xffffff00u, 0xffffffa0u, 0xff90ee90u, 0xffe6c8ffu,
+                0xffa020f0u, 0xffffffffu, 0xffffff80u, 0xff4080ffu};
+  for (int i = 0; i < 16; ++i) pal.cls[i] = ClassNameplateColor(i + 1);
+  pal.con = {0xfff0f0f0u, 0xfff0f000u, 0xfff00000u, 0xff0040f0u,
+             0xff00f0f0u, 0xff00f000u, 0xffff50b4u};
+  return pal;
+}
+std::uint32_t PlayerNameplateColor(const PlayerNameplateStatus &s,
+                                   bool useStatus, bool useClass,
+                                   const NameplatePalettes &pal) {
+  if (useStatus) {
+    // Zeal get_player_color_index priority over the status palette.
+    if (s.pvpEnemy) return pal.status[0];
+    if (s.pvpAlly) return pal.status[1];
+    if (s.afk) return pal.status[2];
+    if (s.ld) return pal.status[3];
+    if (s.lfg) return pal.status[s.guildLfg ? 5 : 4];
+    if (s.group) return pal.status[6];
+    if (s.raid) return pal.status[7];
+    if (s.roleplay) return pal.status[8];
+    if (s.myGuild) return pal.status[9];
+    if (s.otherGuild) return pal.status[10];
+  }
+  if (useClass && s.cls >= 1 && s.cls <= 16) return pal.cls[s.cls - 1];
+  if (useStatus) return pal.status[11]; // Adventurer default
+  return 0;
+}
+std::uint32_t PlayerNameplateColor(const PlayerNameplateStatus &s,
+                                   bool useStatus, bool useClass) {
+  return PlayerNameplateColor(s, useStatus, useClass, DefaultNameplatePalettes());
+}
 bool ShowManaBar(bool player, bool self, bool grouped) { return player && (self || grouped); }
 bool ShowStaminaBar(bool player) { return player; }
 std::string PetOwnerCaption(std::string_view name) {
@@ -191,6 +899,249 @@ std::string StripTagText(std::string_view base,std::string_view tag) {
   if (text.size()>suffix.size() && text.ends_with(suffix))
     text.remove_suffix(suffix.size());
   return std::string(text);
+}
+PerfTuning TuningForCores(int cores, int perfMode) {
+  perfMode = std::clamp(perfMode, 0, 2);
+  const bool low = perfMode == 2 || (perfMode == 0 && cores >= 1 && cores <= 2);
+  if (!low) return {};
+  // Single-core budget: everything halved again versus dual-core. The
+  // game thread, draw sweeps, and the external-map thread all share one
+  // core, so refresh/publish cadences and bar counts drop further.
+  if (perfMode == 0 && cores == 1)
+    return {true, 8, 40.f, 300, 300, 300, 50, 24, 75};
+  // Dual-core budget: fewer, nearer bar stacks (nearest-first, with
+  // self/target/group exempt in the caller), a shorter NPC/pet bar range,
+  // and every periodic sweep/poll roughly halved. NPC range 50 keeps bars
+  // to the pull/melee bubble; lower it further with the distance slider
+  // (10 units = melee only).
+  return {true, 16, 50.f, 200, 200, 200, 33, 32, 150};
+}
+float EffectiveNpcBarRange(float configured, const PerfTuning &tuning) {
+  if (!tuning.lowSpec || tuning.npcBarRange <= 0 ||
+      !std::isfinite(configured))
+    return configured;
+  return std::min(configured, tuning.npcBarRange);
+}
+SmoothedSpawnMotion SmoothSpawnMotion(float prevX, float prevY,
+                                      float prevHeading, float curX,
+                                      float curY, float curHeading,
+                                      std::uint64_t prevAtMs,
+                                      std::uint64_t curAtMs,
+                                      std::uint64_t nowMs, bool hasPrev) {
+  SmoothedSpawnMotion out{curX, curY, curHeading};
+  if (!hasPrev || curAtMs <= prevAtMs || nowMs <= curAtMs)
+    return out;
+  const std::uint64_t interval = curAtMs - prevAtMs;
+  const std::uint64_t age = std::min(nowMs - curAtMs, interval);
+  const float fraction = float(age) / float(interval);
+  const float dx = curX - prevX, dy = curY - prevY;
+  const float distance = std::hypot(dx, dy);
+  if (std::isfinite(distance) && distance <= 30.f) {
+    out.x += dx * fraction;
+    out.y += dy * fraction;
+  }
+  float headingDelta = curHeading - prevHeading;
+  while (headingDelta > 256.f)
+    headingDelta -= 512.f;
+  while (headingDelta < -256.f)
+    headingDelta += 512.f;
+  if (std::isfinite(headingDelta) && std::fabs(headingDelta) <= 128.f) {
+    out.heading = curHeading + headingDelta * fraction;
+    while (out.heading < 0)
+      out.heading += 512.f;
+    while (out.heading >= 512.f)
+      out.heading -= 512.f;
+  }
+  return out;
+}
+std::string ConsentMeTellSender(std::string_view line) {
+  if (line.find(" tells you,") == std::string_view::npos &&
+      line.find(" told you,") == std::string_view::npos)
+    return {};
+  const std::string sender = ParseTellSender(line);
+  if (sender.empty())
+    return {};
+  std::string tail = LowerAscii(line);
+  while (!tail.empty() &&
+         (tail.back() == '\'' || tail.back() == '"' || tail.back() == '.' ||
+          tail.back() == ' ' || tail.back() == '\t'))
+    tail.pop_back();
+  constexpr std::string_view ending = "consent me";
+  if (tail.size() < ending.size() ||
+      tail.compare(tail.size() - ending.size(), ending.size(), ending) != 0)
+    return {};
+  return sender;
+}
+SitAction SitActionFor(std::uint8_t standState, bool wantSit) {
+  constexpr std::uint8_t kStand = 0x64, kCasting = 0x66, kSit = 0x6e;
+  if (standState == kStand || standState == kCasting)
+    return wantSit ? SitAction::Sit : SitAction::None;
+  if (standState == kSit)
+    return wantSit ? SitAction::None : SitAction::Stand;
+  return SitAction::None; // ducking, feigning, dead, or unknown
+}
+std::string StripCorpseOwnerName(std::string_view name) {
+  while (!name.empty() && (name.front() == ' ' || name.front() == '\t'))
+    name.remove_prefix(1);
+  while (!name.empty() && (name.back() == ' ' || name.back() == '\t'))
+    name.remove_suffix(1);
+  const std::string trimmed(name);
+  const std::string lower = LowerAscii(trimmed);
+  constexpr std::string_view prefix = "corpse of ";
+  if (lower.rfind(prefix, 0) == 0) {
+    std::string owner = trimmed.substr(prefix.size());
+    while (!owner.empty() && owner.front() == ' ')
+      owner.erase(owner.begin());
+    return owner;
+  }
+  constexpr std::string_view possessive = "'s corpse";
+  if (lower.size() >= possessive.size() &&
+      lower.compare(lower.size() - possessive.size(), possessive.size(),
+                    possessive) == 0)
+    return trimmed.substr(0, trimmed.size() - possessive.size());
+  constexpr std::string_view plain = " corpse";
+  if (lower.size() >= plain.size() &&
+      lower.compare(lower.size() - plain.size(), plain.size(), plain) == 0)
+    return trimmed.substr(0, trimmed.size() - plain.size());
+  return trimmed;
+}
+bool IsPlayerCorpseName(std::string_view rawName) {
+  const std::string lower = LowerAscii(rawName);
+  const bool hasSuffix =
+      lower.rfind("corpse of ", 0) == 0 ||
+      (lower.size() >= 9 && lower.compare(lower.size() - 9, 9, "'s corpse") == 0) ||
+      (lower.size() >= 7 && lower.compare(lower.size() - 7, 7, " corpse") == 0);
+  if (!hasSuffix)
+    return false;
+  const std::string owner = StripCorpseOwnerName(rawName);
+  if (owner.empty() || owner.size() > 24)
+    return false;
+  if (!(owner[0] >= 'A' && owner[0] <= 'Z'))
+    return false;
+  for (char c : owner)
+    if (!((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z')))
+      return false;
+  return true;
+}
+void ExpRateTracker::Add(std::uint64_t nowMs, std::int64_t rawExp, int level) {
+  if (samples_.empty()) {
+    lastRaw_ = lastTotal_ = rawExp;
+    lastLevel_ = level;
+    samples_.emplace_back(nowMs, rawExp);
+    return;
+  }
+  if (rawExp == lastRaw_) {
+    lastLevel_ = level;
+    return;
+  }
+  std::int64_t total = rawExp + adjustment_;
+  if (total < lastTotal_) {
+    // Level-up resets the per-level counter: fold the old value in.
+    // A decrease without a level change (delevel) re-anchors instead.
+    if (level > lastLevel_)
+      adjustment_ += lastRaw_;
+    else
+      adjustment_ = lastTotal_ - rawExp;
+    total = rawExp + adjustment_;
+  }
+  lastRaw_ = rawExp;
+  lastTotal_ = total;
+  lastLevel_ = level;
+  samples_.emplace_back(nowMs, total);
+  constexpr std::uint64_t windowMs = 2ull * 60 * 60 * 1000;
+  while (samples_.size() > 2 && nowMs - samples_[1].first > windowMs)
+    samples_.pop_front();
+  while (samples_.size() > 4096)
+    samples_.pop_front();
+}
+void ExpRateTracker::Reset(std::uint64_t nowMs, std::int64_t rawExp,
+                           int level) {
+  samples_.clear();
+  adjustment_ = 0;
+  lastRaw_ = lastTotal_ = rawExp;
+  lastLevel_ = level;
+  samples_.emplace_back(nowMs, rawExp);
+}
+double ExpRateTracker::PointsPerHour(std::uint64_t nowMs) const {
+  if (samples_.size() < 2)
+    return 0;
+  const auto first = samples_.front();
+  const auto last = samples_.back();
+  if (nowMs <= first.first)
+    return 0;
+  double seconds = double(nowMs - first.first) / 1000.0;
+  if (seconds < 10)
+    return 0;
+  seconds = std::min(seconds, 7200.0);
+  const double gained = double(last.second - first.second);
+  if (gained <= 0)
+    return 0;
+  return gained / seconds * 3600.0;
+}
+double ExpRateTracker::WindowMinutes(std::uint64_t nowMs) const {
+  if (samples_.empty() || nowMs <= samples_.front().first)
+    return 0;
+  return double(nowMs - samples_.front().first) / 60000.0;
+}
+int BuffRemainingSeconds(int durationTicks) {
+  if (durationTicks <= 0 || durationTicks > 30000)
+    return -1;
+  return durationTicks * 6;
+}
+std::string FormatBuffDuration(int durationTicks) {
+  const int seconds = BuffRemainingSeconds(durationTicks);
+  if (seconds < 0)
+    return "--:--";
+  char buf[24];
+  if (seconds >= 3600)
+    std::snprintf(buf, sizeof(buf), "%d:%02d", seconds / 3600,
+                  (seconds % 3600) / 60);
+  else
+    std::snprintf(buf, sizeof(buf), "%d:%02d", seconds / 60, seconds % 60);
+  return buf;
+}
+void TickTracker::Sample(std::uint64_t nowMs, int mana, int manaMax,
+                         int level) {
+  (void)manaMax;
+  if (prevMana_ < 0 || level != prevLevel_) {
+    prevMana_ = mana;
+    prevLevel_ = level;
+    return;
+  }
+  if (mana > prevMana_) {
+    if (lastTickAt_) {
+      const std::uint64_t gap = nowMs - lastTickAt_;
+      if (gap >= 4000 && gap <= 8000)
+        periodMs_ = gap;
+    }
+    lastTickAt_ = nowMs;
+    ++edges_;
+  }
+  prevMana_ = mana;
+  prevLevel_ = level;
+}
+double TickTracker::CycleFraction(std::uint64_t nowMs) const {
+  if (edges_ < 2 || !lastTickAt_ || nowMs < lastTickAt_ || !periodMs_)
+    return -1;
+  return double((nowMs - lastTickAt_) % periodMs_) / double(periodMs_);
+}
+float DistanceSq(Point a, Point b) {
+  const float dx = a.x - b.x, dy = a.y - b.y, dz = a.z - b.z;
+  return dx * dx + dy * dy + dz * dz;
+}
+bool SegmentNearCenter(Point a, Point b, Point center, float range) {
+  if (!std::isfinite(range) || range < 0) return false;
+  const float ax = a.x + center.x, ay = a.y + center.y;
+  const float bx = b.x + center.x, by = b.y + center.y;
+  if (!std::isfinite(ax) || !std::isfinite(ay) || !std::isfinite(bx) ||
+      !std::isfinite(by))
+    return false;
+  const float dx = bx - ax, dy = by - ay;
+  const float lenSq = dx * dx + dy * dy;
+  float t = 0;
+  if (lenSq > 1e-12f) t = std::clamp(-(ax * dx + ay * dy) / lenSq, 0.f, 1.f);
+  const float cx = ax + dx * t, cy = ay + dy * t;
+  return cx * cx + cy * cy <= range * range;
 }
 float ArrowScaleFromSlider(float x,float left,float width) {
   if (!std::isfinite(x)||!std::isfinite(left)||!std::isfinite(width)||width<=0) return 1;
