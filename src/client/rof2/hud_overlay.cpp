@@ -3951,6 +3951,11 @@ void TickHudHooks() {
   if (!InGame() || GetInitializationStatus() != InitializationStatus::Ready ||
       originalCamera)
     return;
+  // Back off failed installs: InstallModuleDetour suspends threads, so
+  // retrying at TickTags cadence (4Hz) after a failure would hitch.
+  static ULONGLONG nextCameraRetry = 0;
+  if (GetTickCount64() < nextCameraRetry)
+    return;
   auto graphics = GetModuleHandleA("EQGraphicsDX9.dll");
   if (!graphics)
     return;
@@ -3958,8 +3963,10 @@ void TickHudHooks() {
   if (!InstallModuleDetour(game, token, graphics, 0x6470, expected,
                            sizeof(expected),
                            reinterpret_cast<void *>(&CameraHook),
-                           reinterpret_cast<void **>(&originalCamera)))
+                           reinterpret_cast<void **>(&originalCamera))){
     lastError = "Camera matrix hook unavailable";
+    nextCameraRetry = GetTickCount64() + 5000;
+  }
 }
 // Player snapshot shared by the world-bar and overlay passes in the
 // same frame (16ms cache): position/heading/name reads otherwise run

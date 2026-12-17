@@ -53,11 +53,13 @@ bool ReadJoystick(XINPUT_STATE& state){
   lastCapsSlot=options.slot;
   capsSlot=-1;
   const bool capsOk=getJoyCaps(options.slot,&joyCaps,sizeof(joyCaps))==JOYERR_NOERROR;
-  // A connected device refreshes its caps at 1Hz (reconnect/recalibration).
-  // A missing device only needs a slow reprobe: re-calling joyGetDevCapsW
-  // every second forever -- the common gamepad-enabled-but-no-pad case --
-  // is pure overhead on Wine and Windows.
-  capsTick=now+(capsOk?1000:5000);
+  // Probe at most every 5s regardless of outcome. On Windows,
+  // joyGetDevCapsW against a phantom/virtual joystick (e.g. empty
+  // Steam Input slots) can block for ~500ms; the old 1Hz successful-
+  // probe refresh produced exactly that freeze cadence on the HP
+  // laptop even though the probe "worked". Caps are static per device,
+  // so 5s costs nothing but reconnect latency.
+  capsTick=now+5000;
   if(!capsOk)return false;
   capsSlot=options.slot;
  }

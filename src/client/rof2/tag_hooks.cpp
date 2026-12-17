@@ -796,6 +796,11 @@ void TickTags() {
     return;
   }
   if (!originalPrimitives) {
+    // Back off failed installs (thread-suspending) instead of retrying
+    // at the 4Hz full-tick cadence forever.
+    static ULONGLONG nextPrimitiveRetry = 0;
+    if (tickNow < nextPrimitiveRetry)
+      return;
     // sub esp,0x20; cmp byte ptr [esp+0x24],0: two complete,
     // position-independent instructions, confirmed in the supported DLL.
     constexpr BYTE primitiveBytes[] = {0x83, 0xec, 0x20, 0x80,
@@ -805,6 +810,7 @@ void TickTags() {
                              reinterpret_cast<void *>(&PrimitiveRenderHook),
                              reinterpret_cast<void **>(&originalPrimitives))) {
       renderStage = "late-pass hook unavailable";
+      nextPrimitiveRetry = tickNow + 5000;
       return;
     }
   }
