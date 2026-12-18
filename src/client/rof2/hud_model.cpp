@@ -908,13 +908,13 @@ PerfTuning TuningForCores(int cores, int perfMode) {
   // game thread, draw sweeps, and the external-map thread all share one
   // core, so refresh/publish cadences and bar counts drop further.
   if (perfMode == 0 && cores == 1)
-    return {true, 8, 40.f, 300, 300, 300, 50, 24, 75};
+    return {true, 8, 40.f, 300, 300, 300, 24, 75};
   // Dual-core budget: fewer, nearer bar stacks (nearest-first, with
   // self/target/group exempt in the caller), a shorter NPC/pet bar range,
   // and every periodic sweep/poll roughly halved. NPC range 50 keeps bars
   // to the pull/melee bubble; lower it further with the distance slider
   // (10 units = melee only).
-  return {true, 16, 50.f, 200, 200, 200, 33, 32, 150};
+  return {true, 16, 50.f, 200, 200, 200, 32, 150};
 }
 float EffectiveNpcBarRange(float configured, const PerfTuning &tuning) {
   if (!tuning.lowSpec || tuning.npcBarRange <= 0 ||

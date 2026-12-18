@@ -116,7 +116,6 @@ int main() {
   Load();
   cfg.players=false; cfg.healing=false; cfg.barRange=375;cfg.arrowScale=2.25f;cfg.life.npc=false;cfg.life.duration=11;cfg.life.rise=.7f;cfg.autoConsent=true;cfg.expRateShow=true;cfg.buffX=123;cfg.buffY=345;
   cfg.life.npcColor=0xff65ed96;cfg.life.playerColor=0xffb68bff;cfg.life.npcScale=2.2f;
-  auto padOptions=GetGamepadOptions();padOptions.enabled=true;padOptions.slot=2;padOptions.backend=2;padOptions.joystickLayout=1;padOptions.joystickButtons[0]=4;padOptions.deadzone=.4f;padOptions.bindings[0]=pad::MouseLeft;padOptions.mouseStick=2;padOptions.mouseSpeed=1200;padOptions.invertMouseY=true;SetGamepadOptions(padOptions);
   SetNameplateOptions({false,false,false,false,12});
   {
     std::uint32_t slot=0xffff0000;
@@ -133,10 +132,8 @@ int main() {
   Save();
   cfg=Settings{}; SetNameplateOptions({}); SetTagDisplayOptions({});
   Load();
-  check(GetGamepadOptions().enabled && GetGamepadOptions().slot==2 && GetGamepadOptions().deadzone==.4f && GetGamepadOptions().bindings[0]==pad::MouseLeft && GetGamepadOptions().mouseStick==2 && GetGamepadOptions().mouseSpeed==1200 && GetGamepadOptions().invertMouseY);
   check(cfg.barWidths==std::array<float,4>{96,72,60,80} && cfg.barHeights==std::array<float,4>{10,6,4,7} && cfg.npcHpColor==0xff55ddd0 && cfg.barRpg);
   check(cfg.barWidth==88 && cfg.barHeight==9 && cfg.hpColor==0xffff5555 && cfg.manaColor==0xffffffff && cfg.staminaColor==0xffb68bff);
-  check(GetGamepadOptions().backend==2 && GetGamepadOptions().joystickLayout==1 && GetGamepadOptions().joystickButtons[0]==4);
   {const auto pal=GetNameplatePalettes();check(pal.status[0]==0xff123456 && pal.cls[7]==0xffabcdef && pal.con[6]==0xff010203);}
   check(cfg.autoConsent&&cfg.expRateShow);
   check(cfg.buffX==123&&cfg.buffY==345);
@@ -149,10 +146,7 @@ int main() {
         !restoredNames.attackFlash&&restoredNames.flashChangesPerSecond==12 &&
         !restoredTags.enabled&&!restoredTags.models&&!restoredTags.text &&
         restoredTags.defaultArrow&&restoredTags.filter&&restoredTags.suppress&&restoredTags.prettyprint);
-  WritePrivateProfileStringW(L"Gamepad",L"BindingFormat",L"1",settingsPath.c_str());
-  WritePrivateProfileStringW(L"Gamepad",L"Binding0",L"480",settingsPath.c_str());
-  WritePrivateProfileStringW(L"Gamepad",L"Binding1",L"37",settingsPath.c_str());Load();
-  check(GetGamepadOptions().bindings[0]==pad::MouseRight && GetGamepadOptions().bindings[1]==pad::Options{}.bindings[1]);
+  Load();
   // Abbreviated chat rewrites known players only; NPC dialogue is untouched.
   cfg.abbrevChat=2;
   {
@@ -181,30 +175,6 @@ int main() {
   settingsPath.clear();
   SetEnvironmentVariableW(L"LOCALAPPDATA",oldAppData[0]?oldAppData:nullptr);
   cfg=Settings{}; SetNameplateOptions({}); SetTagDisplayOptions({});
-  void* keyVtable[32]{};keyVtable[7]=reinterpret_cast<void*>(&KeyboardAcquire);keyVtable[9]=reinterpret_cast<void*>(&KeyboardState);keyVtable[10]=reinterpret_cast<void*>(&KeyboardData);FakeKeyboard keyDevice{keyVtable,{}};
-  for(auto [scan,down]:{std::pair<DWORD,bool>{0x1d,true},{0x02,true},{0x02,false},{0x1d,false}}){DIDEVICEOBJECTDATA event{};event.dwOfs=scan;event.dwData=down?0x80:0;keyDevice.events.push_back(event);}
-  BeginGamepadKeyboardCapture();CaptureKeyboardDevice(reinterpret_cast<IDirectInputDevice8A*>(&keyDevice));check(ConsumeGamepadKeyboardCapture()==(pad::Control|'1') && keyDevice.events.empty());
-  CancelGamepadKeyboardCapture();DrainGamepadKeyboardCapture(true);
-  // The actual DirectInput mouse capture helper accepts each click type;
-  // rendering the second wizard stage commits the mouse binding unchanged.
-  void* mappingMouseVtable[32]{};mappingMouseVtable[7]=reinterpret_cast<void*>(&KeyboardAcquire);
-  mappingMouseVtable[9]=reinterpret_cast<void*>(&KeyboardState);mappingMouseVtable[10]=reinterpret_cast<void*>(&KeyboardData);
-  FakeKeyboard mappingMouse{mappingMouseVtable,{}};
-  for(int button=0;button<3;++button){
-    BeginGamepadKeyboardCapture();
-    for(bool down:{true,false}){DIDEVICEOBJECTDATA event{};event.dwOfs=DIMOFS_BUTTON0+button;event.dwData=down?0x80:0;mappingMouse.events.push_back(event);}
-    CaptureMappingMouse(reinterpret_cast<IDirectInputDevice8A*>(&mappingMouse));
-    check(ConsumeGamepadKeyboardCapture()==pad::MouseLeft+button && mappingMouse.events.empty());
-    DrainGamepadKeyboardCapture(true);
-  }
-  // Drive the actual option actions, including direct mouse and command picking.
-  padInput=0;Action(320);check(GetGamepadOptions().bindings[0]==pad::MouseLeft);
-  Action(321);check(GetGamepadOptions().bindings[0]==pad::MouseRight);
-  Action(322);check(GetGamepadOptions().bindings[0]==pad::MouseMiddle);
-  Action(300);Action(343);auto spellChoices=PadCommands();check(!spellChoices.empty() && GamepadCommandName(spellChoices[0])=="F1");
-  Action(386);spellChoices=PadCommands();check(GamepadCommandName(spellChoices[0])=="Ctrl+F1");
-  Action(4000);check(GetGamepadOptions().bindings[0]==spellChoices[0] && !padPicker);
-  Action(323);check(GetGamepadOptions().bindings[0]==-1);Action(320);
   barEdit=1;float hpWidth=cfg.barWidths[0],manaWidth=cfg.barWidths[1];Action(201);check(cfg.barWidths[0]==hpWidth && cfg.barWidths[1]==manaWidth+4);
   barEdit=3;auto playerWidth=cfg.barWidths[0];Action(201);check(cfg.barWidths[3]==52 && cfg.barWidths[0]==playerWidth);Action(214);check(cfg.npcHpColor!=cfg.hpColor);
   barEdit=2;float manaHeight=cfg.barHeights[1];Action(203);check(cfg.barHeights[1]==manaHeight && cfg.barHeights[2]==5);
@@ -258,8 +228,8 @@ int main() {
     image.write(reinterpret_cast<const char*>(sheet.data()), sheet.size() * sizeof(sheet[0]));
   }
   // Exercise every menu page and the binding picker, device subpage and RPG art.
-  for (int preview=0;preview<18;++preview) {
-  int page=preview<10?preview:preview==10?2:preview>=15?10:7;colorGroup=preview>=15?preview-15:0;padListening=preview==13;padKeyListening=preview==14;if(padListening)BeginGamepadInputCapture();if(padKeyListening){CancelGamepadInputCapture();BeginGamepadKeyboardCapture();}padDevicePage=preview==11;padPicker=preview==12;padCategory=3;padPickerPage=0;padModifiers=pad::Control;
+  for (int preview=0;preview<14;++preview) {
+  int page=preview<10?preview:preview==10?2:9;colorGroup=preview>=11?preview-11:0;
   device->Clear(0, nullptr, D3DCLEAR_TARGET|D3DCLEAR_ZBUFFER, 0xff253544, 1, 0);
   check(SUCCEEDED(device->BeginScene()));
   check(canvas.Init(device, settingsRoot));
@@ -401,7 +371,8 @@ int main() {
   info.biPlanes = 1;
   info.biBitCount = 32;
   info.biCompression = BI_RGB;
-  std::string filename=preview==13?"gusto-hud-map-controller-preview.bmp":preview==14?"gusto-hud-map-keyboard-preview.bmp":preview==10?"gusto-hud-rpg-bars-preview.bmp":preview==11?"gusto-hud-gamepad-device-preview.bmp":preview==12?"gusto-hud-gamepad-picker-preview.bmp":page==0 ? "gusto-hud-preview.bmp" :
+  std::string filename=preview==10?"gusto-hud-rpg-bars-preview.bmp":page==0 ? "gusto-hud-preview.bmp" :
+    "gusto-hud-preview-"+std::to_string(page)+".bmp";
     "gusto-hud-preview-"+std::to_string(page)+".bmp";
   std::ofstream out(filename, std::ios::binary);
   out.write(reinterpret_cast<char *>(&file), sizeof(file));
@@ -460,40 +431,12 @@ int main() {
   std::memcpy(focusedControl.data()+0x50,&typeShift,4);
   std::memcpy(focusedControl.data()+0x54,&typeBlocks,4);
   bool editing=true;
-  check(FocusedWindowEditsText(focusedControl.data(),editing) && !editing && !pad::KeyboardTypingGate(1,editing));
-  runtimeTypes[1]=2;check(FocusedWindowEditsText(focusedControl.data(),editing) && editing && pad::KeyboardTypingGate(1,editing));
+  check(FocusedWindowEditsText(focusedControl.data(),editing) && !editing);
+  runtimeTypes[1]=2;check(FocusedWindowEditsText(focusedControl.data(),editing) && editing);
   runtimeTypes[1]=8;check(FocusedWindowEditsText(focusedControl.data(),editing) && editing);
   typeCount=65;std::memcpy(focusedControl.data()+0x44,&typeCount,4);
   check(!FocusedWindowEditsText(focusedControl.data(),editing));
   check(FocusedWindowEditsText(nullptr,editing) && !editing);
-  // A mouse-capture transfer must not cancel keyboard/controller holds or
-  // the mapping wizard. Actual keyboard focus loss still cancels capture.
-  padKeyListening=true;BeginGamepadKeyboardCapture();
-  ownedLeft=dragging=true;
-  CancelHudInput(WM_CAPTURECHANGED);
-  check(!ownedLeft && !dragging && padKeyListening);
-  FeedGamepadKeyboardCapture('W',true);
-  check(ConsumeGamepadKeyboardCapture()=='W');
-  BeginGamepadKeyboardCapture();padKeyListening=true;
-  CancelHudInput(WM_KILLFOCUS);
-  check(!padKeyListening && ConsumeGamepadKeyboardCapture()==-3);
-  DrainGamepadKeyboardCapture(true);
-  for(int button=0;button<3;++button){
-    padInput=button;padKeyListening=true;menuPage=7;menu=true;
-    BeginGamepadKeyboardCapture();FeedGamepadKeyboardCapture(button==0?VK_LBUTTON:button==1?VK_RBUTTON:VK_MBUTTON,true);
-    device->BeginScene();canvas.Begin();DrawMenu({0,0,900,700,0,1});canvas.Flush();device->EndScene();
-    check(GetGamepadOptions().bindings[button]==pad::MouseLeft+button && !padKeyListening);
-    FeedGamepadKeyboardCapture(button==0?VK_LBUTTON:button==1?VK_RBUTTON:VK_MBUTTON,false);DrainGamepadKeyboardCapture(true);
-  }
-  // Finish the real second-stage UI and verify commit and cancellation.
-  padInput=0;padKeyListening=true;padListening=padPicker=padDevicePage=false;menuPage=7;
-  BeginGamepadKeyboardCapture();FeedGamepadKeyboardCapture(VK_CONTROL,true);FeedGamepadKeyboardCapture('L',true);
-  device->BeginScene();canvas.Begin();buttons.clear();DrawMenu({0,0,900,700,0,1});canvas.Flush();device->EndScene();
-  check(GetGamepadOptions().bindings[0]==(pad::Control|'L') && !padKeyListening && padBindingFeedback.starts_with("Saved:"));
-  padKeyListening=true;BeginGamepadKeyboardCapture();FeedGamepadKeyboardCapture(VK_ESCAPE,true);
-  device->BeginScene();canvas.Begin();buttons.clear();DrawMenu({0,0,900,700,0,1});canvas.Flush();device->EndScene();
-  check(GetGamepadOptions().bindings[0]==(pad::Control|'L') && !padKeyListening);
-  CancelGamepadInputCapture();CancelGamepadKeyboardCapture();DrainGamepadKeyboardCapture(true);padListening=padKeyListening=false;
   hudSpawns.push_back({}); hudSpawns.back().id=777;
   previousHealth.emplace(777,hud::HealthSample{123,50,100});
   hud::FloatEffect oldEffect; oldEffect.target=777; effects.push_back(oldEffect);
@@ -546,5 +489,5 @@ int main() {
   api->Release();
   DestroyWindow(hwnd);
   std::printf(
-      "PASS: independent external map resize/move/pan/zoom/close; DirectInput; profile mana/endurance; settings persistence; eleven D3D9 menu pages; player/pet arrows, resource bars and text rendered/read back\n");
+      "PASS: independent external map resize/move/pan/zoom/close; DirectInput; profile mana/endurance; settings persistence; ten D3D9 menu pages; player/pet arrows, resource bars and text rendered/read back\n");
 }

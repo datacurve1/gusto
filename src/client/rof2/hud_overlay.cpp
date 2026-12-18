@@ -9,7 +9,6 @@
 #include "gusto/client/rof2/hook_utils.hpp"
 #include "gusto/client/rof2/hud_model.hpp"
 #include "gusto/client/rof2/life_fx.hpp"
-#include "gusto/client/rof2/gamepad.hpp"
 #include "gusto/client/rof2/named_pipe.hpp"
 #include "gusto/client/rof2/hud_external_map.hpp"
 #include "gusto/client/rof2/nameplate_hooks.hpp"
@@ -168,24 +167,7 @@ struct HitLink { std::uint32_t other=0; ULONGLONG born=0; };
 std::unordered_map<std::uint32_t,HitLink> lastAttackerByVictim,lastVictimByAttacker;
 std::unordered_map<std::uint32_t, hud::HealthSample> previousHealth;
 ULONGLONG spawnTick = 0;
-int menuPage = 0, padInput=0,barEdit=0,padCategory=0,padPickerPage=0,padModifiers=0,colorGroup=0;
-bool padPicker=false,padDevicePage=false,padListening=false,padKeyListening=false;
-std::string padBindingFeedback;
-std::vector<int> PadCommands(){
- if(padCategory==6)return {pad::MouseLeft,pad::MouseRight,pad::MouseMiddle,-1};
- std::vector<int> result;
- for(int key=8;key<255;++key){
-  if(!pad::KeyBinding(key))continue;
-  if(padCategory==1 && !(key>='A'&&key<='Z'))continue;
-  if(padCategory==2 && !(key>='0'&&key<='9'))continue;
-  if(padCategory==3 && !(key>=VK_F1&&key<=VK_F24))continue;
-  if(padCategory==4 && !(key<=VK_DELETE || key==VK_NUMLOCK || key==VK_SCROLL))continue;
-  if(padCategory==5 && !(key>=VK_NUMPAD0&&key<=VK_DIVIDE))continue;
-  result.push_back(key|padModifiers);
- }
- return result;
-}
-
+int menuPage = 0,barEdit=0,colorGroup=0;
 constexpr std::uint32_t barColors[]={0xff35d85b,0xff468dff,0xffffd45e,0xffffffff,0xffff8024,0xffff70c9,0xffb68bff,0xffff5555,0xff55ddd0};
 const char* barColorNames[]={"Green","Blue","Gold","White","Orange","Pink","Purple","Red","Teal"};
 int BarColorIndex(std::uint32_t color){for(int i=0;i<9;++i)if(barColors[i]==color)return i;return -1;}
@@ -206,8 +188,6 @@ using WheelFn = void(__cdecl *)(int);
 using CameraFn = void(__thiscall *)(void *);
 using ProcessMouseFn = void(__cdecl *)();
 ProcessMouseFn originalProcessMouse = nullptr;
-using ProcessKeyboardFn=int(__cdecl*)();
-ProcessKeyboardFn originalProcessKeyboard=nullptr;
 MouseFn originalLeftDown = nullptr, originalRightDown = nullptr;
 bool flushNativeMouse = false;
 std::atomic_bool worldLeftHeld{false}, worldRightHeld{false};
@@ -302,7 +282,6 @@ void Save() {
     section += key; section += L"="; section += std::to_wstring(value);
     section.push_back(L'\0');
   };
-  SaveGamepad(settingsPath.c_str());
   SavePipes(settingsPath.c_str());
   SetLifeOptions(cfg.life);
   put(L"DeathNPC",cfg.life.npc);put(L"DeathPlayer",cfg.life.player);put(L"FeignJester",cfg.life.feign);put(L"FeignLaugh",cfg.life.laugh);
@@ -426,7 +405,6 @@ void Load() {
     return b[0] && end != b && !*end && std::isfinite(f) ? std::clamp(f, lo, hi)
                                                          : fallback;
   };
-  LoadGamepad(settingsPath.c_str());
   LoadPipes(settingsPath.c_str());
   cfg.life.npcColor=0xff000000u|(get(L"GhostNPCColor",0xffffff)&0xffffffu);
   cfg.life.playerColor=0xff000000u|(get(L"GhostPlayerColor",0xff8024)&0xffffffu);
@@ -1075,14 +1053,10 @@ void CycleRingTexture(int dir);
 void Action(int a) {
   auto names=GetNameplateOptions();
   auto tags=GetTagDisplayOptions();
-  if(a>=1800 && a<1800+pad::Count){padInput=a-1800;return;}
   if(a>=6000 && a<7000){const int idx=a-6000;const auto& roster=RaidRoster();if(idx>=0&&idx<int(roster.size())){std::string cmd="/target "+roster[idx].name;SubmitHudCommand(cmd.c_str());}return;}
-  if(a>=4000 && a<4012 && padPicker){auto list=PadCommands();auto index=padPickerPage*12+(a-4000);if(index<int(list.size())){auto options=GetGamepadOptions();ReleaseGamepad(InGame());options.bindings[padInput]=list[index];SetGamepadOptions(options);padPicker=false;Save();}return;}
-  if(a>=340 && a<=346){padCategory=a-340;padPickerPage=0;return;}
 
   if(a==140){menuPage=8;return;}
   if(a==141){menuPage=9;return;}
-  if(a==142){menuPage=10;return;}
   if (a>=100 && a<108) { menuPage=a-100; return; }
   if(a==500||a==501){colorGroup=(colorGroup+(a==500?2:1))%3;return;}
   if(a==595){SetNameplatePalettes(hud::DefaultNameplatePalettes());Save();return;}
@@ -1103,7 +1077,7 @@ void Action(int a) {
     cfg.zoom = std::min(4, cfg.zoom + 1);
     break;
   case 3:
-    menu = !menu;if(!menu){CancelGamepadInputCapture();CancelGamepadKeyboardCapture();padListening=padKeyListening=padPicker=false;}
+    menu = !menu;
     break;
   case 4:
     cfg.minimap = !cfg.minimap;
@@ -1266,53 +1240,15 @@ void Action(int a) {
   case 89:cfg.life.jesterScale=std::min(5.f,cfg.life.jesterScale+.1f);break;
   case 92:case 93:cfg.life.npcColor=ghostPalette[(GhostColorIndex(cfg.life.npcColor)+(a==92?7:1))%8];break;
   case 94:case 95:cfg.life.playerColor=ghostPalette[(GhostColorIndex(cfg.life.playerColor)+(a==94?7:1))%8];break;
-  case 108:case 109:case 110:case 111:case 112:case 113:case 114:case 115:case 116:case 117:case 118:case 119:{
-    auto options=GetGamepadOptions();
-    if(a==108)options.enabled=!options.enabled;
-    if(a==109 || a==110)options.slot=(options.slot+(a==109?15:1))%16;
-    if(a==111 || a==112)options.deadzone=std::clamp(options.deadzone+(a==111?-.05f:.05f),.1f,.85f);
-    if(a==113 || a==114)padInput=(padInput+(a==113?pad::Count-1:1))%pad::Count;
-    if(a==115 || a==116)options.bindings[padInput]=CycleGamepadCommand(options.bindings[padInput],a==115?-1:1);
-    if(a==117)options.bindings[padInput]=-1;
-    if(a==118){ReleaseGamepad(InGame());options.bindings=pad::Options{}.bindings;}
-    if(a==119)ReleaseGamepad(InGame());
-    SetGamepadOptions(options);break;
-  }
-  case 120:case 121:case 122:case 123:case 124:{
-    auto options=GetGamepadOptions();
-    if(a==120 || a==121)options.mouseStick=(options.mouseStick+(a==120?2:1))%3;
-    if(a==122 || a==123)options.mouseSpeed=std::clamp(options.mouseSpeed+(a==122?-100.f:100.f),100.f,2400.f);
-    if(a==124)options.invertMouseY=!options.invertMouseY;
-    ReleaseGamepad(InGame());SetGamepadOptions(options);break;
-  }
   case 130:case 131:case 132:case 133:case 134:{
     auto options=GetPipeOptions();if(a==130)options.enabled=!options.enabled;if(a==131)options.verbose=!options.verbose;if(a==134)options.zealAlias=!options.zealAlias;
     if(a==132 || a==133)options.delay=std::clamp(options.delay+(a==132?-25:25),25,5000);
     SetPipeOptions(options);break;
   }
-  case 144:case 145:case 146:case 147:case 148:case 149:{
-    auto options=GetGamepadOptions();
-    if(a==144 || a==145)options.backend=(options.backend+(a==144?2:1))%3;
-    if(a==146 || a==147)options.joystickLayout=(options.joystickLayout+(a==146?2:1))%3;
-    if((a==148 || a==149) && padInput<16){auto& b=options.joystickButtons[padInput];b+=a==148?-1:1;if(b>31)b=-1;if(b< -1)b=31;}
-    ReleaseGamepad(InGame());SetGamepadOptions(options);break;
-  }
   case 210:case 211:barEdit=(barEdit+(a==210?3:1))%4;break;
   case 213:case 214:cfg.npcHpColor=barColors[(std::max(0,BarColorIndex(cfg.npcHpColor))+(a==213?8:1))%9];break;
   case 212:cfg.barRpg=!cfg.barRpg;break;
   case 215:cfg.playerBarsOverlay=!cfg.playerBarsOverlay;break;
-  case 300:padPicker=true;padPickerPage=0;padCategory=1;padModifiers=GetGamepadOptions().bindings[padInput]<pad::MouseLeft?std::max(0,GetGamepadOptions().bindings[padInput])&0x700:0;break;
-  case 386:case 387:case 388:padModifiers^=a==386?pad::Control:a==387?pad::Alt:pad::Shift;padPickerPage=0;break;
-  case 301:padPicker=false;break;
-  case 302:padPickerPage=std::max(0,padPickerPage-1);break;
-  case 303:padPickerPage=std::min(int(PadCommands().size()+11)/12-1,padPickerPage+1);break;
-  case 310:CancelGamepadKeyboardCapture();padListening=true;padKeyListening=false;padBindingFeedback.clear();BeginGamepadInputCapture();break;
-  case 311:CancelGamepadInputCapture();CancelGamepadKeyboardCapture();padListening=padKeyListening=false;padBindingFeedback="Mapping cancelled; old binding kept.";break;
-  case 330:padDevicePage=true;padPicker=false;break;
-  case 331:padDevicePage=false;break;
-  case 320:case 321:case 322:case 323:{
-    auto options=GetGamepadOptions();ReleaseGamepad(InGame());options.bindings[padInput]=a==323?-1:pad::MouseLeft+(a-320);SetGamepadOptions(options);break;
-  }
   case 200:case 201:cfg.barWidths[barEdit]=std::clamp(cfg.barWidths[barEdit]+(a==200?-4.f:4.f),24.f,160.f);break;
   case 202:case 203:cfg.barHeights[barEdit]=std::clamp(cfg.barHeights[barEdit]+(a==202?-1.f:1.f),2.f,16.f);break;
   case 204:case 205:case 206:case 207:case 208:case 209:{
@@ -1347,9 +1283,6 @@ void Action(int a) {
 void CancelHudInput(UINT message) {
   // Losing mouse capture is independent of keyboard focus. EQ can transfer
   // capture during ordinary play without releasing a held movement key.
-  if(message!=WM_CAPTURECHANGED){
-    ReleaseGamepad(InGame());CancelGamepadKeyboardCapture();CancelGamepadInputCapture();padListening=padKeyListening=false;
-  }
   if (arrowSliding) {arrowSliding=false;Save();}
   mapGesture.Cancel();
   dragging = ownedLeft = ownedRight = false;
@@ -1394,20 +1327,7 @@ LRESULT CALLBACK HudWndProc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp) {
       mouse = p;
     }
     float x = needsPoint ? float(p.x) : 0, y = needsPoint ? float(p.y) : 0;
-    const bool kbCapture=GamepadKeyboardCaptureBlocking();
-    const bool mappingMouse=kbCapture &&
-      (message==WM_LBUTTONDOWN||message==WM_LBUTTONUP||message==WM_LBUTTONDBLCLK||
-       message==WM_RBUTTONDOWN||message==WM_RBUTTONUP||message==WM_RBUTTONDBLCLK||
-       message==WM_MBUTTONDOWN||message==WM_MBUTTONUP||message==WM_MBUTTONDBLCLK);
-    if(mappingMouse){
-      const int key=(message==WM_LBUTTONDOWN||message==WM_LBUTTONUP||message==WM_LBUTTONDBLCLK)?VK_LBUTTON:
-        (message==WM_RBUTTONDOWN||message==WM_RBUTTONUP||message==WM_RBUTTONDBLCLK)?VK_RBUTTON:VK_MBUTTON;
-      FeedGamepadKeyboardCapture(key,message!=WM_LBUTTONUP&&message!=WM_RBUTTONUP&&message!=WM_MBUTTONUP);consumed=true;
-    } else if(kbCapture && (message==WM_KEYDOWN||message==WM_SYSKEYDOWN||message==WM_KEYUP||message==WM_SYSKEYUP)){
-      FeedGamepadKeyboardCapture(int(wp),message==WM_KEYDOWN||message==WM_SYSKEYDOWN);consumed=true;
-    } else if(kbCapture && (message==WM_CHAR||message==WM_SYSCHAR)){
-      consumed=true;
-    } else if (message == WM_SETCURSOR && LOWORD(lp)==HTCLIENT && OwnedPoint(x,y)) {
+    if (message == WM_SETCURSOR && LOWORD(lp)==HTCLIENT && OwnedPoint(x,y)) {
       arrowCursor=true;
       consumed=true;
     } else if (message == WM_MOUSEWHEEL) {
@@ -1473,10 +1393,8 @@ LRESULT CALLBACK HudWndProc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp) {
       ownedRight = false;
       blockRightUntil = GetTickCount64() + 250;
       consumed = true;
-    } else if(message==WM_KEYDOWN && wp==VK_ESCAPE && menu && padPicker){
-      padPicker=false;consumed=true;
     } else if (message == WM_KEYDOWN && wp == VK_ESCAPE && (menu || fullMap)) {
-      menu = false;CancelGamepadInputCapture();CancelGamepadKeyboardCapture();padListening=padKeyListening=padPicker=false;
+      menu = false;
       fullMap = false;
       mapGesture.Cancel();
       dragging=false; capture=-1;
@@ -2584,12 +2502,12 @@ void DrawMenu(const D3DVIEWPORT9 &view) {
   canvas.Text(x+menuW-24*s,y+10*s,"X",Danger,1,s);
   buttons.push_back({x+menuW-36*s,y,36*s,36*s,3});
   y+=40*s;
-  const char* pages[]={"Map","Combat","Bars","Nameplates","Camera","Tags","Death / FD","Gamepad","Pipes","Chat","Colors"};
-  for (int i=0;i<11;++i) {
+  const char* pages[]={"Map","Combat","Bars","Nameplates","Camera","Tags","Death / FD","Pipes","Chat","Colors"};
+  for (int i=0;i<10;++i) {
     float bx=x+10*s+(i%4)*90*s,by=y+(i/4)*29*s;
     canvas.Rect(bx,by,86*s,25*s,menuPage==i?0xff2b4059:0xff202936);
     canvas.Text(bx+6*s,by+5*s,pages[i],menuPage==i?Accent:TextColor,0,s);
-    buttons.push_back({bx,by,86*s,25*s,i==8?140:i==9?141:i==10?142:100+i});
+    buttons.push_back({bx,by,86*s,25*s,i==8?140:i==9?141:100+i});
   }
   y+=100*s;
   auto row=[&](const char* label,bool on,int action) {
@@ -2650,7 +2568,7 @@ void DrawMenu(const D3DVIEWPORT9 &view) {
     header("Overlays");
     row("Target-of-target bar",cfg.assistBar,150); row("Raid HP bars",cfg.raidBars,151);
     row("Raid bars: show all",cfg.raidOptions.showAll,152); row("Raid bars: group order",cfg.raidOptions.byGroup,153);
-  } else if (menuPage==9) {
+  } else if (menuPage==8) {
     header("Chat display");
     adjust(std::string("Chat timestamps: ")+(cfg.chatTimestamps==0?"off":cfg.chatTimestamps==1?"long":cfg.chatTimestamps==2?"short":"short+secs"),157,158);
     adjust(std::string("Abbreviated chat: ")+(cfg.abbrevChat==0?"off":cfg.abbrevChat==1?"chat only":"chat+log"),160,161);
@@ -2724,68 +2642,7 @@ void DrawMenu(const D3DVIEWPORT9 &view) {
     adjust("Maximum distance: "+std::to_string(int(cfg.life.range)),90,91);
     adjust(std::string("NPC color: ")+ghostColorNames[GhostColorIndex(cfg.life.npcColor)],92,93);
     adjust(std::string("Player color: ")+ghostColorNames[GhostColorIndex(cfg.life.playerColor)],94,95);
-  } else if(menuPage==7) {
-    if(padListening){int captured=ConsumeGamepadInputCapture();if(captured>=0){padInput=captured;padListening=false;padKeyListening=true;BeginGamepadKeyboardCapture();}}
-    if(padKeyListening){int key=ConsumeGamepadKeyboardCapture();if(key>=0){auto changed=GetGamepadOptions();changed.bindings[padInput]=key;SetGamepadOptions(changed);padKeyListening=false;padBindingFeedback="Saved: "+std::string(GamepadInputName(padInput))+" -> "+GamepadCommandName(key);Save();}else if(key==-3){padKeyListening=false;padBindingFeedback="Mapping cancelled; old binding kept.";}}
-    auto options=GetGamepadOptions();
-    if(padPicker){
-      canvas.Text(x+14*s,y,std::string("Assign: ")+GamepadInputName(padInput),Accent,0,s);y+=25*s;
-      const char* categories[]={"All","Letters","Digits","F-keys","Nav","NumPad","Mouse"};
-      for(int i=0;i<7;++i){float xx=x+10*s+i*51*s;canvas.Rect(xx,y,49*s,24*s,i==padCategory?0xff2b4059:0xff202936);canvas.Text(xx+3*s,y+4*s,categories[i],TextColor,0,s);buttons.push_back({xx,y,49*s,24*s,340+i});}y+=30*s;
-      const char* modifiers[]={"Ctrl","Alt","Shift"};const int masks[]={pad::Control,pad::Alt,pad::Shift};
-      for(int i=0;i<3;++i){float xx=x+10*s+i*120*s;canvas.Rect(xx,y,116*s,23*s,padModifiers&masks[i]?0xff2b4059:0xff202936);canvas.Text(xx+8*s,y+4*s,modifiers[i],TextColor,0,s);buttons.push_back({xx,y,116*s,23*s,386+i});}y+=29*s;
-      auto commands=PadCommands();int pages=std::max(1,int(commands.size()+11)/12);padPickerPage=std::clamp(padPickerPage,0,pages-1);
-      adjust("Page "+std::to_string(padPickerPage+1)+" / "+std::to_string(pages),302,303);
-      for(int i=0;i<12;++i){int index=padPickerPage*12+i;if(index>=int(commands.size()))break;auto label=GamepadCommandName(commands[index]);if(label.size()>42)label=label.substr(0,39)+"...";action(label.c_str(),4000+i);}
-      action("Cancel / back to controller bindings",301);
-      return;
-    }
-    if(padListening || padKeyListening){
-      canvas.Text(x+14*s,y,"Map controller input to a key or mouse click",Accent,1,s);y+=35*s;
-      canvas.Text(x+14*s,y,padListening?"1. Press a button on the controller":"1. Controller: "+std::string(GamepadInputName(padInput)),TextColor,0,s);y+=30*s;
-      canvas.Text(x+14*s,y,padKeyListening?"2. Press a key or click left / right / middle":"2. Then press a key or mouse button",Accent,0,s);y+=27*s;
-      canvas.Text(x+14*s,y,"Ctrl / Alt / Shift shortcuts are supported.",TextColor,0,s);y+=24*s;
-      canvas.Text(x+14*s,y,"Release the captured key or click before playing.",TextColor,0,s);y+=30*s;
-      if(padKeyListening)canvas.Text(x+14*s,y,"Press Escape to cancel mapping.",Accent,0,s);
-      else action("Cancel mapping (or press Escape)",311);
-      return;
-    }
-    row("Enable gamepad",options.enabled,108);
-    canvas.Text(x+14*s,y,GamepadStatus(),TextColor,0,s);y+=24*s;
-    action(padDevicePage?"Back to button bindings":"Controller / stick / mouse settings",padDevicePage?331:330);
-    adjust(std::string("Selected input: ")+GamepadInputName(padInput),113,114);
-    if(padDevicePage){
-      const char* backends[]={"Auto","XInput","Generic joystick"};adjust(std::string("Backend: ")+backends[options.backend],144,145);
-      adjust("Controller slot: "+std::to_string(options.slot+1),109,110);
-      adjust("Stick dead zone: "+std::to_string(int(options.deadzone*100+.5f))+"%",111,112);
-      const char* sticks[]={"Off","Left stick","Right stick"};adjust(std::string("Mouse stick: ")+sticks[options.mouseStick],120,121);
-      adjust("Mouse speed (px/s): "+std::to_string(int(options.mouseSpeed)),122,123);row("Invert mouse Y",options.invertMouseY,124);
-      const char* layouts[]={"Z/R sticks","U/R + Z trigger","Z/R + U/V triggers"};adjust(std::string("Joystick axes: ")+layouts[options.joystickLayout],146,147);
-      if(padInput<16)adjust("Joystick button: "+(options.joystickButtons[padInput]<0?std::string("POV / none"):std::to_string(options.joystickButtons[padInput]+1)),148,149);
-    }else{
-      // Clickable binding list: click a row to select that input.
-      const float listX=x+10*s, colW2=(menuW-20*s)/2;
-      for(int i=0;i<pad::Count;++i){
-        const float bx=listX+(i>=12?colW2:0), by=y+float(i%12)*16*s;
-        const bool sel=i==padInput;
-        if(sel)canvas.Rect(bx,by,colW2-4*s,14*s,0xff2b4059);
-        std::string label=std::string(GamepadInputName(i))+": "+GamepadCommandName(options.bindings[i]);
-        label=canvas.Fit(label,colW2-12*s,0,s);
-        canvas.Text(bx+3*s,by+2*s,label,sel?Accent:TextColor,0,s);
-        buttons.push_back({bx,by,colW2-4*s,15*s,1800+i});
-      }
-      y+=12*16*s+6*s;
-      action("Map: press controller, then keyboard key...",310);
-      auto command=GamepadCommandName(options.bindings[padInput]);if(command.size()>38)command=command.substr(0,35)+"...";
-      canvas.Text(x+14*s,y,"Assigned: "+command,TextColor,0,s);y+=25*s;
-      action("Choose keyboard key / shortcut...",300);
-      action("Assign LEFT mouse click",320);action("Assign RIGHT mouse click",321);action("Assign MIDDLE mouse click",322);action("Unbind selected input",323);
-      action("Restore default keyboard bindings",118);action("Release held controls",119);
-      if(!padBindingFeedback.empty()){canvas.Text(x+14*s,y,padBindingFeedback.substr(0,46),Accent,0,s);y+=22*s;}
-      const bool mouseDirection=options.mouseStick && padInput>=16+(options.mouseStick-1)*4 && padInput<20+(options.mouseStick-1)*4;
-      canvas.Text(x+14*s,y+8*s,mouseDirection?"Direction is owned by mouse stick settings.":"Match these keys in EverQuest Options / Keys.",TextColor,0,s);
-    }
-  } else if(menuPage==8){
+  } else if(menuPage==7){
     auto pipes=GetPipeOptions();row("Named pipes (Zeal data protocol)",pipes.enabled,130);
     row("Verbose group / raid data",pipes.verbose,131);
     row("Zeal endpoint compatibility",pipes.zealAlias,134);
@@ -2794,7 +2651,7 @@ void DrawMenu(const D3DVIEWPORT9 &view) {
     canvas.Text(x+14*s,y+32*s,"Zeal endpoint: zeal_<game process ID>",TextColor,0,s);
     canvas.Text(x+14*s,y+60*s,"/gusto pipes status shows connected readers.",TextColor,0,s);
     canvas.Text(x+14*s,y+82*s,"/pipe <text> sends a custom JSON message.",TextColor,0,s);
-  } else if(menuPage==10){
+  } else if(menuPage==9){
     // Colors: every Gusto-specific nameplate tint. Sub-grouped so all
     // 35 slots fit the menu; each row shows a live swatch and cycles
     // through the shared palette (bar + Zeal default colors).
@@ -3364,25 +3221,6 @@ bool OwnNativeMouse() {
   return OwnedPoint(float(point.x),float(point.y)) || ownedLeft || ownedRight || dragging ||
     GetTickCount64()<blockLeftUntil || GetTickCount64()<blockRightUntil;
 }
-void CaptureKeyboardDevice(IDirectInputDevice8A* device){
- if(!device)return;device->Acquire();DIDEVICEOBJECTDATA events[64];
- for(int batch=0;batch<4;++batch){DWORD count=64;auto hr=device->GetDeviceData(sizeof(DIDEVICEOBJECTDATA),events,&count,0);if(FAILED(hr))return;
-  for(DWORD i=0;i<count;++i){unsigned scan=events[i].dwOfs&255;bool down=(events[i].dwData&0x80)!=0;
-   UINT nativeScan=(scan&0x80)?0xe000u|(scan&0x7f):scan;
-   int vk=int(pad::KeyFromDirectInputScan(scan,MapVirtualKeyW(nativeScan,MAPVK_VSC_TO_VK_EX)));if(vk)FeedGamepadKeyboardCapture(vk,down);
-   if(!down)ReleaseNativePhysicalKey(scan);
-  }
-  if(count<64)break;
- }
- BYTE state[256]{};
- if(SUCCEEDED(device->GetDeviceState(sizeof(state),state))){bool held=false;for(BYTE key:state)held=held||bool(key&0x80);DrainGamepadKeyboardCapture(!held);}
-}
-int __cdecl ProcessKeyboardHook(){
- if(GamepadKeyboardCaptureBlocking() && InGame() && window && GetForegroundWindow()==window){
-  auto* device=static_cast<IDirectInputDevice8A*>(Global({0xe67b4c,addresses::Storage::PointerStorage}));CaptureKeyboardDevice(device);return 1;
- }
- return originalProcessKeyboard?originalProcessKeyboard():1;
-}
 bool FocusedWindowEditsText(void* focusedWindow,bool& editing){
  editing=false;if(!focusedWindow)return true;
  // RoF2 CXWnd::IsType (0x868e10): ArrayClass2 runtime types at +0x44.
@@ -3706,48 +3544,8 @@ std::string TargetRingCommand(const std::vector<std::string>& args){
   }
   return "Usage: targetring [on|off|toggle|status|indicator|style classic|dashed|arrows|dots|double|texture <name>|textures|size 1-40|inner <pct>|transparency 0-1|cone|targetcolor|matchheading|disableself|flash <speed>]";
 }
-void PollHudGamepad(){
-  // PollGamepad itself throttles hardware polls to 16ms; skip its
-  // chat/focus pre-reads on the redundant second call per frame too.
-  // With the feature off (the common case) those pre-reads are pure cost
-  // on a dual-core machine, so skip them entirely until it is enabled or
-  // held input needs releasing.
-  static ULONGLONG lastPollHud=0;
-  const auto pollNow=GetTickCount64();
-  if(lastPollHud&&pollNow-lastPollHud<ULONGLONG(Tuning().gamepadPollMs))return;
-  lastPollHud=pollNow;
-  if(!GamepadPollActive())return;
-  bool chat=true;int chatMode=0;void* manager=nullptr;void* focusedWindow=nullptr;
-  const bool ready=InGame() && Global(LocalPC)!=nullptr;
-  // Native GetFocusWnd (0x875eb0) reads +0x64. ManagerMode +0xa4 is
-  // set to 20 by HandleKeyboardMsg for ordinary movement key-downs too.
-  if(Read(reinterpret_cast<void*>(VA(0xddf66c)),0,chatMode) &&
-     Read(reinterpret_cast<void*>(VA(0x15d3d00)),0,manager) && Read(manager,0x64,focusedWindow)){
-    bool editing=false;
-    if(FocusedWindowEditsText(focusedWindow,editing))chat=pad::KeyboardTypingGate(chatMode,editing);
-  }
-  const bool foreground=window && GetForegroundWindow()==window;
-  const unsigned gateReasons=(!ready?1u:0u)|(!window?2u:0u)|(!foreground?4u:0u)|(menu?8u:0u)|(chat?16u:0u);
-  PollGamepad(!gateReasons,ready,window,ready && foreground,gateReasons);
-}
-void CaptureMappingMouse(IDirectInputDevice8A* device){
- if(!device)return;device->Acquire();DIDEVICEOBJECTDATA events[64]{};
- const int keys[]={VK_LBUTTON,VK_RBUTTON,VK_MBUTTON};
- for(int batch=0;batch<4;++batch){DWORD count=64;
-  if(FAILED(device->GetDeviceData(sizeof(DIDEVICEOBJECTDATA),events,&count,0)))return;
-  for(DWORD i=0;i<count;++i)if(events[i].dwOfs>=DIMOFS_BUTTON0 && events[i].dwOfs<=DIMOFS_BUTTON2)
-   FeedGamepadKeyboardCapture(keys[events[i].dwOfs-DIMOFS_BUTTON0],(events[i].dwData&0x80)!=0);
-  if(count<64)break;
- }
- DIMOUSESTATE2 state{};
- if(SUCCEEDED(device->GetDeviceState(sizeof(state),&state)))
-  for(int i=0;i<3;++i)if(!(state.rgbButtons[i]&0x80))FeedGamepadKeyboardCapture(keys[i],false);
-}
 void __cdecl ProcessMouseHook() {
-  PollHudGamepad();
-  const bool mapping=GamepadKeyboardCaptureBlocking() && InGame() && window && GetForegroundWindow()==window;
-  if(mapping)CaptureMappingMouse(static_cast<IDirectInputDevice8A*>(Global({0xe67b50,addresses::Storage::PointerStorage})));
-  const bool blocked=mapping||OwnNativeMouse();
+  const bool blocked=OwnNativeMouse();
   if (blocked || flushNativeMouse) {
     auto *device=static_cast<IDirectInputDevice8A*>(Global(
       {0xe67b50,addresses::Storage::PointerStorage}));
@@ -3883,7 +3681,6 @@ bool InstallHudHooks(HMODULE module, const ValidatedClient &validation) {
   token = validation;
   InitializePipes(game,token);
   Load();
-  InitializeGamepad(game,token);
   LoadSkeletonLaugh();
   float zoom = 0;
   if (!Read(reinterpret_cast<void *>(VA(0x9d0de4)), 0, zoom) || zoom != 53) {
@@ -3891,7 +3688,6 @@ bool InstallHudHooks(HMODULE module, const ValidatedClient &validation) {
     return false;
   }
   originalMaxZoom = lastMaxZoom = zoom;
-  constexpr BYTE keyboardBytes[]={0x81,0xec,0x88,0x02,0,0};
   constexpr BYTE input[]={0x83,0xec,0x14,0xa1,0xcc,0x7c,0xe6,0};
   constexpr BYTE leftDown[]={0xa0,0x02,0xf7,0xdd,0};
   constexpr BYTE rightDown[]={0x83,0xec,0x08,0x81,0x3d,0x8c,0x7b,0xe6,0,0xdd,0xdd,0xdd,0xdd};
@@ -3900,14 +3696,6 @@ bool InstallHudHooks(HMODULE module, const ValidatedClient &validation) {
   constexpr BYTE right[] = {0x81, 0xec, 0x54, 3, 0, 0};
   constexpr BYTE wheel[] = {0xff, 0x15, 0x30, 3, 0x9c, 0};
   bool ok = true;
-  if(!originalProcessKeyboard){
-    bool installed=InstallDetour(game,token,0x5fda30,keyboardBytes,sizeof(keyboardBytes),reinterpret_cast<void*>(&ProcessKeyboardHook),reinterpret_cast<void**>(&originalProcessKeyboard));
-    if(!installed){std::array<BYTE,5> entry{};auto address=VA(0x5fda30,5);
-      if(address && Read(reinterpret_cast<void*>(address),0,entry) && entry[0]==0xe9)
-        installed=InstallDetour(game,token,0x5fda30,entry.data(),entry.size(),reinterpret_cast<void*>(&ProcessKeyboardHook),reinterpret_cast<void**>(&originalProcessKeyboard));
-    }
-    ok=installed&&ok;
-  }
   if (!originalProcessMouse){
     bool installed=InstallDetour(game,token,0x539e60,input,sizeof(input),reinterpret_cast<void*>(&ProcessMouseHook),reinterpret_cast<void**>(&originalProcessMouse));
     if(!installed){std::array<BYTE,5> entry{};auto address=VA(0x539e60,5);if(address&&Read(reinterpret_cast<void*>(address),0,entry)&&entry[0]==0xe9)installed=InstallDetour(game,token,0x539e60,entry.data(),entry.size(),reinterpret_cast<void*>(&ProcessMouseHook),reinterpret_cast<void**>(&originalProcessMouse));}
@@ -4017,7 +3805,6 @@ void DrawHudOverlay(IDirect3DDevice9 *device, void *render) {
   TickInstanceGate();
   if (!InGame() || !device)
     return;
-  PollHudGamepad();
   TickNameplateOptions();
   Guard guard;
   ++hudFrames;
@@ -4136,9 +3923,7 @@ void RemoveHudSpawn(std::uint32_t id,void* object) {
   std::erase_if(effects,[&](const auto& e){ return e.target==id; });
 }
 void ResetHudState() {
-  CancelGamepadInputCapture();CancelGamepadKeyboardCapture();padListening=padKeyListening=padPicker=false;
   ShutdownPipes();
-  ReleaseGamepad(InGame());
   Guard guard;
   ResetLifeEffects();lifeViewerValid=false;
   effects.clear(); lastAttackerByVictim.clear(); lastVictimByAttacker.clear();
@@ -4166,7 +3951,6 @@ void ResetHudState() {
 }
 void ShutdownHudOverlay() {
   ShutdownPipes();
-  ReleaseGamepad(InGame());
   CloseExternalMap();
   Guard guard;
   ResetLifeEffects();
@@ -4710,23 +4494,6 @@ bool HandleHudCommand(std::string_view text, std::string &reply) {
     return true;
   }
   if(root && sub=="bank") { reply=BankExpansionStatus(); return true; }
-  if(root && sub=="gamepad") {
-    if(!initialized){reply="Gusto HUD hooks unavailable for this client.";return true;}
-    Guard guard;auto options=GetGamepadOptions();
-    if(value.empty()){menu=true;menuPage=7;return true;}
-    if(value=="status"){reply=GamepadStatus()+"; "+GamepadKeyboardStatus();return true;}
-    if(value=="on" || value=="off")options.enabled=value=="on";
-    else if(value=="bind") {
-      int index=0;std::string name,extra;input>>index>>name;
-      int binding=ParseGamepadBinding(name);
-      if(index<1 || index>pad::Count || binding==-2 || (input>>extra)){
-        reply="Use /gusto gamepad bind <input 1-24> <key, Ctrl+key, MOUSE_LEFT or UNBOUND>.";return true;
-      }
-      options.bindings[index-1]=binding;
-      reply=std::string(GamepadInputName(index-1))+" -> "+GamepadCommandName(binding);
-    } else {reply="Use /gusto gamepad [on|off|bind <input 1-24> <KEY>].";return true;}
-    ReleaseGamepad(InGame());SetGamepadOptions(options);Save();return true;
-  }
   bool mapCmd = cmd == "/map" || cmd == "/minimap" ||
                 (root && (sub == "map" || sub == "minimap"));
   bool floatCmd = cmd == "/fcd" || (root && sub == "floating");
@@ -4761,7 +4528,7 @@ bool HandleHudCommand(std::string_view text, std::string &reply) {
     reply = "Gusto HUD: frames=" + std::to_string(hudFrames.load()) +
             ", map lines=" + std::to_string(map.lines.size()) +
             ", effects=" + std::to_string(effects.size()) +
-            ", gamepad=" + GamepadStatus() + ", death/FD=" + std::to_string(LifeEffectCount()) + ", laugh=" + std::to_string(skeletonLaughId) +
+            ", death/FD=" + std::to_string(LifeEffectCount()) + ", laugh=" + std::to_string(skeletonLaughId) +
             ", spawns=" + std::to_string(hudSpawns.size()) +
             ", perf=" + std::string(Tuning().lowSpec?"low-spec":"full") +
             ", cores=" + std::to_string(DetectedCores()) +

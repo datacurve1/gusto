@@ -204,7 +204,6 @@ struct PerfTuning {
   int spawnRefreshMs = 100;
   int externalMapPublishMs = 100;
   int externalMapPaintMs = 100;
-  int gamepadPollMs = 16;
   int circleSegments = 96;
   int mapPosStepDivisor = 150;
 };

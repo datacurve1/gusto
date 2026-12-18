@@ -169,21 +169,21 @@ int main() {
   const auto lowTuning = TuningForCores(2, 0);
   Check(lowTuning.lowSpec && lowTuning.maxBarStacks == 16 &&
             lowTuning.npcBarRange == 50.f && lowTuning.spawnRefreshMs == 200 &&
-            lowTuning.gamepadPollMs > 16 && lowTuning.circleSegments < 96,
+            lowTuning.circleSegments < 96,
         "dual-core machines get the low-spec tuning");
   Check(TuningForCores(1, 0).lowSpec && !TuningForCores(3, 0).lowSpec &&
             !TuningForCores(8, 0).lowSpec && !TuningForCores(0, 0).lowSpec,
         "low-spec applies at one or two cores only");
   const auto ultraTuning = TuningForCores(1, 0);
   Check(ultraTuning.maxBarStacks == 8 && ultraTuning.npcBarRange == 40.f &&
-            ultraTuning.spawnRefreshMs == 300 && ultraTuning.gamepadPollMs == 50 &&
+            ultraTuning.spawnRefreshMs == 300 &&
             ultraTuning.circleSegments == 24 && ultraTuning.mapPosStepDivisor == 75 &&
             lowTuning.mapPosStepDivisor == 150,
         "single-core machines get the ultra-low tuning");
   const auto fullTuning = TuningForCores(8, 0);
   Check(!fullTuning.lowSpec && fullTuning.maxBarStacks == 0 &&
             fullTuning.npcBarRange == 0 && fullTuning.spawnRefreshMs == 100 &&
-            fullTuning.gamepadPollMs == 16 && fullTuning.circleSegments == 96,
+            fullTuning.circleSegments == 96,
         "full tuning is unlimited at the stock rates");
   Check(Near(EffectiveNpcBarRange(250, lowTuning), 50) &&
             Near(EffectiveNpcBarRange(25, lowTuning), 25) &&

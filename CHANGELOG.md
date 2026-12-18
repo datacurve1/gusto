@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Gamepad support removed entirely (menu page, backends, capture wizard, `PerfTuning.gamepadPollMs`); it was the prime freeze suspect on the HP laptop (caps probing against phantom devices). Existing `[Gamepad]` ini settings are ignored and left untouched.
+
 - Add adjustable player-bar layer (under/over native UI; under by default) covering all player bar stacks, and extend bar range by camera zoom distance so bars stay attached when zoomed out.
 - Draw tag text with the tag icon (larger font, under the icon) instead of inside the nameplate sprite; lift bar stacks above tag icons so bars never cover them. Pet bars clear the owner-name line.
 - Make the expanded map fully transparent (zone lines/labels/arrows only, no panel or captions).

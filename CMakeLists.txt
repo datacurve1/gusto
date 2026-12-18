@@ -45,7 +45,6 @@ add_library(gusto SHARED
     src/client/rof2/named_pipe.cpp
     src/client/rof2/pipe_model.cpp
     src/client/rof2/pipe_snapshot.cpp
-    src/client/rof2/gamepad.cpp
     src/client/rof2/hud_overlay.cpp
     )
 
@@ -100,7 +99,6 @@ add_executable(gusto_safety_tests
     src/client/rof2/named_pipe.cpp
     src/client/rof2/pipe_model.cpp
     src/client/rof2/pipe_snapshot.cpp
-    src/client/rof2/gamepad.cpp
     src/client/rof2/hud_overlay.cpp
 )
 
@@ -148,10 +146,6 @@ target_compile_features(gusto_life_preview PRIVATE cxx_std_20)
 target_compile_definitions(gusto_life_preview PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
 target_link_libraries(gusto_life_preview PRIVATE d3d9)
 
-add_executable(gusto_gamepad_tests test/gamepad_tests.cpp)
-target_include_directories(gusto_gamepad_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
-target_compile_features(gusto_gamepad_tests PRIVATE cxx_std_20)
-
 add_executable(gusto_pipe_model_tests test/pipe_model_tests.cpp src/client/rof2/pipe_model.cpp)
 target_include_directories(gusto_pipe_model_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
 target_compile_features(gusto_pipe_model_tests PRIVATE cxx_std_20)
@@ -164,12 +158,6 @@ add_executable(gusto_pipe_tests test/pipe_tests.cpp src/client/rof2/named_pipe.c
 target_include_directories(gusto_pipe_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
 target_compile_features(gusto_pipe_tests PRIVATE cxx_std_20)
 target_compile_definitions(gusto_pipe_tests PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
-
-add_executable(gusto_gamepad_preview EXCLUDE_FROM_ALL test/gamepad_preview.cpp)
-target_include_directories(gusto_gamepad_preview PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
-target_compile_features(gusto_gamepad_preview PRIVATE cxx_std_20)
-target_compile_definitions(gusto_gamepad_preview PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
-target_link_libraries(gusto_gamepad_preview PRIVATE bcrypt)
 
 add_executable(gusto_pipe_snapshot_tests test/pipe_snapshot_tests.cpp src/client/rof2/named_pipe.cpp src/client/rof2/pipe_model.cpp)
 target_include_directories(gusto_pipe_snapshot_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)

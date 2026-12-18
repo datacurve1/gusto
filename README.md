@@ -112,13 +112,12 @@ depend on the AA types sent by the server.
 | Tagging | Native labels and 3D arrow/stop/paw markers; local, group, raid and channel exchange using `GUSTOTAG` messages and `Gt...` channel names. |
 | Death / feign death | Original extruded ghost and jester meshes; rising/fading effects, color/size controls, and native skeleton laugh for player feign death. |
 | Camera | Optional orientation smoothing, FOV, zoom and native camera-mode controls. |
-| Gamepad | XInput and generic joystick/WinMM backends for Windows and Wine; keyboard shortcuts, held stick directions, mouse movement and mouse-click bindings. |
 | Named pipes | Outbound Zeal-compatible JSON snapshots through `gusto_PID`, with an optional `zeal_PID` alias. |
 | Bank | 32 regular and 8 shared slots through native RoF2 hooks and matching UI files; requires server support. `/gusto bank` reports hook status. See [bank setup](docs/bank.md). |
 | Native keybinds | Slow Turn Left, Slow Turn Right and Toggle All Bags in EverQuest Options → Keys. |
 
 The settings menu has Map, Combat, Bars, Nameplates, Camera, Tags, Death / FD,
-Gamepad, Pipes, Chat and Colors pages. Slow turn and bag keybinds use the native game options.
+Pipes, Chat and Colors pages. Slow turn and bag keybinds use the native game options.
 Settings persist in `%LOCALAPPDATA%\Gusto\hud.ini` inside the active Windows/Wine
 profile. Updating the plugin preserves those settings.
 
@@ -127,30 +126,12 @@ hold to move the minimap. Ordinary menu clicks do not take ownership of the curs
 Zone `.txt` map files belong in the game client's `maps` directory; maps are not
 bundled with Gusto.
 
-## Controller setup
-
-1. Open **Gamepad** and enable your controller; start with the Auto backend.
-2. Select the mapping wizard and press the controller input to assign.
-3. Press a keyboard key/shortcut **or click left, right or middle mouse**.
-4. Release the captured input, close the menu, and test in the game.
-
-Keys use your existing EverQuest **Options → Keys** bindings. A stick holds its
-key while tilted and releases near center. A stick assigned to mouse movement
-is dedicated to the pointer. Escape cancels mapping.
-
-Controller output pauses for menus, text editing, lost focus and disconnection.
-Return the sticks/buttons to neutral after a pause to rearm. Windows and Wine
-use the native EQ keybinding handler; ordinary focused UI buttons do not block
-movement. Linux controllers must first be recognized by the host and exposed
-to the game's active Wine prefix. See [controller setup and troubleshooting](docs/gamepad.md).
-
 ## Useful commands
 
 ```text
 /gusto
 /gusto version
 /gusto status
-/gusto gamepad status
 /minimap on
 /minimap external
 /fcd on
@@ -161,7 +142,6 @@ to the game's active Wine prefix. See [controller setup and troubleshooting](doc
 See the detailed guides for complete commands and settings:
 
 - [HUD, map, combat, bars and camera](docs/hud.md)
-- [Controller mappings and Linux/Wine troubleshooting](docs/gamepad.md)
 - [Tagging and chat channels](docs/tagging.md)
 - [Death/feign-death effects and artwork](docs/life_effects.md)
 - [Named pipes and example reader](docs/pipes.md)
@@ -206,7 +186,7 @@ tests, plus opt-in Wine/D3D9 preview and runtime smoke targets. For the graphica
 and runtime checks:
 
 ```sh
-cmake --build build --target gusto_hud_preview gusto_life_preview gusto_gamepad_preview gusto_windows_runtime_smoke -j4
+cmake --build build --target gusto_hud_preview gusto_life_preview gusto_windows_runtime_smoke -j4
 ```
 
 Run Windows test executables on Windows or in an **isolated** Wine prefix. The

@@ -87,7 +87,7 @@ arrows are extrapolated between spawn snapshots from their last velocity
 even where snapshots refresh slowly on low-core machines.
 
 The settings menu has eleven pages: **Map, Combat, Bars, Nameplates,
-Camera, Tags, Death / FD, Gamepad, Pipes, Chat and Colors**, with section
+Camera, Tags, Death / FD, Pipes, Chat and Colors**, with section
 headers grouping related controls on the Combat and Chat pages. See [death/FD models and sound](life_effects.md). Every feature setting is exposed there; Slow Turn and
 Toggle All Bags retain their existing keybind controls. Settings persist in
 `%LOCALAPPDATA%\Gusto\hud.ini` inside the Wine prefix on Wine. A menu action
@@ -135,8 +135,7 @@ stacks draw, nearest first. NPC/pet bars are limited to 50 units (plus
 camera zoom-out distance) unless your target is farther away; player bars
 keep the configured **Maximum distance**. The spawn snapshot refreshes at
 200 ms instead of 100 ms, external-map updates publish/paint at 200 ms,
-and the controller polls at about 30 Hz instead of 60 Hz — and not at all
-while the gamepad feature is off. To go shorter than 50 units, lower
+To go shorter than 50 units, lower
 **Maximum distance** on the Bars page (it now goes down to 10 units in
 5-unit steps, for melee-only bars) — that setting applies on every
 machine. On machines with more than two cores nothing changes.
@@ -404,9 +403,7 @@ or replacement right-click menus have been added. Floating text uses
 successful-hit damage/miss events and sampled HP gains. The requested menu is implemented as
 a settings menu for the new features.
 
-See [gamepad bindings](gamepad.md) for controller setup and command names.
-
-The Pipes page includes named-pipe enable/verbose/interval and Zeal endpoint controls; see [pipe protocol](pipes.md). The Gamepad page includes mouse-stick, speed, invert Y and left/right/middle button mappings.
+The Pipes page includes named-pipe enable/verbose/interval and Zeal endpoint controls; see [pipe protocol](pipes.md).
 
 
 The Bars page adjusts width (24–160 base pixels), height (2–12 base pixels),
