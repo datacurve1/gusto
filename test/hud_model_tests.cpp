@@ -177,7 +177,7 @@ int main() {
   const auto ultraTuning = TuningForCores(1, 0);
   Check(ultraTuning.maxBarStacks == 8 && ultraTuning.npcBarRange == 40.f &&
             ultraTuning.spawnRefreshMs == 300 &&
-            ultraTuning.circleSegments == 24 && ultraTuning.mapPosStepDivisor == 75 &&
+            ultraTuning.circleSegments == 24 && ultraTuning.mapPosStepDivisor == 40 &&
             lowTuning.mapPosStepDivisor == 150,
         "single-core machines get the ultra-low tuning");
   const auto fullTuning = TuningForCores(8, 0);

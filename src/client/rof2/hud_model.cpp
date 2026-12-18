@@ -908,7 +908,7 @@ PerfTuning TuningForCores(int cores, int perfMode) {
   // game thread, draw sweeps, and the external-map thread all share one
   // core, so refresh/publish cadences and bar counts drop further.
   if (perfMode == 0 && cores == 1)
-    return {true, 8, 40.f, 300, 300, 300, 24, 75};
+    return {true, 8, 40.f, 300, 300, 300, 24, 40};
   // Dual-core budget: fewer, nearer bar stacks (nearest-first, with
   // self/target/group exempt in the caller), a shorter NPC/pet bar range,
   // and every periodic sweep/poll roughly halved. NPC range 50 keeps bars
@@ -961,15 +961,27 @@ std::string ConsentMeTellSender(std::string_view line) {
   const std::string sender = ParseTellSender(line);
   if (sender.empty())
     return {};
-  std::string tail = LowerAscii(line);
-  while (!tail.empty() &&
-         (tail.back() == '\'' || tail.back() == '"' || tail.back() == '.' ||
-          tail.back() == ' ' || tail.back() == '\t'))
-    tail.pop_back();
+  // Allocation-free tail check (this runs per chat line): trim trailing
+  // quote/punctuation, then compare the last 10 chars case-insensitively.
+  std::size_t end = line.size();
+  while (end > 0) {
+    const char c = line[end - 1];
+    if (c == '\'' || c == '"' || c == '.' || c == ' ' || c == '\t')
+      --end;
+    else
+      break;
+  }
   constexpr std::string_view ending = "consent me";
-  if (tail.size() < ending.size() ||
-      tail.compare(tail.size() - ending.size(), ending.size(), ending) != 0)
+  if (end < ending.size())
     return {};
+  const std::size_t begin = end - ending.size();
+  for (std::size_t i = 0; i < ending.size(); ++i) {
+    char c = line[begin + i];
+    if (c >= 'A' && c <= 'Z')
+      c = char(c - 'A' + 'a');
+    if (c != ending[i])
+      return {};
+  }
   return sender;
 }
 SitAction SitActionFor(std::uint8_t standState, bool wantSit) {

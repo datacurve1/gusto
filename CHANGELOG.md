@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Single-core micro-optimizations: coarser minimap cache quantum (vertex rotation/translation keeps motion smooth), life-sample early-out when death/FD features are off, allocation-free consent-tell tail check.
 - Gamepad support removed entirely (menu page, backends, capture wizard, `PerfTuning.gamepadPollMs`); it was the prime freeze suspect on the HP laptop (caps probing against phantom devices). Existing `[Gamepad]` ini settings are ignored and left untouched.
 
 - Add adjustable player-bar layer (under/over native UI; under by default) covering all player bar stacks, and extend bar range by camera zoom distance so bars stay attached when zoomed out.

@@ -1689,6 +1689,7 @@ void PlayTellSound(){PlayNotificationSound(cfg.tellSoundName,tellSoundId);}
 void PlayInviteSound(){PlayNotificationSound(cfg.inviteSoundName,inviteSoundAssetId);}
 void CaptureLifeSample(void* spawn,const BYTE* data,ULONGLONG now,bool inGame) {
   if(!inGame)return;
+  if(!cfg.life.npc&&!cfg.life.player&&!cfg.life.feign)return;
   life::Sample sample;
   auto field=[&]<class T>(std::size_t offset,T& value){std::memcpy(&value,data+offset,sizeof(value));};
   field(0x148,sample.id);field(0x125,sample.type);field(0x35c,sample.stand);
