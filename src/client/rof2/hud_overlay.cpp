@@ -2805,7 +2805,7 @@ void DrawRaidBars(const D3DVIEWPORT9& view){
 // Zeal-style target rings. Textures are user .tga strips from
 // <game>/targetrings (same folder Zeal uses); type 2 and RLE type 10,
 // 32bpp, padded to power-of-two D3D textures.
-struct RingTexEntry{IDirect3DTexture9* tex=nullptr;float uScale=1,vScale=1;};
+struct RingTexEntry{IDirect3DTexture9* tex=nullptr;float uScale=1,vScale=1;IDirect3DDevice9* device=nullptr;};
 std::map<std::string,RingTexEntry> ringTextures;
 std::vector<std::string> ringTextureNames;
 bool ringTexturesScanned=false;
@@ -2879,39 +2879,49 @@ bool DecodeRingTGA(const std::vector<BYTE>& data,std::uint32_t& w,std::uint32_t&
 }
 RingTexEntry* LoadRingTexture(const std::string& name){
   const std::string key=LowerAscii(name);
-  if(const auto found=ringTextures.find(key);found!=ringTextures.end())
-    return found->second.tex?&found->second:nullptr;
+  auto* device=canvas.Device();
+  if(!device)return nullptr;
+  if(const auto found=ringTextures.find(key);found!=ringTextures.end()){
+    // Textures created on a previous D3D device bind as black/garbage
+    // on native drivers after a device change; recreate on mismatch.
+    if(found->second.tex&&found->second.device==device)return &found->second;
+    if(found->second.tex)found->second.tex->Release();
+    ringTextures.erase(found);
+  }
   RingTexEntry entry;
-  if(auto* device=canvas.Device()){
-    const std::wstring wideName(name.begin(),name.end());
-    const auto path=SpellGameDirectory()/L"targetrings"/(wideName+L".tga");
-    std::ifstream input(path,std::ios::binary);
-    std::error_code ec;
-    if(input&&std::filesystem::file_size(path,ec)<=8*1024*1024&&!ec){
-      std::vector<BYTE> data((std::istreambuf_iterator<char>(input)),{});
-      std::uint32_t w=0,h=0;std::vector<std::uint32_t> pixels;
-      if(DecodeRingTGA(data,w,h,pixels)){
-        auto pot=[](std::uint32_t v){std::uint32_t p=1;while(p<v&&p<4096)p<<=1;return p;};
-        const std::uint32_t pw=pot(w),ph=pot(h);
-        IDirect3DTexture9* tex=nullptr;
-        if(SUCCEEDED(device->CreateTexture(pw,ph,1,0,D3DFMT_A8R8G8B8,D3DPOOL_MANAGED,&tex,nullptr))){
-          D3DLOCKED_RECT locked{};
-          if(SUCCEEDED(tex->LockRect(0,&locked,nullptr,0))){
-            auto* rows=static_cast<std::uint32_t*>(locked.pBits);
-            const size_t pitch=locked.Pitch/sizeof(std::uint32_t);
-            for(std::uint32_t y=0;y<h;++y){
-              // Zeal ring TGAs carry an unused (zero) alpha channel; the
-              // textured band is designed full-opacity, so force alpha
-              // opaque instead of letting it multiply to invisible.
-              for(std::uint32_t x=0;x<w;++x)
-                rows[y*pitch+x]=pixels[size_t(y)*w+x]|0xFF000000u;
-              std::fill(rows+y*pitch+w,rows+(y+1)*pitch,0);
+  const std::wstring wideName(name.begin(),name.end());
+  const auto path=SpellGameDirectory()/L"targetrings"/(wideName+L".tga");
+  std::ifstream input(path,std::ios::binary);
+  std::error_code ec;
+  if(input&&std::filesystem::file_size(path,ec)<=8*1024*1024&&!ec){
+    std::vector<BYTE> data((std::istreambuf_iterator<char>(input)),{});
+    std::uint32_t w=0,h=0;std::vector<std::uint32_t> pixels;
+    if(DecodeRingTGA(data,w,h,pixels)){
+      // Alpha is a real mask in this texture pack (measured: most TGAs
+      // mix 0/partial/255 alpha; transparent pixels carry black or white
+      // RGB). Force opaque only when no pixel carries alpha at all.
+      bool anyAlpha=false;
+      for(const std::uint32_t px:pixels)
+        if(px&0xFF000000u){anyAlpha=true;break;}
+      auto pot=[](std::uint32_t v){std::uint32_t p=1;while(p<v&&p<4096)p<<=1;return p;};
+      const std::uint32_t pw=pot(w),ph=pot(h);
+      IDirect3DTexture9* tex=nullptr;
+      if(SUCCEEDED(device->CreateTexture(pw,ph,1,0,D3DFMT_A8R8G8B8,D3DPOOL_MANAGED,&tex,nullptr))){
+        D3DLOCKED_RECT locked{};
+        if(SUCCEEDED(tex->LockRect(0,&locked,nullptr,0))){
+          auto* rows=static_cast<std::uint32_t*>(locked.pBits);
+          const size_t pitch=locked.Pitch/sizeof(std::uint32_t);
+          for(std::uint32_t y=0;y<h;++y){
+            for(std::uint32_t x=0;x<w;++x){
+              const std::uint32_t px=pixels[size_t(y)*w+x];
+              rows[y*pitch+x]=anyAlpha?px:(px|0xFF000000u);
             }
-            for(std::uint32_t y=h;y<ph;++y)std::fill(rows+y*pitch,rows+(y+1)*pitch,0);
-            tex->UnlockRect(0);
-            entry={tex,float(w)/float(pw),float(h)/float(ph)};
-          }else tex->Release();
-        }
+            std::fill(rows+y*pitch+w,rows+(y+1)*pitch,0);
+          }
+          for(std::uint32_t y=h;y<ph;++y)std::fill(rows+y*pitch,rows+(y+1)*pitch,0);
+          tex->UnlockRect(0);
+          entry={tex,float(w)/float(pw),float(h)/float(ph),device};
+        }else tex->Release();
       }
     }
   }
@@ -2921,6 +2931,7 @@ RingTexEntry* LoadRingTexture(const std::string& name){
   ringTextures[key]=entry;
   return &ringTextures[key];
 }
+
 void CycleRingTexture(int dir){
   const auto& names=RingTextureNames();
   const int count=int(names.size())+1; // including None at index 0
