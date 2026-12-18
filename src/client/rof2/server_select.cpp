@@ -96,19 +96,20 @@ void __fastcall RefreshHook(void* window, void*) {
 DWORD WINAPI Worker(void*) {
   // Poll fast only until the hooks are in. Once installed, eqmain only
   // needs a slow re-check in case it reloads -- server-list data arrives
-  // on a roughly minute-long cycle, so a 5s check cannot miss a refresh.
-  // A failed install backs off to 1s instead of re-running the
+  // on a roughly minute-long cycle, so a 15s check cannot miss a refresh.
+  // A failed install backs off to 2s instead of re-running the
   // signature checks (and any thread-suspending detour attempt) 4x/sec
-  // for the whole session.
-  DWORD waitMs = 250;
+  // for the whole session. This worker blocks on the stop event the
+  // whole time; the waits are its only wakeups.
+  DWORD waitMs = 500;
   while (WaitForSingleObject(stopping, waitMs) == WAIT_TIMEOUT) {
     // Hold the DLL while checking/installing. The game unloads it on entering a world.
     HMODULE frontend = nullptr;
     if (!GetModuleHandleExA(0, "eqmain.dll", &frontend)) continue;
     if (InstallServerSelectHook(clientModule, clientValidation, frontend)) {
-      waitMs = 5000;
+      waitMs = 15000;
     } else {
-      waitMs = 1000;
+      waitMs = 2000;
     }
     FreeLibrary(frontend);
   }
