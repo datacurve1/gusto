@@ -173,11 +173,15 @@ Requirements: CMake 3.20+, a C++20-capable 32-bit Windows toolchain, and Windows
 SDK/MinGW headers. On Linux with MinGW-w64:
 
 ```sh
-cmake -S . -B build -DCMAKE_TOOLCHAIN_FILE=cmake/mingw32-toolchain.cmake -DCMAKE_BUILD_TYPE=Release
-cmake --build build -j4
+cmake -S . -B build-win32 -G Ninja -DCMAKE_TOOLCHAIN_FILE=cmake/mingw32-toolchain.cmake -DCMAKE_BUILD_TYPE=Release
+cmake --build build-win32 --target gusto gusto_early_loader -j4
 ```
 
-The output is `build/GUSTO.dll`; packages rename it to `GUSTO.asi`. `VERSION` is
+The win32 build is the sole source for the plugin binary: the outputs are
+`build-win32/GUSTO.dll` (distributed as `GUSTO.asi`, also committed at the
+repository root) and `build-win32/dinput8.dll` (the early loader). The
+separate `build/` directory is retained only for the Wine test executables
+below. `VERSION` is
 the source of the semantic version used by CMake, `/gusto version`, Windows file
 metadata and release filenames.
 
