@@ -854,10 +854,17 @@ public:
   // font atlas). Flushes first so batched triangles keep their texture.
   void UseRingTexture(IDirect3DTexture9* tex) {
     if (tex) {
-      if (boundRing != tex) { Flush(); device->SetTexture(0, tex); boundRing = tex; }
+      if (boundRing != tex) {
+        Flush(); device->SetTexture(0, tex); boundRing = tex;
+        // Ring textures carry a full mip chain (autogen on upload);
+        // the atlas does not, so only mip-filter while bound. (D3D9
+        // mip blending is D3DSAMP_MIPFILTER, not a MINFILTER value.)
+        device->SetSamplerState(0, D3DSAMP_MIPFILTER, D3DTEXF_LINEAR);
+      }
       useRing = true;
     } else if (useRing) {
       Flush(); device->SetTexture(0, atlas); useRing = false; boundRing = nullptr;
+      device->SetSamplerState(0, D3DSAMP_MIPFILTER, D3DTEXF_POINT);
     }
   }
   std::size_t VertexCount() const { return vertices.size(); }
@@ -2906,20 +2913,48 @@ RingTexEntry* LoadRingTexture(const std::string& name){
       auto pot=[](std::uint32_t v){std::uint32_t p=1;while(p<v&&p<4096)p<<=1;return p;};
       const std::uint32_t pw=pot(w),ph=pot(h);
       IDirect3DTexture9* tex=nullptr;
-      if(SUCCEEDED(device->CreateTexture(pw,ph,1,0,D3DFMT_A8R8G8B8,D3DPOOL_MANAGED,&tex,nullptr))){
-        D3DLOCKED_RECT locked{};
-        if(SUCCEEDED(tex->LockRect(0,&locked,nullptr,0))){
+      // Full mip chain in the MANAGED pool, box-filtered by hand:
+      // D3DUSAGE_AUTOGENMIPMAP requires DEFAULT pool, and DEFAULT
+      // textures cannot be LockRect-written without DYNAMIC (which in
+      // turn conflicts with autogen), so neither native path can both
+      // upload and autogen - manual downsampling works everywhere.
+      int levels=1;
+      for(std::uint32_t side=std::min(pw,ph);side>1;side>>=1)++levels;
+      if(SUCCEEDED(device->CreateTexture(pw,ph,levels,0,D3DFMT_A8R8G8B8,D3DPOOL_MANAGED,&tex,nullptr))){
+        std::vector<std::uint32_t> prev(size_t(pw)*ph,0),cur;
+        for(std::uint32_t y=0;y<h;++y)
+          for(std::uint32_t x=0;x<w;++x){
+            const std::uint32_t px=pixels[size_t(y)*w+x];
+            prev[size_t(y)*pw+x]=anyAlpha?px:(px|0xFF000000u);
+          }
+        std::uint32_t prevW=pw,prevH=ph;
+        bool uploadOk=true;
+        for(int level=0;level<levels;++level){
+          const std::uint32_t lw=std::max(1u,pw>>level),lh=std::max(1u,ph>>level);
+          if(level>0){
+            cur.assign(size_t(lw)*lh,0);
+            for(std::uint32_t y=0;y<lh;++y)
+              for(std::uint32_t x=0;x<lw;++x){
+                std::uint32_t sum[4]={};
+                for(int dy=0;dy<2;++dy)
+                  for(int dx=0;dx<2;++dx){
+                    const std::uint32_t px=prev[size_t(2*y+dy)*prevW+2*x+dx];
+                    sum[0]+=(px>>24)&255;sum[1]+=(px>>16)&255;
+                    sum[2]+=(px>>8)&255;sum[3]+=px&255;
+                  }
+                cur[size_t(y)*lw+x]=((sum[0]/4)<<24)|(sum[1]/4<<16)|(sum[2]/4<<8)|(sum[3]/4);
+              }
+            prev=cur;prevW=lw;prevH=lh;
+          }
+          D3DLOCKED_RECT locked{};
+          if(FAILED(tex->LockRect(level,&locked,nullptr,0))){uploadOk=false;break;}
           auto* rows=static_cast<std::uint32_t*>(locked.pBits);
           const size_t pitch=locked.Pitch/sizeof(std::uint32_t);
-          for(std::uint32_t y=0;y<h;++y){
-            for(std::uint32_t x=0;x<w;++x){
-              const std::uint32_t px=pixels[size_t(y)*w+x];
-              rows[y*pitch+x]=anyAlpha?px:(px|0xFF000000u);
-            }
-            std::fill(rows+y*pitch+w,rows+(y+1)*pitch,0);
-          }
-          for(std::uint32_t y=h;y<ph;++y)std::fill(rows+y*pitch,rows+(y+1)*pitch,0);
-          tex->UnlockRect(0);
+          for(std::uint32_t y=0;y<lh;++y)
+            std::copy(prev.begin()+std::ptrdiff_t(y*lw),prev.begin()+std::ptrdiff_t((y+1)*lw),rows+y*pitch);
+          tex->UnlockRect(level);
+        }
+        if(uploadOk){
           entry={tex,float(w)/float(pw),float(h)/float(ph),device};
         }else tex->Release();
       }
