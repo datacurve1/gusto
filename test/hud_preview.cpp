@@ -253,7 +253,7 @@ int main() {
   D3DVIEWPORT9 viewport{0, 0, 900, 700, 0, 1};
   PlayerSnapshot player{};
   player.heading = 64;
-  if (preview>=15) player.x = 0.4f; // exercise minimap cache-hit translation
+  if (preview>=11) { player.x = 0.4f; player.heading = 70; } // exercise minimap cache-hit translation+rotation
   std::array<BYTE,0x1200> fakeSpawn{};
   std::array<BYTE,0x200> fakeActor{};
   std::array<BYTE,0x1800> fakeRender{};

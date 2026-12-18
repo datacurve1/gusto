@@ -861,13 +861,19 @@ public:
   std::size_t VertexCount() const { return vertices.size(); }
   unsigned FlushCount() const { return flushCount; }
   void AppendCachedVertices(const std::vector<Vertex>& cached, float dx = 0,
-                            float dy = 0) {
-    if (dx == 0 && dy == 0) {
+                            float dy = 0, float cosD = 1, float sinD = 0,
+                            float cx = 0, float cy = 0) {
+    if (dx == 0 && dy == 0 && cosD == 1 && sinD == 0) {
       vertices.insert(vertices.end(), cached.begin(), cached.end());
       return;
     }
     vertices.reserve(vertices.size() + cached.size());
     for (auto v : cached) {
+      if (sinD != 0) {
+        const float rx = v.x - cx, ry = v.y - cy;
+        v.x = cx + rx * cosD - ry * sinD;
+        v.y = cy + rx * sinD + ry * cosD;
+      }
       v.x += dx;
       v.y += dy;
       vertices.push_back(v);
@@ -2228,6 +2234,7 @@ void DrawZone(float cx, float cy, float radius, float range,
     bool valid=false;
     float cx=0,cy=0,radius=0,range=0,halfW=0,halfH=0,scale=0;
     float buildX=0,buildY=0; // exact player pos the cache was built at
+    float buildHeading=0; // exact heading the cache was built at (rotation reuse)
     long long qx=0,qy=0,qz=0;
     int headingQ=0,layers=0,above=0,below=0;
     bool rotating=false,circle=false,labels=false,autoZ=false;
@@ -2241,11 +2248,22 @@ void DrawZone(float cx, float cy, float radius, float range,
   const long long qy=std::llround(player.y/posStep);
   const long long qz=std::llround(player.z/5.f);
   const int headingQ=rotating?int(std::llround(player.heading)):0;
+  // Circular views can reuse the cache across heading changes by
+  // rotating the cached vertices (the clip disk is rotation-invariant),
+  // instead of rescanning/rebuilding every heading step while turning.
+  float headingDelta=0;
+  if(rotating&&zoneCache.valid){
+    headingDelta=player.heading-zoneCache.buildHeading;
+    while(headingDelta>256.f)headingDelta-=512.f;
+    while(headingDelta<-256.f)headingDelta+=512.f;
+  }
+  const bool headingOk=!rotating||zoneCache.headingQ==headingQ||
+      (circle&&std::fabs(headingDelta)<=64.f);
   const bool cacheHit=zoneCache.valid&&zoneCache.cx==cx&&zoneCache.cy==cy&&
     zoneCache.radius==radius&&zoneCache.range==range&&
     zoneCache.halfW==halfW&&zoneCache.halfH==halfH&&zoneCache.scale==cfg.scale&&
     zoneCache.qx==qx&&zoneCache.qy==qy&&zoneCache.qz==qz&&
-    zoneCache.headingQ==headingQ&&zoneCache.layers==cfg.layers&&
+    headingOk&&zoneCache.layers==cfg.layers&&
     zoneCache.above==cfg.above&&zoneCache.below==cfg.below&&
     zoneCache.rotating==rotating&&zoneCache.circle==circle&&
     zoneCache.labels==cfg.labels&&zoneCache.autoZ==cfg.autoZ&&
@@ -2262,7 +2280,12 @@ void DrawZone(float cx, float cy, float radius, float range,
     const float deltaY=player.y-zoneCache.buildY;
     const float offsetX=projScale*(deltaX*projCos-deltaY*projSin);
     const float offsetY=projScale*(deltaX*projSin+deltaY*projCos);
-    canvas.AppendCachedVertices(zoneCache.vertices,offsetX,offsetY);
+    float cosD=1,sinD=0;
+    if(rotating&&circle&&headingDelta!=0.f){
+      const float ang=headingDelta*2*hud::Pi/512.f;
+      cosD=std::cos(ang);sinD=std::sin(ang);
+    }
+    canvas.AppendCachedVertices(zoneCache.vertices,offsetX,offsetY,cosD,sinD,cx,cy);
     cached=true;
   } else {
   // Map-space cull before projecting: on cache misses (moving/rotating)
@@ -2307,6 +2330,7 @@ void DrawZone(float cx, float cy, float radius, float range,
       zoneCache.radius=radius;zoneCache.range=range;
       zoneCache.halfW=halfW;zoneCache.halfH=halfH;zoneCache.scale=cfg.scale;
       zoneCache.buildX=player.x;zoneCache.buildY=player.y;
+      zoneCache.buildHeading=player.heading;
       zoneCache.qx=qx;zoneCache.qy=qy;zoneCache.qz=qz;
       zoneCache.headingQ=headingQ;zoneCache.layers=cfg.layers;
       zoneCache.above=cfg.above;zoneCache.below=cfg.below;
