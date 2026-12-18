@@ -2895,7 +2895,11 @@ RingTexEntry* LoadRingTexture(const std::string& name){
             auto* rows=static_cast<std::uint32_t*>(locked.pBits);
             const size_t pitch=locked.Pitch/sizeof(std::uint32_t);
             for(std::uint32_t y=0;y<h;++y){
-              std::copy(pixels.begin()+std::ptrdiff_t(y*w),pixels.begin()+std::ptrdiff_t((y+1)*w),rows+y*pitch);
+              // Zeal ring TGAs carry an unused (zero) alpha channel; the
+              // textured band is designed full-opacity, so force alpha
+              // opaque instead of letting it multiply to invisible.
+              for(std::uint32_t x=0;x<w;++x)
+                rows[y*pitch+x]=pixels[size_t(y)*w+x]|0xFF000000u;
               std::fill(rows+y*pitch+w,rows+(y+1)*pitch,0);
             }
             for(std::uint32_t y=h;y<ph;++y)std::fill(rows+y*pitch,rows+(y+1)*pitch,0);
@@ -2906,8 +2910,11 @@ RingTexEntry* LoadRingTexture(const std::string& name){
       }
     }
   }
+  // Cache successes only: caching a transient failure (e.g. no device
+  // yet at character select) would poison this texture forever.
+  if(!entry.tex)return nullptr;
   ringTextures[key]=entry;
-  return entry.tex?&ringTextures[key]:nullptr;
+  return &ringTextures[key];
 }
 void CycleRingTexture(int dir){
   const auto& names=RingTextureNames();
