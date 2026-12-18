@@ -145,6 +145,8 @@ struct BuffTimerInfo { int spellId=0, durationTicks=0; };
 std::vector<BuffTimerInfo> localBuffs;
 bool expResetPending = false;
 std::string pendingConsentName;
+std::string lastChatDiag="not tried";
+std::string lastRingDiag="not tried";
 // Commands queued from the command hook and flushed at frame time:
 // submitting from inside InterpretCmd is dropped by the client
 // (reentrancy), which silently broke /drag and /drag off.
@@ -2937,17 +2939,18 @@ void ReleaseRingTextures(){
 // configurable transparency, optional cone walls, and an auto-attack
 // fade pulse. Drawn in the world pass with world depth.
 void DrawTargetRing(void* render,const D3DVIEWPORT9& view,const PlayerSnapshot& player){
-  if(!cfg.targetRing||!render)return;
+  auto setRingDiag=[&](const char* what){ if(lastRingDiag!=what)lastRingDiag=what; };
+  if(!cfg.targetRing||!render){setRingDiag("off/no-render");return;}
   auto state=GetClientState(); void* target=state?state->GetTarget():nullptr;
-  if(!target)return;
+  if(!target){setRingDiag("no target");return;}
   const HudSpawn* found=nullptr;
   for(const auto& e:hudSpawns)if(e.object==target){found=&e;break;}
-  if(!found)return;
-  if(cfg.targetRingDisableSelf&&found->id==localId)return;
+  if(!found){setRingDiag("target not in snapshot");return;}
+  if(cfg.targetRingDisableSelf&&found->id==localId){setRingDiag("self hidden");return;}
   D3DMATRIX vp{};
   if(!Read(render,0x16c0,vp))return;
   ActorFields actorFields;
-  if(!ReadActorFields(found->actor,actorFields))return;
+  if(!ReadActorFields(found->actor,actorFields)){setRingDiag("actor read fail");return;}
   const float outer=cfg.targetRingOuter;
   if(!std::isfinite(outer)||outer<.5f||outer>80)return;
   const float inner=hud::TargetRingInnerRadius(outer,cfg.targetRingInner);
@@ -2985,10 +2988,14 @@ void DrawTargetRing(void* render,const D3DVIEWPORT9& view,const PlayerSnapshot& 
     return ScreenHeadPoint(p,0,vp,view,x,y,&d);
   };
   RingTexEntry* ringTex=nullptr;
-  if(!cfg.targetRingTexture.empty())ringTex=LoadRingTexture(cfg.targetRingTexture);
+  if(!cfg.targetRingTexture.empty()){
+    ringTex=LoadRingTexture(cfg.targetRingTexture);
+    if(!ringTex)setRingDiag("texture load failed");
+  }
   const float headingRad=found->heading*2*hud::Pi/512.f;
   const float timeRad=float(GetTickCount64()%6000)/6000.f*2*hud::Pi;
   const float rotation=cfg.targetRingMatchHeading?headingRad:timeRad;
+  setRingDiag(ringTex?"ok textured":"ok procedural");
   canvas.Depth(true,0);
   auto quad=[&](float r1,float r2,float a1,float a2,float z,std::uint32_t col,
                 float u1=0,float u2=0,float v1=0,float v2=0,bool textured=false){
@@ -4066,10 +4073,10 @@ bool KnownPlayerName(std::string_view name) {
 std::optional<std::string> HudAbbreviateChat(const char* text, bool logLine) {
   if(!text)return std::string{};
   Guard guard;
-  if(cfg.abbrevChat<=0)return std::string(text);
-  if(cfg.abbrevChat==1&&logLine)return std::string(text);
+  if(cfg.abbrevChat<=0){lastChatDiag="abbr:off";return std::string(text);}
+  if(cfg.abbrevChat==1&&logLine){lastChatDiag="abbr:logskip";return std::string(text);}
   auto result=hud::AbbreviateChatLine(text,SelfDisplayName(),rollPlayerState);
-  if(result.suppress)return std::nullopt;
+  if(result.suppress){lastChatDiag="abbr:suppress";return std::nullopt;}
   // Only rewrite lines spoken by known players. NPC/pet dialogue and
   // other quoted lines keep their original form.
   const std::string& rewritten=result.text;
@@ -4078,9 +4085,13 @@ std::optional<std::string> HudAbbreviateChat(const char* text, bool logLine) {
     const auto senderBegin=bracket+3;
     const auto senderEnd=rewritten.find("]:",senderBegin);
     if(senderEnd!=std::string::npos&&
-       !KnownPlayerName(std::string_view(rewritten).substr(senderBegin,senderEnd-senderBegin)))
+       !KnownPlayerName(std::string_view(rewritten).substr(senderBegin,senderEnd-senderBegin))){
+      lastChatDiag="abbr:unknown";
       return std::string(text);
+    }
+    lastChatDiag="abbr:ok";
   }
+  if(result.text==text)lastChatDiag="abbr:model-raw";
   return result.text;
 }
 // RoF2-native class identification in chat: RoF2 renders STML color
@@ -4111,6 +4122,8 @@ std::string HudClassTagText(const char* text) {
     const auto it=byLower.find(NormName(name));
     const int cls=it!=byLower.end()?it->second:
         ((name=="You"||name=="you")?selfCls:0);
+    lastChatDiag="tag "+std::string(name)+" cls="+std::to_string(cls)+
+        " map="+std::to_string(byLower.size());
     return cls>=1&&cls<=16?hud::ClassShortName(cls):"";
   };
   const std::string_view line=text;
@@ -4119,6 +4132,7 @@ std::string HudClassTagText(const char* text) {
     const auto end=sep==std::string_view::npos
         ?std::string_view::npos:line.find("]:",sep+3);
     if(end==std::string_view::npos){
+      lastChatDiag="tag:abbrparsefail";
       return text;
     }
     const std::string_view sender=line.substr(sep+3,end-(sep+3));
@@ -4587,6 +4601,8 @@ bool HandleHudCommand(std::string_view text, std::string &reply) {
             ", autoConsent=" + std::to_string(cfg.autoConsent) +
             ", " + ExpStatusText() +
             ", buffs=" + std::to_string(localBuffs.size()) +
+            ", chatDiag=" + lastChatDiag +
+            ", ringDiag=" + lastRingDiag +
             ", local mana=" + std::to_string(localManaCurrent) + "/" + std::to_string(localManaMaximum) +
             ", input=" + (originalProcessMouse && originalLeftDown && originalRightDown ? "attached" : "unavailable") +
             ", camera=" + (originalCamera ? "attached" : "waiting") +
