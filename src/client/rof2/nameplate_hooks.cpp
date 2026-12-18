@@ -499,9 +499,23 @@ namespace gusto::client::rof2
                 return;
 
             // Validate the PlayerClient object before reading its fields.
-            if (!IsReadableRange(
-                self, addresses::PlayerClientReferenceSize))
-                return;
+            // IsReadableRange issues a VirtualQuery per page span and this
+            // runs per tint call (hundreds/sec while turning): cache the
+            // validation per spawn for 250ms (spawn objects persist far
+            // longer than that; the sweep revalidates on expiry).
+            {
+                static std::unordered_map<void*,ULONGLONG> validatedSpawns;
+                const auto nowTick = GetTickCount64();
+                const auto hit = validatedSpawns.find(self);
+                if (hit==validatedSpawns.end() || nowTick-hit->second>=250)
+                {
+                    if (!IsReadableRange(
+                        self, addresses::PlayerClientReferenceSize))
+                        return;
+                    if (validatedSpawns.size()>4096) validatedSpawns.clear();
+                    validatedSpawns[self]=nowTick;
+                }
+            }
 
             const auto selfAddress = reinterpret_cast<std::uintptr_t>(self);
 
@@ -555,10 +569,10 @@ namespace gusto::client::rof2
 
             BYTE playerLevel = 0;
 
-            if (!ReadValue(
+            // localPlayer was range-validated by ResolvePointer above.
+            std::memcpy(&playerLevel,
                 reinterpret_cast<const BYTE*>(localPlayer) + kLevelOffset,
-                playerLevel))
-                return;
+                sizeof(playerLevel));
 
             // Zero is not a usable character level.
             if (isNpc && (playerLevel == 0 || npcLevel == 0))
@@ -580,8 +594,20 @@ namespace gusto::client::rof2
             void* nameFunction = nullptr;
             void* tintFunction = nullptr;
             const auto* slots = reinterpret_cast<const BYTE*>(vtable);
-            if (!IsReadableRange(slots, 0x194))
-                return;
+            // Vtables are class-stable: validate each distinct vtable
+            // range once per second instead of per tint call.
+            {
+                static const void* cachedSlots = nullptr;
+                static ULONGLONG cachedSlotsAt = 0;
+                const auto nowTick = GetTickCount64();
+                if (slots != cachedSlots || nowTick-cachedSlotsAt>=1000)
+                {
+                    if (!IsReadableRange(slots, 0x194))
+                        return;
+                    cachedSlots = slots;
+                    cachedSlotsAt = nowTick;
+                }
+            }
             std::memcpy(&nameFunction, slots + 0x18C, sizeof(nameFunction));
             std::memcpy(&tintFunction, slots + 0x190, sizeof(tintFunction));
             // Actor class vtables are stable; validate each distinct
@@ -606,8 +632,8 @@ namespace gusto::client::rof2
 
             void* functionAddress = nullptr;
 
-            if (!ReadValue(slotAddress, functionAddress))
-                return;
+            // The 0x194 vtable range validated above covers this slot.
+            std::memcpy(&functionAddress, slotAddress, sizeof(functionAddress));
             static void* lastSlotFunction = nullptr;
             if (functionAddress != lastSlotFunction)
             {
