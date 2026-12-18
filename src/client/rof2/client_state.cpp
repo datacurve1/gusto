@@ -242,11 +242,21 @@ namespace gusto::client::rof2
 
     PlayerClient* ClientState::GetLocalPlayer() const
     {
-        return static_cast<PlayerClient*>(
+        // Same one-frame cache as GetTarget: the local player pointer
+        // only changes on zone/character transitions.
+        static PlayerClient* cached=nullptr;
+        static ULONGLONG cachedAt=0;
+        static bool hasCache=false;
+        const auto now=GetTickCount64();
+        if(hasCache&&now-cachedAt<16)return cached;
+        cached=static_cast<PlayerClient*>(
             ResolvePointer(
                 m_module, m_validation,
                 addresses::LocalPlayer,
                 addresses::PlayerClientReferenceSize));
+        cachedAt=now;
+        hasCache=true;
+        return cached;
     }
 
     PlayerClient* ClientState::GetControlledPlayer() const
