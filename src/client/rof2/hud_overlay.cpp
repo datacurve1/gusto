@@ -3120,7 +3120,9 @@ void DrawBuffTimers(const D3DVIEWPORT9& view) {
     if(const auto found=names.find(spellId);found!=names.end())return found->second;
     return std::string("Spell ")+std::to_string(spellId);
   };
-  auto drawList=[&](std::vector<BuffTimerInfo> list,float y,int maxShown){
+  auto drawList=[&](const std::vector<BuffTimerInfo>& input,float y,int maxShown){
+    static thread_local std::vector<BuffTimerInfo> list;
+    list=input;
     std::sort(list.begin(),list.end(),[](const BuffTimerInfo& a,const BuffTimerInfo& b){
       const int sa=hud::BuffRemainingSeconds(a.durationTicks);
       const int sb=hud::BuffRemainingSeconds(b.durationTicks);
@@ -3156,7 +3158,11 @@ void DrawEffects(void *render, const D3DVIEWPORT9 &viewport, ULONGLONG now) {
     void* target=nullptr;
     {
       static thread_local std::unordered_map<std::uint32_t,const HudSpawn*> byId;
-      if(&e==&effects.front()){
+      static thread_local ULONGLONG byIdTick=0;
+      // Rebuild only when the snapshot refreshes (spawnTick changes),
+      // not every frame while effects are active.
+      if(byIdTick!=spawnTick){
+        byIdTick=spawnTick;
         byId.clear();
         byId.reserve(hudSpawns.size()*2+1);
         for(const auto& s:hudSpawns)byId.emplace(s.id,&s);

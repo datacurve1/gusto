@@ -398,7 +398,7 @@ namespace gusto::client::rof2
             return ConColorAt(3);
         }
 
-        std::unordered_set<std::uint32_t> GroupMemberIdsCached()
+        const std::unordered_set<std::uint32_t>& GroupMemberIdsCached()
         {
             static std::unordered_set<std::uint32_t> cached;
             static ULONGLONG cachedAt = 0;
@@ -423,7 +423,7 @@ namespace gusto::client::rof2
             return cached;
         }
 
-        std::unordered_set<std::string> RaidNamesCached()
+        const std::unordered_set<std::string>& RaidNamesCached()
         {
             static std::unordered_set<std::string> cached;
             static ULONGLONG cachedAt = 0;

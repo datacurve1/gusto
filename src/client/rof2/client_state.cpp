@@ -260,11 +260,22 @@ namespace gusto::client::rof2
 
     PlayerClient* ClientState::GetTarget() const
     {
-        return static_cast<PlayerClient*>(
+        // Called per nameplate tint (hundreds/sec while turning), so
+        // cache the validated resolution for one frame (16ms); target
+        // changes are user actions and a frame of staleness is invisible.
+        static PlayerClient* cached=nullptr;
+        static ULONGLONG cachedAt=0;
+        static bool hasCache=false;
+        const auto now=GetTickCount64();
+        if(hasCache&&now-cachedAt<16)return cached;
+        cached=static_cast<PlayerClient*>(
             ResolvePointer(
                 m_module, m_validation,
                 addresses::Target,
                 addresses::PlayerClientReferenceSize));
+        cachedAt=now;
+        hasCache=true;
+        return cached;
     }
 
     PlayerClient* ClientState::GetTradeTarget() const
