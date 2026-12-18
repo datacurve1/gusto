@@ -1798,6 +1798,9 @@ void RefreshHudSpawns(ULONGLONG now) {
     field(0x68,e.position.x); field(0x64,e.position.y); field(0x6c,e.position.z);
     field(0x80,e.heading); field(0x38c,e.owner); field(0x34c,e.guild);
     field(0x2e4,e.hp); field(0x2dc,e.hpMax);
+    { BYTE clsByte=0, lvlByte=0; field(0xeb8,clsByte); e.cls=clsByte;
+      if(!e.cls){ BYTE alt=0; field(0x19e,alt); if(alt>=1&&alt<=16)e.cls=alt; }
+      field(0x250,lvlByte); e.level=lvlByte; }
     field(0x494,e.mana); field(0x354,e.manaMax);
     field(0x1a0,e.stamina); field(0x3c4,e.staminaMax);
     field(0x13c,e.height);
