@@ -468,6 +468,7 @@ namespace gusto::client::rof2
             status.myGuild = guild > 0 && guild == selfGuild;
             status.otherGuild = guild > 0 && guild != selfGuild;
             status.guildLfg = status.lfg && status.myGuild;
+            status.self = selfBytes == localBytes;
             std::uint32_t id = 0;
             copy(selfBytes, 0x148, id);
             status.group = GroupMemberIdsCached().contains(id);
@@ -766,6 +767,7 @@ namespace gusto::client::rof2
                         ReadValue(static_cast<const BYTE*>(currentNameSpawn)+kPlayerActorOffset,contextActor) && contextActor==actor &&
                         ReadValue(static_cast<const BYTE*>(currentNameSpawn)+kCharacterTypeOffset,contextType) && contextType==1)
                         body=hud::PetNameplate(body,PetOwnerFor(currentNameSpawn));
+                    body=hud::StripMercSuffix(body);
                     formatted=hud::AttackNameplate(body,attackBrackets && matches && IsAttackingTargetNpc(target));
                     replacement=formatted.c_str();
                 }
@@ -1039,7 +1041,29 @@ namespace gusto::client::rof2
         const ClientState* state = GetClientState();
         BYTE npcLevel = 0, playerLevel = 0;
         NameplateBGR color = ConColorAt(0);
+        BYTE characterType = 0;
+        const bool typeKnown = spawn &&
+            ReadValue(static_cast<const BYTE*>(spawn) + kCharacterTypeOffset, characterType);
+        const bool isPlayer = typeKnown && characterType == 0;
         if (state && spawn == state->GetTarget() && pinkTarget) color = TargetTint(spawn);
+        else if (isPlayer && state && state->GetLocalPlayer() &&
+            (playerStatusColors.load() || playerClassColors.load()))
+        {
+            // Player tags follow the same status/class priority as the
+            // nameplate tint; NPC tags below always keep con colors.
+            const auto status = ReadPlayerStatus(
+                static_cast<const BYTE*>(spawn),
+                reinterpret_cast<const BYTE*>(state->GetLocalPlayer()));
+            const std::uint32_t argb = hud::PlayerNameplateColor(
+                status, playerStatusColors.load(), playerClassColors.load(),
+                SnapshotPalettes());
+            if (argb) color = BgrFromArgb(argb);
+            else if (conColors &&
+                ReadValue(static_cast<const BYTE*>(spawn) + kLevelOffset, npcLevel) &&
+                ReadValue(reinterpret_cast<const BYTE*>(state->GetLocalPlayer()) + kLevelOffset, playerLevel) &&
+                npcLevel && playerLevel)
+                color = GetNpcConColor(playerLevel, npcLevel);
+        }
         else if (conColors && state && spawn &&
             ReadValue(static_cast<const BYTE*>(spawn) + kLevelOffset, npcLevel) &&
             state->GetLocalPlayer() &&

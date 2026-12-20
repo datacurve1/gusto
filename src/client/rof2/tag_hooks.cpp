@@ -54,6 +54,7 @@ ValidatedClient validation;
 GetSpawnFn getSpawn = nullptr;
 NameStateFn refreshName = nullptr;
 ChatFn originalChat = nullptr;
+void* g_chatContext = nullptr;
 SRWLOCK gateLock = SRWLOCK_INIT;
 std::string gatePending, gateLastSent;
 using UseSwitchFn = void(__thiscall *)(void *, unsigned, int, int, const float *);
@@ -355,6 +356,7 @@ int ChannelNumber() {
 
 void __fastcall ChatHook(void *self, void *, const char *message, int color,
                          bool log, bool percent) {
+  g_chatContext = self;
   std::string text;
   if (Text(message, text)) {
     const auto command = InstanceGateCommand(text);
@@ -416,7 +418,7 @@ void __fastcall ChatHook(void *self, void *, const char *message, int color,
   const char* displayText = replacement.empty() ? message : replacement.c_str();
   std::string stamped;
   try {
-    HudChatText(displayText);
+    HudChatText(displayText, color);
     auto abbreviated = HudAbbreviateChat(displayText, log);
     if (!abbreviated) return;
     const std::string tagged = HudClassTagText(abbreviated->c_str());
@@ -1150,6 +1152,11 @@ bool HandleTagCommand(std::string_view command, void *context,
   return true;
 }
 
+bool InjectLocalChatLine(const char* text, int color) {
+  if (!originalChat || !g_chatContext || !text) return false;
+  originalChat(g_chatContext, HudTimestampedText(text).c_str(), color, false, true);
+  return true;
+}
 bool InstallTagHooks(HMODULE clientModule,
                      const ValidatedClient &clientValidation) {
   if (ready)

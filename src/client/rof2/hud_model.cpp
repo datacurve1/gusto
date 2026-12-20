@@ -395,6 +395,305 @@ std::string ParseTellSender(std::string_view text) {
   }
   return sender;
 }
+std::string StripMercFromChat(std::string_view text) {
+  std::string out;
+  out.reserve(text.size());
+  std::size_t i = 0;
+  while (i < text.size()) {
+    if (text.substr(i, 4) == " (M)") {
+      const std::size_t after = i + 4;
+      if (after >= text.size() || text[after] == ' ' || text[after] == '\t' ||
+          text[after] == ':' || text[after] == '\'') {
+        i = after;
+        continue;
+      }
+    }
+    out += text[i++];
+  }
+  return out;
+}
+bool ParseSayChatLine(std::string_view text, std::string &speaker,
+                      std::string &message) {
+  speaker.clear();
+  message.clear();
+  std::string_view t = text;
+  while (!t.empty() && (t.front() == ' ' || t.front() == '\t')) t.remove_prefix(1);
+  if (!t.empty() && t.front() == '[') {
+    const auto close = t.find("] ");
+    if (close != std::string_view::npos && close < 32) t.remove_prefix(close + 2);
+  }
+  auto pos = t.find(" says");
+  std::size_t verbLen = 5;
+  if (pos == std::string_view::npos) {
+    // Own lines read "You say, '...'" (singular verb).
+    pos = t.find(" say");
+    verbLen = 4;
+    if (pos != std::string_view::npos) {
+      const char after = pos + verbLen < t.size() ? t[pos + verbLen] : '\0';
+      if (after != ',' && after != ':' && after != ' ' && after != '\t') return false;
+    }
+  }
+  if (pos == std::string_view::npos || pos == 0 || pos > 255) return false;
+  const std::string_view raw = t.substr(0, pos);
+  std::string cleaned;
+  for (std::size_t i = 0; i < raw.size();) {
+    if (raw[i] == '<') {
+      const auto close = raw.find('>', i);
+      if (close == std::string_view::npos) return false;
+      i = close + 1;
+      continue;
+    }
+    if (raw[i] == '\x12') { ++i; continue; }
+    cleaned += raw[i++];
+  }
+  auto isAlpha = [](char c) {
+    return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z');
+  };
+  while (!cleaned.empty() && !isAlpha(cleaned.front())) cleaned.erase(cleaned.begin());
+  while (!cleaned.empty() && (cleaned.back() == ' ' || cleaned.back() == '\t'))
+    cleaned.pop_back();
+  if (cleaned.empty() || cleaned.size() > 63) return false;
+  std::string_view rest = t.substr(pos + verbLen); // past " says"/" say"
+  while (!rest.empty() && (rest.front() == ' ' || rest.front() == '\t' ||
+                            rest.front() == ',' || rest.front() == ':'))
+    rest.remove_prefix(1);
+  if (rest.size() >= 2 && rest.front() == '\'' && rest.back() == '\'')
+    rest = rest.substr(1, rest.size() - 2);
+  if (rest.empty()) return false;
+  speaker = cleaned;
+  message = std::string(rest);
+  return true;
+}
+std::vector<ChatBubbleSegment> ParseBubbleSegments(std::string_view message) {
+  // RoF2 dialoglinks: \x12 + 56 hex chars of link body + display text +
+  // \x12 (EQEmu SAY_LINK_BODY_SIZE for RoF2). STML item links arrive as
+  // <a href="...">Display</a>. Both yield the display name; other STML
+  // tags are dropped for bubble display.
+  std::vector<ChatBubbleSegment> out;
+  std::string plain;
+  auto flushPlain = [&]() {
+    if (!plain.empty()) { out.push_back({plain, false}); plain.clear(); }
+  };
+  std::size_t i = 0;
+  while (i < message.size()) {
+    if (message[i] == '\x12') {
+      const auto close = message.find('\x12', i + 1);
+      const std::size_t spanEnd =
+          close != std::string_view::npos ? close : message.size();
+      const std::string_view body = message.substr(i + 1, spanEnd - i - 1);
+      std::string display;
+      if (body.size() > 56) {
+        display = std::string(body.substr(56));
+      } else {
+        std::size_t k = 0;
+        while (k < body.size() &&
+               ((body[k] >= '0' && body[k] <= '9') ||
+                (body[k] >= 'A' && body[k] <= 'F') ||
+                (body[k] >= 'a' && body[k] <= 'f')))
+          ++k;
+        display = std::string(body.substr(k));
+      }
+      if (close == std::string_view::npos) {
+        const auto brOpen = display.find('[');
+        const auto brClose = brOpen == std::string::npos
+                                 ? std::string::npos
+                                 : display.find(']', brOpen + 1);
+        if (brOpen != std::string::npos && brClose != std::string::npos &&
+            brClose > brOpen + 1) {
+          if (brOpen > 0) plain += display.substr(0, brOpen);
+          flushPlain();
+          std::string kw = display.substr(brOpen + 1, brClose - brOpen - 1);
+          std::size_t ks = 0, ke = kw.size();
+          while (ks < ke && (kw[ks] == ' ' || kw[ks] == '\t')) ++ks;
+          while (ke > ks && (kw[ke - 1] == ' ' || kw[ke - 1] == '\t')) --ke;
+          kw = kw.substr(ks, ke - ks);
+          if (!kw.empty())
+            out.push_back({display.substr(brOpen, brClose - brOpen + 1), false, kw, false, true});
+          plain += display.substr(brClose + 1);
+          i = spanEnd;
+          continue;
+        }
+      }
+      flushPlain();
+      {
+        std::string disp = display.empty() ? std::string("[item]") : display;
+        bool isDialog = disp.size() >= 3 && disp.front() == '[' && disp.back() == ']';
+        std::string kw;
+        if (isDialog) {
+          kw = disp.substr(1, disp.size() - 2);
+          std::size_t ks = 0, ke = kw.size();
+          while (ks < ke && (kw[ks] == ' ' || kw[ks] == '\t')) ++ks;
+          while (ke > ks && (kw[ke - 1] == ' ' || kw[ke - 1] == '\t')) --ke;
+          kw = kw.substr(ks, ke - ks);
+          isDialog = !kw.empty();
+        }
+        if (isDialog)
+          out.push_back({disp, false, kw, false, true});
+        else
+          out.push_back({disp, true, std::string(body.substr(0, 56)), false});
+      }
+      i = close == std::string_view::npos ? message.size() : close + 1;
+      continue;
+    }
+    if (message[i] == '<') {
+      const auto close = message.find('>', i);
+      if (close != std::string_view::npos) {
+        const bool isAnchor = close > i + 1 &&
+            (message[i + 1] == 'a' || message[i + 1] == 'A') &&
+            (message[i + 2] == ' ' || message[i + 2] == '\t' || message[i + 2] == '>');
+        if (isAnchor) {
+          const auto endTag = message.find("</a>", close + 1);
+          if (endTag != std::string_view::npos) {
+            std::string display;
+            for (std::size_t k = close + 1; k < endTag;) {
+              if (message[k] == '<') {
+                const auto c2 = message.find('>', k);
+                if (c2 == std::string_view::npos || c2 > endTag) { k = endTag; break; }
+                k = c2 + 1;
+                continue;
+              }
+              display += message[k++];
+            }
+            std::string href;
+            {
+              const auto hpos = message.find("href", i);
+              if (hpos != std::string_view::npos && hpos < close) {
+                std::size_t hp = hpos + 4;
+                while (hp < close && (message[hp] == ' ' || message[hp] == '\t' || message[hp] == '=')) ++hp;
+                if (hp < close && (message[hp] == '"' || message[hp] == '\'')) {
+                  const char q = message[hp++];
+                  const auto hend = message.find(q, hp);
+                  if (hend != std::string_view::npos && hend <= close)
+                    href = std::string(message.substr(hp, hend - hp));
+                } else {
+                  const auto hend = message.find_first_of(" \t>", hp);
+                  const std::size_t hend2 = hend == std::string_view::npos ? close : std::min(hend, close);
+                  if (hend2 > hp) href = std::string(message.substr(hp, hend2 - hp));
+                }
+              }
+            }
+            flushPlain();
+            {
+              std::string disp = display.empty() ? std::string("[item]") : display;
+              bool isDialog = disp.size() >= 3 && disp.front() == '[' && disp.back() == ']';
+              std::string kw;
+              if (isDialog) {
+                kw = disp.substr(1, disp.size() - 2);
+                std::size_t ks = 0, ke = kw.size();
+                while (ks < ke && (kw[ks] == ' ' || kw[ks] == '\t')) ++ks;
+                while (ke > ks && (kw[ke - 1] == ' ' || kw[ke - 1] == '\t')) --ke;
+                kw = kw.substr(ks, ke - ks);
+                isDialog = !kw.empty();
+              }
+              if (isDialog)
+                out.push_back({disp, false, kw, true, true});
+              else
+                out.push_back({disp, true, href, true});
+            }
+            i = endTag + 4;
+            continue;
+          }
+        }
+        i = close + 1;
+        continue;
+      }
+    }
+    if (message[i] == '[') {
+      if (i + 1 < message.size() && message[i + 1] == '\x12') {
+        // Dialoglink-bracket form: [\x12<body56>phrase\x12]
+        const auto linkClose = message.find('\x12', i + 2);
+        if (linkClose != std::string_view::npos &&
+            linkClose + 1 < message.size() && message[linkClose + 1] == ']') {
+          const std::string_view lbody = message.substr(i + 2, linkClose - i - 2);
+          std::string disp;
+          if (lbody.size() > 56) {
+            disp = std::string(lbody.substr(56));
+          } else {
+            std::size_t k = 0;
+            while (k < lbody.size() &&
+                   ((lbody[k] >= '0' && lbody[k] <= '9') ||
+                    (lbody[k] >= 'A' && lbody[k] <= 'F') ||
+                    (lbody[k] >= 'a' && lbody[k] <= 'f')))
+              ++k;
+            disp = std::string(lbody.substr(k));
+          }
+          std::size_t ks = 0, ke = disp.size();
+          while (ks < ke && (disp[ks] == ' ' || disp[ks] == '\t')) ++ks;
+          while (ke > ks && (disp[ke - 1] == ' ' || disp[ke - 1] == '\t')) --ke;
+          disp = disp.substr(ks, ke - ks);
+          if (!disp.empty()) {
+            flushPlain();
+            out.push_back({"[" + disp + "]", false, disp, false, true});
+            i = linkClose + 2;
+            continue;
+          }
+        }
+      }
+      const auto close = message.find(']', i + 1);
+      if (close != std::string_view::npos && close > i + 1 && close - i <= 80) {
+        std::string keyword(message.substr(i + 1, close - i - 1));
+        std::size_t ks = 0, ke = keyword.size();
+        while (ks < ke && (keyword[ks] == ' ' || keyword[ks] == '\t')) ++ks;
+        while (ke > ks && (keyword[ke - 1] == ' ' || keyword[ke - 1] == '\t')) --ke;
+        keyword = keyword.substr(ks, ke - ks);
+        if (!keyword.empty()) {
+          flushPlain();
+          out.push_back({std::string(message.substr(i, close - i + 1)), false, keyword, false, true});
+          i = close + 1;
+          continue;
+        }
+      }
+    }
+    if (message[i] == ':') {
+      std::size_t j = i + 1;
+      while (j < message.size() && j - i <= 25) {
+        const char c = message[j];
+        if (c == ':') break;
+        if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+              (c >= '0' && c <= '9') || c == '_' || c == '+' || c == '-')) break;
+        ++j;
+      }
+      if (j < message.size() && message[j] == ':' && j > i + 1) {
+        flushPlain();
+        std::string ename(message.substr(i + 1, j - i - 1));
+        for (char& c : ename) if (c >= 'A' && c <= 'Z') c = char(c - 'A' + 'a');
+        out.push_back({ename, false, ename, false, false, true});
+        i = j + 1;
+        continue;
+      }
+    }
+    plain += message[i++];
+  }
+  flushPlain();
+  if (out.empty()) out.push_back({std::string(message), false});
+  return out;
+}
+DialogLinkInfo DecodeDialogLinkBody(std::string_view body) {
+  DialogLinkInfo info;
+  if (body.size() < 56) return info;
+  auto hexAt = [&](std::size_t pos, std::size_t len) -> std::uint32_t {
+    std::uint32_t v = 0;
+    for (std::size_t i = 0; i < len && pos + i < body.size(); ++i) {
+      const char c = body[pos + i];
+      v <<= 4;
+      if (c >= '0' && c <= '9') v |= std::uint32_t(c - '0');
+      else if (c >= 'A' && c <= 'F') v |= std::uint32_t(c - 'A' + 10);
+      else if (c >= 'a' && c <= 'f') v |= std::uint32_t(c - 'a' + 10);
+      else return 0;
+    }
+    return v;
+  };
+  info.action = int(hexAt(0, 1));
+  info.itemId = hexAt(1, 5);
+  for (int i = 0; i < 6; ++i) info.aug[i] = hexAt(6 + i * 5, 5);
+  info.evolving = int(hexAt(36, 1));
+  info.evolveGroup = hexAt(37, 4);
+  info.evolveLevel = int(hexAt(41, 2));
+  info.ornamentIcon = hexAt(43, 5);
+  info.hash = hexAt(48, 8);
+  info.valid = true;
+  return info;
+}
 bool IsTellOrInviteText(std::string_view text) {
   return !ParseTellSender(text).empty() ||
          text.find(" invites you to join ") != std::string_view::npos;
@@ -556,10 +855,13 @@ AbbreviatedChatLine AbbreviateChatLine(std::string_view text,
   // parsing. Parse a tag-stripped copy; the original is kept for the
   // no-match return above.
   std::string cleanedStorage;
+  std::vector<std::size_t> cleanMap;
+  const std::string_view originalText = text;
   std::string_view cleaned = text;
   if (text.find('<') != std::string_view::npos ||
       text.find('\x12') != std::string_view::npos) {
     cleanedStorage.reserve(text.size());
+    cleanMap.reserve(text.size());
     for (std::size_t i = 0; i < text.size();) {
       if (text[i] == '<') {
         const auto close = text.find('>', i);
@@ -569,7 +871,10 @@ AbbreviatedChatLine AbbreviateChatLine(std::string_view text,
       }
       // EQ name links wrap senders in \x12 markers (with a leading token
       // digit); drop the marker bytes, sender cleanup removes the rest.
+      // cleanMap records cleaned->original offsets so message links can
+      // be restored byte-for-byte below.
       if (text[i] == '\x12') { ++i; continue; }
+      cleanMap.push_back(i);
       cleanedStorage += text[i++];
     }
     cleaned = cleanedStorage;
@@ -711,7 +1016,15 @@ AbbreviatedChatLine AbbreviateChatLine(std::string_view text,
     }
   }
   if (!matched || sender.empty()) return out;
-  out.text = "[" + prefix + "] [" + sender + "]: " + std::string(message);
+  std::string_view messageOrig = message;
+  if (!cleanMap.empty() && firstQuote < cleanMap.size() &&
+      lastQuote > firstQuote && lastQuote < cleanMap.size()) {
+    const std::size_t oStart = cleanMap[firstQuote] + 1;
+    const std::size_t oEnd = cleanMap[lastQuote];
+    if (oStart < oEnd && oEnd <= originalText.size())
+      messageOrig = originalText.substr(oStart, oEnd - oStart);
+  }
+  out.text = "[" + prefix + "] [" + sender + "]: " + std::string(messageOrig);
   return out;
 }
 const char *TargetRingStyleName(int style) {
@@ -833,6 +1146,18 @@ NameplatePalettes DefaultNameplatePalettes() {
 std::uint32_t PlayerNameplateColor(const PlayerNameplateStatus &s,
                                    bool useStatus, bool useClass,
                                    const NameplatePalettes &pal) {
+  // With both toggles on, class colors take over the nameplate except
+  // for other players who are AFK / LFG / grouped / raided, which keep
+  // their status colors (AFK > LFG > Group > Raid).
+  if (useClass && s.cls >= 1 && s.cls <= 16) {
+    if (useStatus && !s.self) {
+      if (s.afk) return pal.status[2];
+      if (s.lfg) return pal.status[s.guildLfg ? 5 : 4];
+      if (s.group) return pal.status[6];
+      if (s.raid) return pal.status[7];
+    }
+    return pal.cls[s.cls - 1];
+  }
   if (useStatus) {
     // Zeal get_player_color_index priority over the status palette.
     if (s.pvpEnemy) return pal.status[0];
@@ -845,9 +1170,8 @@ std::uint32_t PlayerNameplateColor(const PlayerNameplateStatus &s,
     if (s.roleplay) return pal.status[8];
     if (s.myGuild) return pal.status[9];
     if (s.otherGuild) return pal.status[10];
+    return pal.status[11]; // Adventurer default
   }
-  if (useClass && s.cls >= 1 && s.cls <= 16) return pal.cls[s.cls - 1];
-  if (useStatus) return pal.status[11]; // Adventurer default
   return 0;
 }
 std::uint32_t PlayerNameplateColor(const PlayerNameplateStatus &s,
@@ -873,6 +1197,14 @@ std::string PetNameplate(std::string_view base,std::string_view owner) {
   auto caption=PetOwnerCaption(owner);
   if (!caption.empty()) { if (!result.empty()) result+='\n'; result+=caption; }
   return result;
+}
+std::string StripMercSuffix(std::string_view base) {
+  auto split = base.find('\n');
+  auto first = base.substr(0, split);
+  if (first.ends_with(" (M)")) first.remove_suffix(4);
+  std::string out(first);
+  if (split != std::string_view::npos) { out += '\n'; out += base.substr(split + 1); }
+  return out;
 }
 std::string AttackNameplate(std::string_view base,bool attack) {
   auto split=base.find('\n'); auto first=base.substr(0,split);

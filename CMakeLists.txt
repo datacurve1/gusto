@@ -61,7 +61,7 @@ target_compile_definitions(gusto PRIVATE
     GUSTO_BUILD
 )
 
-target_link_libraries(gusto PRIVATE bcrypt gdi32 winmm)
+target_link_libraries(gusto PRIVATE bcrypt gdi32 winmm gdiplus)
 if(MINGW)
     target_link_options(gusto PRIVATE -static-libgcc -static-libstdc++)
 endif()
@@ -71,6 +71,15 @@ set_target_properties(gusto PROPERTIES
     PREFIX ""
     SUFFIX ".dll"
 )
+
+# Bundle the chat-bubble emoticon pack with build outputs: after building
+# the plugin, copy assets/emoticons to <build>/gusto-emoticons so the whole
+# folder can be dropped beside eqgame.exe (see README "Chat-bubble emoticons").
+add_custom_command(TARGET gusto POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E copy_directory
+        ${CMAKE_CURRENT_SOURCE_DIR}/assets/emoticons
+        ${CMAKE_BINARY_DIR}/gusto-emoticons
+    COMMENT "Copying chat-bubble emoticon pack to build output")
 
 add_executable(gusto_safety_tests
     test/gusto_safety_tests.cpp
@@ -113,7 +122,7 @@ target_compile_definitions(gusto_safety_tests PRIVATE
     NOMINMAX
 )
 
-target_link_libraries(gusto_safety_tests PRIVATE bcrypt gdi32 winmm)
+target_link_libraries(gusto_safety_tests PRIVATE bcrypt gdi32 winmm gdiplus)
 
 add_executable(gusto_tagging_tests
     test/tagging_tests.cpp

@@ -64,7 +64,7 @@ std::string JoinClassFlags(const std::array<bool, 16> &flags);
 struct RaidMemberInfo {
   std::string name;
   int cls = 0, group = -1, hpPercent = 0;
-  bool groupLeader = false, inZone = false, self = false;
+  bool groupLeader = false, inZone = false, self = false, afk = false;
 };
 struct RaidBarOptions {
   bool byGroup = false, showAll = false;
@@ -77,6 +77,30 @@ std::vector<int> OrderRaidBars(const std::vector<RaidMemberInfo> &members,
 // Zeal /timestamp modes: 1=[hh:mm:ss tt] 12h, 2=[HH:mm], 3=[HH:mm:ss].
 std::string FormatChatTimestamp(int mode, int hour24, int minute, int second);
 std::string ParseTellSender(std::string_view text);
+std::string StripMercFromChat(std::string_view text);
+bool ParseSayChatLine(std::string_view text, std::string &speaker,
+                      std::string &message);
+struct ChatBubbleSegment {
+  std::string text;
+  bool link = false;
+  std::string body; // dialoglink body (56 hex chars), STML href, or dialog keyword
+  bool stml = false;
+  bool dialog = false; // [bracketed] NPC dialog option; body is the keyword
+  bool emoticon = false; // :name: image token; body is the emoticon key
+};
+struct DialogLinkInfo {
+  bool valid = false;
+  int action = 0;
+  std::uint32_t itemId = 0;
+  std::array<std::uint32_t, 6> aug{};
+  int evolving = 0;
+  std::uint32_t evolveGroup = 0;
+  int evolveLevel = 0;
+  std::uint32_t ornamentIcon = 0;
+  std::uint32_t hash = 0;
+};
+DialogLinkInfo DecodeDialogLinkBody(std::string_view body);
+std::vector<ChatBubbleSegment> ParseBubbleSegments(std::string_view message);
 bool IsTellOrInviteText(std::string_view text);
 // Tell tab-completion: "/tell <partial>" -> cycle matching names.
 bool ParseTellCompletionPrefix(std::string_view text, std::string &commandPart,
@@ -161,13 +185,15 @@ constexpr int NotificationSoundCount =
     int(sizeof(kNotificationSounds) / sizeof(kNotificationSounds[0]));
 int FindNotificationSound(std::string_view nameOrFile);
 std::string LowerAscii(std::string_view text);
-// Zeal player nameplate colors: status priority (PvP > AFK > LD > LFG >
-// Group > Raid > Roleplay > Guild > Adventurer), with class tint as the
-// Adventurer-tier fallback. Returns ARGB, or 0 for no tint override.
+// Player nameplate colors. With both toggles on, class colors take
+// over except AFK/LFG/Group/Raid status exceptions for other players.
+// Status-only keeps the Zeal priority (PvP > AFK > LD > LFG > Group >
+// Raid > Roleplay > Guild > Adventurer). Returns ARGB, or 0 for none.
 struct PlayerNameplateStatus {
   bool pvpEnemy = false, pvpAlly = false, afk = false, ld = false,
        lfg = false, guildLfg = false, group = false, raid = false,
        roleplay = false, myGuild = false, otherGuild = false;
+  bool self = false;
   int cls = 0;
 };
 std::uint32_t ClassNameplateColor(int cls);
@@ -191,6 +217,7 @@ bool ShowStaminaBar(bool player);
 std::string PetOwnerCaption(std::string_view ownerName);
 std::string PetNameplate(std::string_view base, std::string_view ownerName);
 std::string AttackNameplate(std::string_view base, bool attacking);
+std::string StripMercSuffix(std::string_view base);
 std::string StripTagText(std::string_view base, std::string_view tag);
 float ArrowScaleFromSlider(float x, float left, float width);
 // Low-spec tuning for dual-core machines, applied automatically (there is

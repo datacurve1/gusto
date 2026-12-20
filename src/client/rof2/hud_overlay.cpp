@@ -36,6 +36,7 @@
 #include <windowsx.h>
 #define DIRECTINPUT_VERSION 0x0800
 #include <dinput.h>
+#include <gdiplus.h>
 namespace gusto::client::rof2 {
 namespace {
 using hud::Point;
@@ -86,6 +87,10 @@ struct Settings {
   bool inviteSound=false;
   int abbrevChat=0;
   bool classChatColors=false; // class tags in chat (RoF2-native; STML colors are not parsed)
+  bool chatBubblesPlayers=false, chatBubblesNpcs=false; // say bubbles, split by speaker type
+  float bubbleScale=1; // bubble size multiplier
+  float emoticonScale=1; // :name: bubble image size relative to the text line
+  std::uint32_t bubbleColor=0xffffff, bubbleFontColor=0x141414;
   bool triggers=false; float triggerX=100,triggerY=200;
   bool autoConsent=false; // Zeal: grant /consent on "Consent me" tells from group/raid/guild
   bool autoConsentAll=false; // grant to anyone telling "Consent me" (explicit opt-in)
@@ -94,8 +99,10 @@ struct Settings {
   bool buffTimers=true; // buff panel (own buffs; separated from minimap)
   bool tickBar=true; // approximate server-tick phase bar under the minimap clock
   float buffX=100, buffY=340; // buff panel position (see /gusto buffpos)
+  float expBarX=280, expBarY=200; // exp/hour + tick bar (separate from minimap)
   std::string triggerFile;
   bool mapWindowed=false, mapFrame=true;
+  bool mapExpanded=false; // expanded map stays open across zoning when selected
   float mapOpacity=1;
   float mapWinX=-1,mapWinY=-1,mapWinW=720,mapWinH=580;
   float barRange = 250, arrowScale = 1,barWidth=48,barHeight=4;
@@ -118,6 +125,17 @@ std::string zoneName, mapZone, lastError;
 hud::Map map;
 std::shared_ptr<const hud::Map> externalMapData;
 std::vector<hud::FloatEffect> effects;
+struct ChatBubble {
+  std::uint32_t targetId = 0;
+  std::uintptr_t identity = 0;
+  std::string speakerKey;
+  std::string text;
+  std::vector<hud::ChatBubbleSegment> segs;
+  float ageMs = 0;
+  int scroll = 0;
+  bool cloud = false;
+};
+std::vector<ChatBubble> chatBubbles;
 struct HudSpawn {
   void *object = nullptr;
   void *actor = nullptr;
@@ -136,6 +154,7 @@ struct HudSpawn {
   ULONGLONG sampledAt = 0, prevSampledAt = 0;
   bool hasPrev = false;
   bool ownerIsPlayer = false;
+  bool afk = false;
   int hp = -1, hpMax = 0, mana = -1, manaMax = 0, stamina = -1, staminaMax = 0;
 };
 std::vector<HudSpawn> hudSpawns;
@@ -146,6 +165,8 @@ std::vector<BuffTimerInfo> localBuffs;
 bool expResetPending = false;
 std::string pendingConsentName;
 std::string lastChatDiag="not tried";
+std::string lastBubbleDiag="not tried";
+int lastSayChatColor = 0;
 std::string lastRingDiag="not tried";
 // Commands queued from the command hook and flushed at frame time:
 // submitting from inside InterpretCmd is dropped by the client
@@ -177,6 +198,12 @@ std::string BarColorName(std::uint32_t color){int index=BarColorIndex(color);ret
 
 constexpr std::uint32_t ghostPalette[]={0xffffffff,0xffff8024,0xff55bfff,0xff65ed96,0xffff70c9,0xffb68bff,0xffffdf66,0xffff5555};
 const char* ghostColorNames[]={"White","Orange","Blue","Green","Pink","Purple","Yellow","Red"};
+const std::uint32_t bubbleColorChoices[]={0xffffff,0xfff7ae,0xbfe3ff,0xffc7e0,0xc8f7c8,0x2a2f3a};
+const char* bubbleColorNames[]={"White","Cream","Sky","Pink","Mint","Charcoal"};
+const std::uint32_t bubbleFontColorChoices[]={0x141414,0x222222,0x1b2a4a,0x3a0d0d,0x0d2b1a,0xffffff};
+const char* bubbleFontColorNames[]={"Black","Charcoal","Navy","Maroon","Forest","White"};
+int BubbleColorIndex(std::uint32_t c){c&=0xffffffu;for(int i=0;i<6;++i)if(bubbleColorChoices[i]==c)return i;return 0;}
+int BubbleFontColorIndex(std::uint32_t c){c&=0xffffffu;for(int i=0;i<6;++i)if(bubbleFontColorChoices[i]==c)return i;return 0;}
 int GhostColorIndex(std::uint32_t color){for(int i=0;i<8;++i)if(ghostPalette[i]==color)return i;return 0;}
 hud::Point lifeViewer; bool lifeViewerValid=false;
 int skeletonLaughId=-1;
@@ -318,12 +345,19 @@ void Save() {
   put(L"ChatTimestamps",cfg.chatTimestamps); put(L"TellSound",cfg.tellSound);
   put(L"InviteSound",cfg.inviteSound);
   put(L"ChatAbbrev",cfg.abbrevChat); put(L"ClassChatColors",cfg.classChatColors);
+  put(L"ChatBubbles",cfg.chatBubblesPlayers||cfg.chatBubblesNpcs);
+  put(L"ChatBubblesPlayers",cfg.chatBubblesPlayers); put(L"ChatBubblesNpcs",cfg.chatBubblesNpcs);
+  put(L"BubbleScale",cfg.bubbleScale);
+  put(L"EmoticonScale",cfg.emoticonScale);
+  put(L"BubbleColor",cfg.bubbleColor&0xffffffu); put(L"BubbleFontColor",cfg.bubbleFontColor&0xffffffu);
   put(L"Triggers",cfg.triggers); put(L"TriggerX",cfg.triggerX); put(L"TriggerY",cfg.triggerY);
   put(L"AutoConsent",cfg.autoConsent); put(L"AutoConsentAll",cfg.autoConsentAll); put(L"ExpRateShow",cfg.expRateShow);
   put(L"FloatSize",cfg.floatSizeIdx);
   put(L"BuffTimers",cfg.buffTimers); put(L"TickBar",cfg.tickBar);
   put(L"BuffX",cfg.buffX); put(L"BuffY",cfg.buffY);
+  put(L"ExpBarX",cfg.expBarX); put(L"ExpBarY",cfg.expBarY);
   put(L"MapWindowed",cfg.mapWindowed); put(L"MapFrame",cfg.mapFrame);
+  put(L"MapExpanded",cfg.mapExpanded);
   put(L"MapWinX",cfg.mapWinX); put(L"MapWinY",cfg.mapWinY); put(L"MapWinW",cfg.mapWinW); put(L"MapWinH",cfg.mapWinH);
   put(L"MapOpacity",cfg.mapOpacity);
   auto putText=[&](const wchar_t* key,const std::string& value){
@@ -463,6 +497,12 @@ void Load() {
   cfg.chatTimestamps=std::clamp(get(L"ChatTimestamps",0),0,3);
   cfg.abbrevChat=std::clamp(get(L"ChatAbbrev",0),0,2);
   cfg.classChatColors=get(L"ClassChatColors",0)!=0;
+  cfg.chatBubblesPlayers=get(L"ChatBubblesPlayers",get(L"ChatBubbles",0))!=0;
+  cfg.bubbleScale=number(L"BubbleScale",1,.5f,2.5f);
+  cfg.emoticonScale=number(L"EmoticonScale",1,.25f,4.f);
+  cfg.bubbleColor=0xff000000u|(std::uint32_t(get(L"BubbleColor",0xffffff))&0xffffffu);
+  cfg.bubbleFontColor=0xff000000u|(std::uint32_t(get(L"BubbleFontColor",0x141414))&0xffffffu);
+  cfg.chatBubblesNpcs=get(L"ChatBubblesNpcs",get(L"ChatBubbles",0))!=0;
   cfg.tellSound=get(L"TellSound",0)!=0;
   cfg.inviteSound=get(L"InviteSound",0)!=0;
   {
@@ -486,8 +526,10 @@ void Load() {
   cfg.buffTimers=get(L"BuffTimers",1)!=0;
   cfg.tickBar=get(L"TickBar",1)!=0;
   cfg.buffX=number(L"BuffX",100,0,16000); cfg.buffY=number(L"BuffY",340,0,16000);
+  cfg.expBarX=number(L"ExpBarX",280,0,16000); cfg.expBarY=number(L"ExpBarY",200,0,16000);
   cfg.triggerX=number(L"TriggerX",100,0,16000); cfg.triggerY=number(L"TriggerY",200,0,16000);
   cfg.mapWindowed=get(L"MapWindowed",0)!=0; cfg.mapFrame=get(L"MapFrame",1)!=0;
+  cfg.mapExpanded=get(L"MapExpanded",0)!=0; fullMap=cfg.mapExpanded;
   cfg.mapWinX=number(L"MapWinX",-1,-1,16000); cfg.mapWinY=number(L"MapWinY",-1,-1,16000);
   cfg.mapWinW=number(L"MapWinW",720,220,4000); cfg.mapWinH=number(L"MapWinH",580,180,4000);
   cfg.mapOpacity=number(L"MapOpacity",1,.1f,1);
@@ -941,6 +983,7 @@ public:
     }
   }
   float Width(std::string_view text, int font = 1, float scale = 1) {
+    font = std::clamp(font, 0, 2);
     float w = 0;
     for (unsigned char c : text)
       w += widths[font][(c >= 32 && c < 128) ? c - 32 : '?' - 32] * scale;
@@ -954,6 +997,7 @@ public:
   void Text(float x, float y, std::string_view text, std::uint32_t color,
             int font = 1, float scale = 1, bool center = false,
             bool shadow = true) {
+    font = std::clamp(font, 0, 2);
     if (center)
       x -= Width(text, font, scale) / 2;
     if (shadow)
@@ -995,6 +1039,8 @@ std::vector<Button> buttons;
 Button fullMapBounds{}, arrowSliderBounds{};
 bool arrowSliding=false;
 bool buffDragging=false; float buffDragX=0,buffDragY=0;
+bool raidDragging=false; float raidDragX=0,raidDragY=0;
+bool expDragging=false; float expDragX=0,expDragY=0;
 float menuX = 0, menuY = 0, menuW = 300, menuH = 0, mapCX = 0, mapCY = 0,
       mapR = 86;
 bool Inside(float x, float y, const Button &b) {
@@ -1003,6 +1049,31 @@ bool Inside(float x, float y, const Button &b) {
 bool MapHit(float x, float y) {
   return cfg.minimap && std::hypot(x - mapCX, y - mapCY) <= mapR;
 }
+struct BubbleLinkHit {
+  Button rect{};
+  std::string body;
+  std::string display;
+  bool stml = false;
+  bool dialog = false;
+};
+std::vector<BubbleLinkHit> bubbleLinkHits;
+struct BubbleItemTipState {
+  bool open = false;
+  float x = 0, y = 0;
+  std::string title;
+  std::string body;
+  std::vector<std::string> lines;
+};
+BubbleItemTipState bubbleItemTip;
+void OpenBubbleItemTip(const BubbleLinkHit& hit, float clickX, float clickY);
+struct BubbleScrollHit {
+  Button rect{};
+  std::string speakerKey;
+  std::uint32_t targetId = 0;
+};
+std::vector<BubbleScrollHit> bubbleScrollHits;
+std::vector<std::vector<hud::ChatBubbleSegment>> WrapBubbleSegments(
+    const std::vector<hud::ChatBubbleSegment>& segs, float s, int font);
 bool OwnedPoint(float x, float y) {
   if (MapHit(x, y))
     return true;
@@ -1013,6 +1084,12 @@ bool OwnedPoint(float x, float y) {
     return true;
   for (auto b : buttons)
     if (Inside(x, y, b))
+      return true;
+  for (const auto& h : bubbleLinkHits)
+    if (Inside(x, y, h.rect))
+      return true;
+  for (const auto& h : bubbleScrollHits)
+    if (Inside(x, y, h.rect))
       return true;
   return false;
 }
@@ -1207,6 +1284,16 @@ void Action(int a) {
   case 160: cfg.abbrevChat=(cfg.abbrevChat+2)%3; break;
   case 161: cfg.abbrevChat=(cfg.abbrevChat+1)%3; break;
   case 162: cfg.classChatColors=!cfg.classChatColors; break;
+  case 216: cfg.chatBubblesPlayers=!cfg.chatBubblesPlayers; break;
+  case 217: cfg.chatBubblesNpcs=!cfg.chatBubblesNpcs; break;
+  case 220: cfg.bubbleScale=std::clamp(cfg.bubbleScale-.1f,.5f,2.5f); break;
+  case 221: cfg.bubbleScale=std::clamp(cfg.bubbleScale+.1f,.5f,2.5f); break;
+  case 222: cfg.bubbleColor=0xff000000u|bubbleColorChoices[(BubbleColorIndex(cfg.bubbleColor)+5)%6]; break;
+  case 223: cfg.bubbleColor=0xff000000u|bubbleColorChoices[(BubbleColorIndex(cfg.bubbleColor)+1)%6]; break;
+  case 224: cfg.bubbleFontColor=0xff000000u|bubbleFontColorChoices[(BubbleFontColorIndex(cfg.bubbleFontColor)+5)%6]; break;
+  case 225: cfg.bubbleFontColor=0xff000000u|bubbleFontColorChoices[(BubbleFontColorIndex(cfg.bubbleFontColor)+1)%6]; break;
+  case 226: cfg.emoticonScale=std::clamp(cfg.emoticonScale-.25f,.25f,4.f); break;
+  case 227: cfg.emoticonScale=std::clamp(cfg.emoticonScale+.25f,.25f,4.f); break;
   case 41: cfg.healing=!cfg.healing; break;
   case 42: cfg.players=!cfg.players; break;
   case 43: cfg.pets=!cfg.pets; break;
@@ -1272,7 +1359,7 @@ void Action(int a) {
   }
   case 90:cfg.life.range=std::max(25.f,cfg.life.range-25);break;
   case 91:cfg.life.range=std::min(1000.f,cfg.life.range+25);break;
-  case 70: fullMap=!fullMap; break;
+  case 70: fullMap=!fullMap; cfg.mapExpanded=fullMap; break;
   case 74: OpenHudExternalMap(); break;
   case 73: cfg.petOwnerNames=!cfg.petOwnerNames; SetNativePetOwnerNames(cfg.petOwnerNames); break;
   case 71: case 72: {
@@ -1285,6 +1372,7 @@ void Action(int a) {
   }
   case 40:
     fullMap = false;
+    cfg.mapExpanded = false;
     break;
   default:
     if (a >= 30 && a < 34)
@@ -1299,6 +1387,8 @@ void CancelHudInput(UINT message) {
   // Losing mouse capture is independent of keyboard focus. EQ can transfer
   // capture during ordinary play without releasing a held movement key.
   if (arrowSliding) {arrowSliding=false;Save();}
+  if (raidDragging) {raidDragging=false;Save();}
+  if (expDragging) {expDragging=false;Save();}
   mapGesture.Cancel();
   dragging = ownedLeft = ownedRight = false;
 }
@@ -1349,7 +1439,23 @@ LRESULT CALLBACK HudWndProc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp) {
       if (OwnedPoint(x, y)) {
         wheelMessageTick = GetTickCount64();
         const int delta = GET_WHEEL_DELTA_WPARAM(wp);
-        if (delta && MapHit(x, y)) {
+        bool scrolled = false;
+        if (delta) {
+          for (const auto& hit : bubbleScrollHits) {
+            if (!Inside(x, y, hit.rect)) continue;
+            for (auto& b : chatBubbles) {
+              if (b.speakerKey != hit.speakerKey || b.targetId != hit.targetId) continue;
+              const int total = int(WrapBubbleSegments(b.segs, cfg.scale * cfg.bubbleScale, 0).size());
+              const int maxScroll = std::max(0, total - 5);
+              b.scroll = std::clamp(b.scroll + (delta > 0 ? -1 : 1), 0, maxScroll);
+              scrolled = true;
+              break;
+            }
+            if (scrolled) break;
+          }
+        }
+        if (!scrolled && delta && (MapHit(x, y) ||
+                      ((fullMap || mapGesture.preview) && Inside(x, y, fullMapBounds)))) {
           cfg.zoom = std::clamp(cfg.zoom + (delta > 0 ? -1 : 1), 0, 4);
           Save();
         }
@@ -1360,10 +1466,55 @@ LRESULT CALLBACK HudWndProc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp) {
       blockLeftUntil = GetTickCount64() + 250;
       consumed = true;
       bool button = false;
-      for (auto b : buttons)
+      for (const auto& hit : bubbleLinkHits) {
+        if (Inside(x, y, hit.rect)) {
+          if (hit.dialog) {
+            SubmitHudCommand(("/say " + hit.body).c_str());
+            lastBubbleDiag = "bub:dialog " + hit.body;
+          } else {
+            std::string linkLine;
+            if (hit.stml) linkLine = "<a href=\"" + hit.body + "\">" + hit.display + "</a>";
+            else linkLine = std::string(1, '\x12') + hit.body + hit.display + '\x12';
+            InjectLocalChatLine(linkLine.c_str(), lastSayChatColor ? lastSayChatColor : 258);
+            lastBubbleDiag = "bub:linkclick " + hit.display;
+          }
+          button = true;
+          break;
+        }
+      }
+      if (!button) {
+        for (const auto& hit : bubbleScrollHits) {
+          if (!Inside(x, y, hit.rect)) continue;
+          const ChatBubble* bb = nullptr;
+          for (const auto& b : chatBubbles)
+            if (b.speakerKey == hit.speakerKey && b.targetId == hit.targetId) { bb = &b; break; }
+          const hud::ChatBubbleSegment* firstDialog = nullptr;
+          if (bb) for (const auto& sg : bb->segs) if (sg.dialog) { firstDialog = &sg; break; }
+          if (bb && !bb->cloud && firstDialog) {
+            SubmitHudCommand(("/say " + firstDialog->body).c_str());
+            lastBubbleDiag = "bub:dialogfirst " + firstDialog->body;
+            button = true;
+            break;
+          }
+          if (bb && !bb->cloud) {
+            for (const auto& e : hudSpawns) {
+              if (e.id != bb->targetId || e.type == 0) continue;
+              SubmitHudCommand(("/target " + std::string(e.name)).c_str());
+              SubmitHudCommand("/hail");
+              lastBubbleDiag = "bub:hail " + std::string(e.name);
+              button = true;
+              break;
+            }
+          }
+          if (button) break;
+        }
+      }
+      if (!button) for (auto b : buttons)
         if (Inside(x, y, b)) {
           if (b.action==75) { arrowSliding=true; UpdateArrowSlider(x); }
           else if (b.action==190) { buffDragging=true; buffDragX=x-cfg.buffX; buffDragY=y-cfg.buffY; }
+          else if (b.action==191) { raidDragging=true; raidDragX=x-cfg.raidBarX; raidDragY=y-cfg.raidBarY; }
+          else if (b.action==192) { expDragging=true; expDragX=x-cfg.expBarX; expDragY=y-cfg.expBarY; }
           else Action(b.action);
           button = true;
           break;
@@ -1381,6 +1532,14 @@ LRESULT CALLBACK HudWndProc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp) {
       cfg.buffX=std::max(0.f,x-buffDragX);
       cfg.buffY=std::max(0.f,y-buffDragY);
       consumed=true;
+    } else if (message == WM_MOUSEMOVE && raidDragging && ownedLeft) {
+      cfg.raidBarX=std::max(0.f,x-raidDragX);
+      cfg.raidBarY=std::max(0.f,y-raidDragY);
+      consumed=true;
+    } else if (message == WM_MOUSEMOVE && expDragging && ownedLeft) {
+      cfg.expBarX=std::max(0.f,x-expDragX);
+      cfg.expBarY=std::max(0.f,y-expDragY);
+      consumed=true;
     } else if (message == WM_MOUSEMOVE && dragging) {
       cfg.x = std::max(0.f,x-dragX);
       cfg.y = std::max(0.f,y-dragY);
@@ -1388,6 +1547,8 @@ LRESULT CALLBACK HudWndProc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp) {
     } else if (message == WM_LBUTTONUP && ownedLeft) {
       if (arrowSliding) { arrowSliding=false; Save(); }
       if (buffDragging) { buffDragging=false; Save(); }
+      if (raidDragging) { raidDragging=false; Save(); }
+      if (expDragging) { expDragging=false; Save(); }
       const bool wasDragging=dragging;
       mapGesture.Release(GetTickCount64());
       dragging=false;
@@ -1411,6 +1572,8 @@ LRESULT CALLBACK HudWndProc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp) {
     } else if (message == WM_KEYDOWN && wp == VK_ESCAPE && (menu || fullMap)) {
       menu = false;
       fullMap = false;
+      cfg.mapExpanded = false;
+      Save();
       mapGesture.Cancel();
       dragging=false; capture=-1;
       consumed = true;
@@ -1806,6 +1969,7 @@ void RefreshHudSpawns(ULONGLONG now) {
     field(0x148,e.id); field(0x125,e.type);
     field(0x68,e.position.x); field(0x64,e.position.y); field(0x6c,e.position.z);
     field(0x80,e.heading); field(0x38c,e.owner); field(0x34c,e.guild);
+    { int afkTmp=0; field(0x3c0,afkTmp); e.afk=(afkTmp!=0); }
     field(0x2e4,e.hp); field(0x2dc,e.hpMax);
     { BYTE clsByte=0, lvlByte=0; field(0xeb8,clsByte); e.cls=clsByte;
       if(!e.cls){ BYTE alt=0; field(0x19e,alt); if(alt>=1&&alt<=16)e.cls=alt; }
@@ -2387,6 +2551,40 @@ void RingButton(float x, float y, const char *text, int action) {
               cfg.scale, true, false);
   buttons.push_back({x - r, y - r, r * 2, r * 2, action});
 }
+// Exp/hour + server-tick bar: its own draggable panel (action 192),
+// separated from the minimap. Visibility still follows the existing
+// expRateShow / tickBar toggles.
+void DrawExpBar(const D3DVIEWPORT9 &view) {
+  if (!cfg.expRateShow && !cfg.tickBar) return;
+  const float s = cfg.scale;
+  const float w = 110 * s;
+  float h = 4 * s;
+  if (cfg.expRateShow) h += 16 * s;
+  if (cfg.tickBar) h += 10 * s;
+  const float x = std::clamp(cfg.expBarX, 0.f, std::max(0.f, float(view.Width) - w));
+  const float y = std::clamp(cfg.expBarY, 0.f, std::max(0.f, float(view.Height) - h));
+  canvas.Rect(x - 2 * s, y - 2 * s, w + 4 * s, h + 4 * s, Panel);
+  float cy = y;
+  if (cfg.expRateShow) {
+    const double rate = expTracker.PointsPerHour(GetTickCount64());
+    if (rate > 0) {
+      char text[64];
+      std::snprintf(text, sizeof(text), "%.0f exp/hr", rate);
+      canvas.Text(x + w / 2, cy + 8 * s, text, 0xff9fd8ff, 0, s, true);
+    }
+    cy += 16 * s;
+  }
+  if (cfg.tickBar) {
+    const double frac = tickTracker.CycleFraction(GetTickCount64());
+    if (frac >= 0) {
+      const float bw = 100 * s, bx = x + (w - bw) / 2, by = cy + 3 * s;
+      canvas.Rect(bx, by, bw, 5 * s, 0xff2e394c);
+      if (frac > 0) canvas.Rect(bx, by, bw * float(frac), 5 * s, 0xff7ac7ff);
+    }
+    cy += 10 * s;
+  }
+  buttons.push_back({x - 2 * s, y - 2 * s, w + 4 * s, h + 4 * s, 192});
+}
 void DrawMinimap(const PlayerSnapshot &player, const D3DVIEWPORT9 &view) {
   float s = cfg.scale;
   if (cfg.x < 0)
@@ -2423,22 +2621,7 @@ void DrawMinimap(const PlayerSnapshot &player, const D3DVIEWPORT9 &view) {
                   unsigned(minute), h < 12 ? "AM" : "PM");
     canvas.Text(mapCX, mapCY + mapR + 11 * s, text, 0xfff7faff, 0, s, true);
   }
-  if (cfg.expRateShow) {
-    const double rate=expTracker.PointsPerHour(GetTickCount64());
-    if (rate>0) {
-      char text[64];
-      std::snprintf(text,sizeof(text),"%.0f exp/hr",rate);
-      canvas.Text(mapCX, mapCY + mapR + 24 * s, text, 0xff9fd8ff, 0, s, true);
-    }
-  }
-  if (cfg.tickBar) {
-    const double frac= tickTracker.CycleFraction(GetTickCount64());
-    if (frac>=0) {
-      const float w=100*s, bx=mapCX-w/2, by=mapCY+mapR+36*s;
-      canvas.Rect(bx,by,w,5*s,0xff2e394c);
-      if (frac>0)canvas.Rect(bx,by,w*float(frac),5*s,0xff7ac7ff);
-    }
-  }
+
   if (MapHit(float(mouse.x), float(mouse.y)) && !menu) {
     const float w = 290 * s, h = 62 * s;
     const float x = std::clamp(float(mouse.x) + 14 * s, 0.f,
@@ -2574,7 +2757,7 @@ void DrawMenu(const D3DVIEWPORT9 &view) {
     row("Friendly pet arrows",cfg.pets,43); row("Show group player arrows",cfg.group,7);
     row("Show raid player arrows",cfg.raid,37);
     row("Map labels (expanded map)",cfg.labels,21);
-    row("Exp/hour under clock",cfg.expRateShow,177);
+    row("Exp/hour bar",cfg.expRateShow,177);
     for (int i=0;i<4;++i) { auto label="Layer "+std::to_string(i); row(label.c_str(),cfg.layers&(1<<i),30+i); }
     adjust("Auto Z above: "+std::to_string(cfg.above),19,18);
     adjust("Auto Z below: "+std::to_string(cfg.below),26,27);
@@ -2610,6 +2793,12 @@ void DrawMenu(const D3DVIEWPORT9 &view) {
     adjust(std::string("Chat timestamps: ")+(cfg.chatTimestamps==0?"off":cfg.chatTimestamps==1?"long":cfg.chatTimestamps==2?"short":"short+secs"),157,158);
     adjust(std::string("Abbreviated chat: ")+(cfg.abbrevChat==0?"off":cfg.abbrevChat==1?"chat only":"chat+log"),160,161);
     row("Class tags in chat",cfg.classChatColors,162);
+    row("Player chat bubbles",cfg.chatBubblesPlayers,216);
+    row("NPC chat bubbles",cfg.chatBubblesNpcs,217);
+    adjust("Bubble size: "+std::to_string(int(cfg.bubbleScale*100))+"%",220,221);
+    adjust(std::string("Bubble color: ")+bubbleColorNames[BubbleColorIndex(cfg.bubbleColor)],222,223);
+    adjust(std::string("Bubble font color: ")+bubbleFontColorNames[BubbleFontColorIndex(cfg.bubbleFontColor)],224,225);
+    adjust("Emoticon size: "+std::to_string(int(cfg.emoticonScale*100))+"%",226,227);
     row("Chat triggers",cfg.triggers,159);
     row("Auto-consent tells",cfg.autoConsent,176);
     header("Sounds");
@@ -2747,34 +2936,71 @@ void DrawAssistBar(void *render,const D3DVIEWPORT9& view,const PlayerSnapshot& p
   const float y=cfg.assistY>=0?cfg.assistY:64*s;
   canvas.Rect(x-2*s,y-2*s,w+4*s,h+4*s,0xe8000000);
   const std::string label=(cfg.assistMode==0?"Assist: ":"Defend: ")+
-    canvas.Fit(spawn->name,std::max(10.f,w-70*s),0,s);
+    canvas.Fit(hud::StripMercSuffix(spawn->name),std::max(10.f,w-70*s),0,s);
   canvas.Text(x+6*s,y+3*s,label,TextColor,0,s);
   canvas.Text(x+w-6*s,y+3*s,std::to_string(int(ratio*100))+"%",TextColor,0,s,true);
   canvas.Rect(x+6*s,y+20*s,w-12*s,7*s,0xd92e394c);
   if(ratio>0)canvas.Rect(x+6*s,y+20*s,(w-12*s)*ratio,7*s,spawn->type==0?cfg.hpColor:cfg.npcHpColor);
 }
+std::string MercBaseName(std::string_view name,bool* hadSuffix=nullptr){
+  std::string base(name);
+  bool suf=false;
+  if(base.size()>=4&&base.substr(base.size()-4)==" (M)"){base.resize(base.size()-4);suf=true;}
+  while(base.size()>1&&base.back()=='0')base.pop_back();
+  if(hadSuffix)*hadSuffix=suf;
+  return base;
+}
+std::string RaidDisplayName(std::string_view name){
+  bool suf=false;
+  auto base=MercBaseName(name,&suf);
+  return suf?base+" (M)":base;
+}
 // Zeal raid bars: raid roster HP grid, class-priority or by-group order.
+// Mercenary roster entries resolve to their NPC spawn by cleaned base
+// name (trailing zeros and "(M)" stripped for matching; the display
+// keeps "(M)" but hides the zeros). Drag grip (action 191) above the
+// grid origin moves the bars; position also settable via raidbars pos.
 void DrawRaidBars(const D3DVIEWPORT9& view){
   if(!cfg.raidBars)return;
+  const float s=cfg.scale;
+  {
+    const float gx=cfg.raidBarX-2*s, gy=std::max(0.f,cfg.raidBarY-16*s);
+    canvas.Rect(gx,gy,18*s,14*s,0x99000000);
+    for(int i=0;i<3;++i)canvas.Rect(gx+3*s,gy+(3+i*4)*s,12*s,2*s,Accent);
+    buttons.push_back({gx,gy,18*s,14*s,191});
+  }
   const auto& roster=RaidRoster();
   if(roster.empty())return;
   std::unordered_map<std::string_view,const HudSpawn*> byName;
+  std::unordered_map<std::string,const HudSpawn*> mercByBase;
   byName.reserve(hudSpawns.size()*2+1);
-  for(const auto& e:hudSpawns)if(e.type==0)byName[std::string_view(e.name)]=&e;
+  mercByBase.reserve(hudSpawns.size()*2+1);
+  for(const auto& e:hudSpawns){
+    if(e.type==0)byName[std::string_view(e.name)]=&e;
+    else mercByBase.emplace(hud::LowerAscii(MercBaseName(e.name)),&e);
+  }
   std::vector<hud::RaidMemberInfo> members;
+  std::vector<const HudSpawn*> resolved;
   members.reserve(roster.size());
+  resolved.reserve(roster.size());
   for(const auto& r:roster){
     hud::RaidMemberInfo m;
     m.name=r.name;m.cls=r.cls;m.group=r.group;m.groupLeader=r.groupLeader;
-    if(const auto it=byName.find(r.name);it!=byName.end()){
-      m.inZone=true;m.self=it->second->id==localId;
-      const float ratio=hud::ResourceRatio(it->second->hp,it->second->hpMax);
+    const HudSpawn* spawn=nullptr;
+    if(const auto it=byName.find(r.name);it!=byName.end())spawn=it->second;
+    else if(const auto it=mercByBase.find(hud::LowerAscii(MercBaseName(r.name)));it!=mercByBase.end())spawn=it->second;
+    if(spawn){
+      m.inZone=true;m.self=spawn->id==localId;m.afk=spawn->afk;
+      const float ratio=hud::ResourceRatio(spawn->hp,spawn->hpMax);
       m.hpPercent=ratio>=0?int(ratio*100):0;
     }
+    resolved.push_back(spawn);
     members.push_back(std::move(m));
   }
   const auto order=hud::OrderRaidBars(members,cfg.raidOptions);
-  const float s=cfg.scale,rowH=16*s,colW=176*s,barOff=68*s,barW=100*s;
+  const auto npOpts=GetNameplateOptions();
+  const auto pal=GetNameplatePalettes();
+  const float rowH=16*s,colW=176*s,barOff=68*s,barW=100*s;
   float x=cfg.raidBarX,y=cfg.raidBarY;
   int row=0,prevGroup=-2;
   auto advance=[&](){
@@ -2793,8 +3019,7 @@ void DrawRaidBars(const D3DVIEWPORT9& view){
         if(x+colW>float(view.Width))break;
       }
     }
-    const HudSpawn* spawn=nullptr;
-    if(const auto it=byName.find(m.name);it!=byName.end())spawn=it->second;
+    const HudSpawn* spawn=resolved[idx];
     float ratio=0; std::uint32_t color=0xff808080;
     if(spawn){
       const float r=hud::ResourceRatio(spawn->hp,spawn->hpMax);
@@ -2802,7 +3027,9 @@ void DrawRaidBars(const D3DVIEWPORT9& view){
       color=ratio>=.5f?0xff35d85b:ratio>=.25f?0xffffd45e:0xffff5555;
     }
     canvas.Rect(x-2*s,y-1*s,colW-4*s,rowH-2*s,0x99000000);
-    canvas.Text(x+2*s,y+2*s,canvas.Fit(m.name,barOff-4*s,0,s),m.self?Accent:TextColor,0,s);
+    std::uint32_t nameColor=m.self?Accent:TextColor;
+    if(m.afk&&npOpts.playerStatusColors&&pal.status[2])nameColor=pal.status[2];
+    canvas.Text(x+2*s,y+2*s,canvas.Fit(RaidDisplayName(m.name),barOff-4*s,0,s),nameColor,0,s);
     canvas.Rect(x+barOff,y+4*s,barW,8*s,0xd92e394c);
     if(ratio>0)canvas.Rect(x+barOff,y+4*s,barW*ratio,8*s,color);
     if(cfg.raidBarsClickable&&spawn)buttons.push_back({x,y,colW,rowH,6000+idx});
@@ -3209,6 +3436,571 @@ void DrawBuffTimers(const D3DVIEWPORT9& view) {
     buttons.push_back({cfg.buffX-2*s,cfg.buffY-2*s,234*s,
                        float(own)*13*s+10*s,190});
 }
+struct BubbleTexEntry { IDirect3DTexture9* tex=nullptr; IDirect3DDevice9* device=nullptr; };
+BubbleTexEntry bubbleTexes[5];
+BubbleTexEntry cloudTexes[5];
+int BubbleBucketFor(float bw, float bh) {
+  const float needW = bw * 2, needH = bh * 2;
+  const std::uint32_t W[5] = {128, 256, 256, 512, 512}, H[5] = {64, 64, 128, 128, 256};
+  for (int i = 0; i < 5; ++i) if (W[i] >= needW && H[i] >= needH) return i;
+  return 4;
+}
+IDirect3DTexture9* BubbleTexture(IDirect3DDevice9* device, int bucket, bool cloud = false) {
+  if (!device || bucket < 0 || bucket > 4) return nullptr;
+  auto& e = cloud ? cloudTexes[bucket] : bubbleTexes[bucket];
+  if (e.tex && e.device == device) return e.tex;
+  if (e.tex) { e.tex->Release(); e.tex = nullptr; e.device = nullptr; }
+  const std::uint32_t W[5] = {128, 256, 256, 512, 512}, H[5] = {64, 64, 128, 128, 256};
+  const std::uint32_t w = W[bucket], h = H[bucket];
+  IDirect3DTexture9* tex = nullptr;
+  if (FAILED(device->CreateTexture(w, h, 1, 0, D3DFMT_A8R8G8B8, D3DPOOL_MANAGED, &tex, nullptr)))
+    return nullptr;
+  D3DLOCKED_RECT locked{};
+  if (FAILED(tex->LockRect(0, &locked, nullptr, 0))) { tex->Release(); return nullptr; }
+  auto* rows = static_cast<std::uint32_t*>(locked.pBits);
+  const std::size_t pitch = locked.Pitch / sizeof(std::uint32_t);
+  const float rad = 16.f;
+  const float tailW = float(w) * 0.18f, tailH = float(h) * 0.12f;
+  const float cx = float(w) / 2.f, rectBottom = float(h) - tailH;
+  auto inRounded = [&](float px, float py, float inset, float ox, float oy) {
+    const float x0 = inset + ox, x1 = float(w) - inset + ox;
+    const float y0 = inset + oy, y1 = rectBottom - inset + oy;
+    if (px < x0 || px > x1 || py < y0 || py > y1) return false;
+    const float ccx = std::clamp(px, x0 + rad, x1 - rad);
+    const float ccy = std::clamp(py, y0 + rad, y1 - rad);
+    const float dx = px - ccx, dy = py - ccy;
+    return dx * dx + dy * dy <= rad * rad;
+  };
+  std::vector<std::array<float,3>> scallops, blips;
+  if (cloud) {
+    const float sr = rad * 0.9f;
+    for (float x = rad; x <= float(w) - rad; x += sr * 1.05f) {
+      scallops.push_back({x, rad * 0.75f, sr});
+      scallops.push_back({x, rectBottom - rad * 0.75f, sr});
+    }
+    for (float y = rad; y <= rectBottom - rad; y += sr * 1.05f) {
+      scallops.push_back({rad * 0.75f, y, sr});
+      scallops.push_back({float(w) - rad * 0.75f, y, sr});
+    }
+    for (int i = 0; i < 4; ++i) {
+      const float t = float(i) / 3.f;
+      blips.push_back({float(w) * (0.47f + 0.06f * t),
+                       rectBottom + tailH * (0.10f + 0.80f * t),
+                       (1.f - 0.6f * t) * float(w) * 0.045f});
+    }
+  }
+  const std::array<std::array<float,2>,4> tailQuad = {{
+      {float(w) * 0.38f, rectBottom - 2.f}, {float(w) * 0.62f, rectBottom - 2.f},
+      {float(w) * 0.54f, rectBottom + tailH * 0.55f}, {float(w) * 0.50f, float(h) - 2.f}}};
+  auto inPoly = [&](float px, float py, const std::array<std::array<float,2>,4>& q) {
+    bool inside = false;
+    for (int i = 0, j = 3; i < 4; j = i++) {
+      const auto& a = q[i];
+      const auto& b = q[j];
+      if ((a[1] > py) != (b[1] > py) &&
+          px < (b[0] - a[0]) * (py - a[1]) / (b[1] - a[1]) + a[0])
+        inside = !inside;
+    }
+    return inside;
+  };
+  std::array<std::array<float,2>,4> tailQuadInner = tailQuad;
+  {
+    std::array<float,2> cen{0, 0};
+    for (const auto& p : tailQuad) { cen[0] += p[0] / 4.f; cen[1] += p[1] / 4.f; }
+    for (auto& p : tailQuadInner) {
+      const float dx = p[0] - cen[0], dy = p[1] - cen[1];
+      const float len = std::hypot(dx, dy);
+      if (len > 3.f) { p[0] -= dx / len * 3.f; p[1] -= dy / len * 3.f; }
+    }
+  }
+  for (std::uint32_t y = 0; y < h; ++y) {
+    for (std::uint32_t x = 0; x < w; ++x) {
+      const float px = float(x) + .5f, py = float(y) + .5f;
+      bool inOuter = false, inInner = false, inShadow = false;
+      bool tailIn = false, tailBorder = false;
+      if (cloud) {
+        inOuter = inRounded(px, py, 0.f, 0.f, 0.f);
+        inInner = inRounded(px, py, 3.5f, 0.f, 0.f);
+        inShadow = inRounded(px, py, 0.f, 6.f, 8.f);
+        for (const auto& c : scallops) {
+          const float dx = px - c[0], dy = py - c[1], d2 = dx * dx + dy * dy;
+          if (d2 <= c[2] * c[2]) inOuter = true;
+          const float ri = c[2] - 3.5f;
+          if (ri > 0 && d2 <= ri * ri) inInner = true;
+          const float sx = px - (c[0] + 6.f), sy = py - (c[1] + 8.f);
+          if (sx * sx + sy * sy <= c[2] * c[2]) inShadow = true;
+        }
+        for (const auto& c : blips) {
+          const float dx = px - c[0], dy = py - c[1], d2 = dx * dx + dy * dy;
+          if (d2 <= c[2] * c[2]) {
+            tailIn = true;
+            const float ri = c[2] - 3.f;
+            if (ri <= 0 || d2 > ri * ri) tailBorder = true;
+          }
+        }
+      } else {
+        inOuter = inRounded(px, py, 0.f, 0.f, 0.f);
+        inInner = inRounded(px, py, 3.5f, 0.f, 0.f);
+        inShadow = inRounded(px, py, 0.f, 6.f, 8.f);
+        if (py >= rectBottom - 4.f) {
+          tailIn = inPoly(px, py, tailQuad);
+          tailBorder = tailIn && !inPoly(px, py, tailQuadInner);
+        }
+      }
+      std::uint32_t out = 0;
+      if (inShadow && !inOuter && !tailIn) out = 0x59000000u;
+      else if (inInner || (tailIn && !tailBorder)) out = 0xFFF7F3E8u;
+      else if (inOuter || tailIn) out = 0xFF111111u;
+      rows[y * pitch + x] = out;
+    }
+  }
+  tex->UnlockRect(0);
+  e = {tex, device};
+  return tex;
+}
+// ---- Chat-bubble emoticons: :name: tokens rendered as inline images.
+// Files live in "gusto-emoticons" next to eqgame.exe (the filename stem is
+// the lowercase trigger). Decoded once via GDI+ (PNG/JPG/BMP/GIF, animated
+// GIFs keep their frames/delays); D3D textures are created lazily per frame.
+struct BubbleEmoticon {
+  std::string key;
+  int w = 0, h = 0;
+  std::vector<std::vector<std::uint32_t>> frames; // straight-alpha ARGB rows
+  std::vector<std::uint32_t> delays;              // ms per frame
+  std::uint32_t totalMs = 0;
+  std::vector<BubbleTexEntry> texes;
+};
+std::unordered_map<std::string, BubbleEmoticon> bubbleEmoticons;
+bool emoticonsLoadTried = false;
+int Pow2AtLeast(int v) { int p = 1; while (p < v) p <<= 1; return p; }
+void EnsureEmoticonsLoaded() {
+  if (emoticonsLoadTried) return;
+  emoticonsLoadTried = true;
+  const auto exeDir = SpellGameDirectory();
+  std::vector<std::filesystem::path> dirs;
+  if (!exeDir.empty()) {
+    dirs.push_back(exeDir / "gusto-emoticons");
+    dirs.push_back(exeDir / "assets" / "emoticons");
+  }
+  std::error_code ec0;
+  dirs.push_back(std::filesystem::current_path(ec0) / "gusto-emoticons");
+  static ULONG_PTR gdiToken = 0;
+  Gdiplus::GdiplusStartupInput gdiIn;
+  Gdiplus::GdiplusStartupOutput gdiOut;
+  if (Gdiplus::GdiplusStartup(&gdiToken, &gdiIn, &gdiOut) != Gdiplus::Ok) return;
+  auto lower = [](std::string s) {
+    for (char& c : s) c = char(std::tolower(static_cast<unsigned char>(c)));
+    return s;
+  };
+  for (const auto& dir : dirs) {
+    std::error_code ec;
+    if (!std::filesystem::is_directory(dir, ec)) continue;
+    for (const auto& ent : std::filesystem::directory_iterator(dir, ec)) {
+      if (ec) break;
+      if (!ent.is_regular_file(ec)) continue;
+      const std::string ext = lower(ent.path().extension().string());
+      if (ext != ".gif" && ext != ".png" && ext != ".jpg" && ext != ".jpeg" &&
+          ext != ".bmp")
+        continue;
+      const std::string key = lower(ent.path().stem().string());
+      if (key.empty() || bubbleEmoticons.count(key)) continue;
+      const auto fsize = ent.file_size(ec);
+      if (ec || fsize > 8 * 1024 * 1024) continue;
+      Gdiplus::Bitmap bmp(ent.path().wstring().c_str(), FALSE);
+      if (bmp.GetLastStatus() != Gdiplus::Ok) continue;
+      const UINT fw = bmp.GetWidth(), fh = bmp.GetHeight();
+      if (!fw || !fh || fw > 512 || fh > 512) continue;
+      UINT frameCount = bmp.GetFrameCount(&Gdiplus::FrameDimensionTime);
+      if (frameCount == 0) frameCount = 1;
+      if (frameCount > 120) frameCount = 120;
+      BubbleEmoticon emo;
+      emo.key = key;
+      emo.w = int(fw);
+      emo.h = int(fh);
+      bool ok = true;
+      for (UINT fi = 0; fi < frameCount; ++fi) {
+        if (frameCount > 1 &&
+            bmp.SelectActiveFrame(&Gdiplus::FrameDimensionTime, fi) != Gdiplus::Ok) {
+          ok = false;
+          break;
+        }
+        std::uint32_t delayMs = 100;
+        if (frameCount > 1) {
+          // MinGW headers: PropertyTagFrameDelay is a macro and
+          // GetPropertyItemSize returns the buffer size directly.
+          const UINT propSize = bmp.GetPropertyItemSize(PropertyTagFrameDelay);
+          if (propSize >= sizeof(Gdiplus::PropertyItem)) {
+            std::vector<BYTE> buf(propSize);
+            auto* item = reinterpret_cast<Gdiplus::PropertyItem*>(buf.data());
+            if (bmp.GetPropertyItem(PropertyTagFrameDelay, propSize, item) ==
+                    Gdiplus::Ok &&
+                item->value && item->length >= sizeof(std::uint32_t)) {
+              const auto count = item->length / sizeof(std::uint32_t);
+              const auto* vals = static_cast<const std::uint32_t*>(item->value);
+              const std::uint32_t v = vals[std::min<std::size_t>(fi, count - 1)];
+              // GDI+ reports GIF frame delays in hundredths of a second.
+              delayMs = v == 0 ? 100u : std::clamp(v * 10u, 10u, 10000u);
+            }
+          }
+        }
+        Gdiplus::Rect rect(0, 0, int(fw), int(fh));
+        Gdiplus::BitmapData data{};
+        if (bmp.LockBits(&rect, Gdiplus::ImageLockModeRead,
+                         PixelFormat32bppPARGB, &data) != Gdiplus::Ok) {
+          ok = false;
+          break;
+        }
+        std::vector<std::uint32_t> px(std::size_t(fw) * fh);
+        const auto* base = static_cast<const BYTE*>(data.Scan0);
+        const long stride = data.Stride;
+        auto rowAt = [&](UINT y) -> const BYTE* {
+          return stride >= 0 ? base + y * stride
+                             : base + (long(fh - 1 - y)) * stride;
+        };
+        for (UINT y = 0; y < fh; ++y) {
+          const BYTE* row = rowAt(y);
+          for (UINT x = 0; x < fw; ++x) {
+            const std::uint32_t bgra =
+                *reinterpret_cast<const std::uint32_t*>(row + x * 4);
+            std::uint32_t a = (bgra >> 24) & 255, r = (bgra >> 16) & 255,
+                          g = (bgra >> 8) & 255, b = bgra & 255;
+            if (a && a < 255) { // PARGB -> straight alpha
+              r = std::min(255u, r * 255 / a);
+              g = std::min(255u, g * 255 / a);
+              b = std::min(255u, b * 255 / a);
+            }
+            px[std::size_t(y) * fw + x] = (a << 24) | (r << 16) | (g << 8) | b;
+          }
+        }
+        bmp.UnlockBits(&data);
+        emo.frames.push_back(std::move(px));
+        emo.delays.push_back(delayMs);
+      }
+      if (!ok || emo.frames.empty()) continue;
+      emo.totalMs = 0;
+      for (auto d : emo.delays) emo.totalMs += d;
+      bubbleEmoticons.emplace(key, std::move(emo));
+      if (bubbleEmoticons.size() >= 512) break;
+    }
+    if (!bubbleEmoticons.empty()) break;
+  }
+}
+const BubbleEmoticon* FindBubbleEmoticon(const std::string& key) {
+  EnsureEmoticonsLoaded();
+  const auto it = bubbleEmoticons.find(key);
+  return it == bubbleEmoticons.end() ? nullptr : &it->second;
+}
+float BubbleFontHeightPx(int font, float scale) {
+  return (font == 2 ? 24.f : font == 1 ? 16.f : 13.f) * scale;
+}
+float BubbleEmoticonHeight(int font, float scale) {
+  return BubbleFontHeightPx(font, scale) * 1.15f * cfg.emoticonScale;
+}
+float BubbleTokenWidth(const hud::ChatBubbleSegment& sg, int font, float scale) {
+  if (sg.emoticon) {
+    if (const BubbleEmoticon* e = FindBubbleEmoticon(sg.body)) {
+      const float eh = BubbleEmoticonHeight(font, scale);
+      const float ew = eh * float(e->w) / float(std::max(1, e->h));
+      return std::clamp(ew, eh * 0.6f, eh * 4.f);
+    }
+    return canvas.Width(":" + sg.text + ":", font, scale); // unknown falls back to text
+  }
+  return canvas.Width(sg.text, font, scale);
+}
+int BubbleEmoticonFrame(const BubbleEmoticon& e, ULONGLONG now) {
+  if (e.frames.size() <= 1 || e.totalMs == 0) return 0;
+  std::uint32_t t = std::uint32_t(now % e.totalMs);
+  for (std::size_t i = 0; i < e.frames.size(); ++i) {
+    if (t < e.delays[i]) return int(i);
+    t -= e.delays[i];
+  }
+  return 0;
+}
+IDirect3DTexture9* BubbleEmoticonTexture(BubbleEmoticon& e, std::size_t frame,
+                                         IDirect3DDevice9* device) {
+  if (!device || frame >= e.frames.size()) return nullptr;
+  if (e.texes.size() != e.frames.size()) e.texes.assign(e.frames.size(), {});
+  auto& entry = e.texes[frame];
+  if (entry.tex && entry.device == device) return entry.tex;
+  if (entry.tex) { entry.tex->Release(); entry.tex = nullptr; entry.device = nullptr; }
+  const int tw = Pow2AtLeast(e.w), th = Pow2AtLeast(e.h);
+  IDirect3DTexture9* tex = nullptr;
+  if (FAILED(device->CreateTexture(tw, th, 1, 0, D3DFMT_A8R8G8B8, D3DPOOL_MANAGED,
+                                   &tex, nullptr)))
+    return nullptr;
+  D3DLOCKED_RECT locked{};
+  if (FAILED(tex->LockRect(0, &locked, nullptr, 0))) { tex->Release(); return nullptr; }
+  auto* rows = static_cast<std::uint32_t*>(locked.pBits);
+  const std::size_t pitch = locked.Pitch / sizeof(std::uint32_t);
+  const auto& src = e.frames[frame];
+  for (int y = 0; y < th; ++y)
+    for (int x = 0; x < tw; ++x)
+      rows[y * pitch + x] = (x < e.w && y < e.h) ? src[std::size_t(y) * e.w + x] : 0;
+  tex->UnlockRect(0);
+  entry = {tex, device};
+  return tex;
+}
+std::vector<std::vector<hud::ChatBubbleSegment>> WrapBubbleSegments(
+    const std::vector<hud::ChatBubbleSegment>& segs, float s, int font) {
+  const float maxW = 300.f * s;
+  const float spaceW = canvas.Width(" ", font, s);
+  std::vector<hud::ChatBubbleSegment> toks;
+  for (const auto& sg : segs) {
+    if ((sg.link || sg.dialog || sg.emoticon) && BubbleTokenWidth(sg, font, s) <= maxW) {
+      toks.push_back(sg);
+      continue;
+    }
+    std::size_t wi = 0;
+    while (wi < sg.text.size()) {
+      while (wi < sg.text.size() && sg.text[wi] == ' ') ++wi;
+      if (wi >= sg.text.size()) break;
+      std::size_t wj = sg.text.find(' ', wi);
+      if (wj == std::string::npos) wj = sg.text.size();
+      toks.push_back({sg.text.substr(wi, wj - wi), sg.link, sg.body, sg.stml, sg.dialog, sg.emoticon});
+      wi = wj;
+    }
+  }
+  if (toks.empty()) toks.push_back({"", false, "", false});
+  std::vector<std::vector<hud::ChatBubbleSegment>> lines;
+  std::vector<hud::ChatBubbleSegment> cur;
+  float curW = 0;
+  auto flushLine = [&]() {
+    if (!cur.empty()) { lines.push_back(cur); cur.clear(); curW = 0; }
+  };
+  for (auto& tk : toks) {
+    while (!tk.emoticon && !tk.text.empty() && canvas.Width(tk.text, font, s) > maxW) {
+      const float avail = maxW - (cur.empty() ? 0 : curW + spaceW);
+      std::size_t k = 1;
+      while (k < tk.text.size() && canvas.Width(tk.text.substr(0, k + 1), font, s) <= avail) ++k;
+      if (!cur.empty()) flushLine();
+      lines.push_back({{tk.text.substr(0, k), tk.link, tk.body, tk.stml, tk.dialog, tk.emoticon}});
+      tk.text = tk.text.substr(k);
+    }
+    if (tk.text.empty()) continue;
+    const float tw = BubbleTokenWidth(tk, font, s);
+    if (cur.empty()) { cur.push_back(tk); curW = tw; }
+    else if (curW + spaceW + tw <= maxW) { cur.push_back(tk); curW += spaceW + tw; }
+    else { flushLine(); cur.push_back(tk); curW = tw; }
+  }
+  flushLine();
+  if (lines.empty()) lines.push_back({});
+  return lines;
+}
+void OpenBubbleItemTip(const BubbleLinkHit& hit, float clickX, float clickY) {
+  bubbleItemTip.open = true;
+  bubbleItemTip.x = clickX;
+  bubbleItemTip.y = clickY;
+  bubbleItemTip.title = hit.display;
+  bubbleItemTip.body = hit.body;
+  bubbleItemTip.lines.clear();
+  if (!hit.stml && hit.body.size() >= 56) {
+    const auto info = hud::DecodeDialogLinkBody(hit.body);
+    if (info.valid) {
+      bubbleItemTip.lines.push_back("Item ID: " + std::to_string(info.itemId));
+      std::string aug;
+      for (auto a : info.aug) if (a) { if (!aug.empty()) aug += ", "; aug += std::to_string(a); }
+      bubbleItemTip.lines.push_back("Augments: " + (aug.empty() ? std::string("none") : aug));
+      if (info.evolving)
+        bubbleItemTip.lines.push_back("Evolving: group " + std::to_string(info.evolveGroup) +
+                                      " level " + std::to_string(info.evolveLevel));
+      if (info.ornamentIcon)
+        bubbleItemTip.lines.push_back("Ornament icon: " + std::to_string(info.ornamentIcon));
+    }
+  }
+  if (hit.stml && !hit.body.empty())
+    bubbleItemTip.lines.push_back("Link: " + hit.body);
+}
+void DrawBubbleItemTip(const D3DVIEWPORT9& view) {
+  const BubbleLinkHit* hoveredHit = nullptr;
+  for (const auto& hit : bubbleLinkHits) {
+    if (hit.dialog) continue;
+    if (Inside(float(mouse.x), float(mouse.y), hit.rect)) { hoveredHit = &hit; break; }
+  }
+  if (!hoveredHit) { bubbleItemTip.open = false; return; }
+  if (!bubbleItemTip.open || bubbleItemTip.body != hoveredHit->body ||
+      bubbleItemTip.title != hoveredHit->display)
+    OpenBubbleItemTip(*hoveredHit, float(mouse.x), float(mouse.y));
+  bubbleItemTip.x = float(mouse.x);
+  bubbleItemTip.y = float(mouse.y);
+  const float s = cfg.scale;
+  float w = canvas.Width(bubbleItemTip.title, 1, s);
+  for (const auto& ln : bubbleItemTip.lines) w = std::max(w, canvas.Width(ln, 1, s));
+  w += 20 * s;
+  const float h = (float(bubbleItemTip.lines.size()) + 1.f) * 17.f * s + 14.f * s;
+  float x = bubbleItemTip.x + 14 * s, y = bubbleItemTip.y + 14 * s;
+  x = std::clamp(x, 4.f, std::max(4.f, float(view.Width) - w - 4.f));
+  y = std::clamp(y, 4.f, std::max(4.f, float(view.Height) - h - 4.f));
+  canvas.Rect(x, y, w, h, 0xf20e1117u);
+  canvas.Rect(x, y, w, 2 * s, Accent);
+  float ly = y + 7 * s;
+  canvas.Text(x + w / 2, ly, bubbleItemTip.title, Accent, 1, s, true);
+  ly += 17 * s;
+  for (const auto& ln : bubbleItemTip.lines) {
+    canvas.Text(x + 10 * s, ly, ln, TextColor, 1, s);
+    ly += 17 * s;
+  }
+}
+void DrawChatBubbles(void* render, const D3DVIEWPORT9& view) {
+  bubbleLinkHits.clear();
+  bubbleScrollHits.clear();
+  static ULONGLONG lastBubbleTick = 0;
+  const auto now = GetTickCount64();
+  const float dt = lastBubbleTick ? std::min(float(now - lastBubbleTick), 250.f) : 0.f;
+  lastBubbleTick = now;
+  if ((!cfg.chatBubblesPlayers && !cfg.chatBubblesNpcs) || chatBubbles.empty()) return;
+  D3DMATRIX vp{};
+  if (!Read(render, 0x16c0, vp)) return;
+  canvas.Depth(false);
+  const float s = cfg.scale;
+  const auto& tagIconHeights = TagIconHeightsCached();
+  std::erase_if(chatBubbles, [&](const ChatBubble& b) { return b.ageMs >= 4000.f; });
+  for (auto& b : chatBubbles) {
+    const HudSpawn* spawn = nullptr;
+    for (const auto& e : hudSpawns) {
+      if (e.id == b.targetId && reinterpret_cast<std::uintptr_t>(e.object) == b.identity) { spawn = &e; break; }
+    }
+    if (!spawn) continue;
+    if (spawn->type==0 ? !cfg.chatBubblesPlayers : !cfg.chatBubblesNpcs) continue;
+    float x = 0, y = 0;
+    ActorFields actorFields;
+    if (!ReadActorFields(spawn->actor, actorFields)) continue;
+    float headDepth = 0;
+    if (!ScreenHeadPoint(actorFields.position, spawn->height, vp, view, x, y, &headDepth)) continue;
+    const float bs = s * cfg.bubbleScale;
+    const int bf = 0;
+    const float pitch = (bf == 2 ? 28.f : bf == 0 ? 17.f : 20.f) * bs;
+    const float fontH = (bf == 2 ? 24.f : bf == 0 ? 13.f : 16.f) * bs;
+    const auto allLines = WrapBubbleSegments(b.segs, bs, bf);
+    const float spaceW = canvas.Width(" ", bf, bs);
+    const int totalLines = int(allLines.size());
+    const int maxScroll = std::max(0, totalLines - 5);
+    b.scroll = std::clamp(b.scroll, 0, maxScroll);
+    const int visCount = std::min(5, totalLines);
+    float bw = 0;
+    for (int li = b.scroll; li < b.scroll + visCount; ++li) {
+      float lw = 0;
+      const auto& ln = allLines[li];
+      for (std::size_t ti = 0; ti < ln.size(); ++ti) {
+        if (ti) lw += spaceW;
+        lw += BubbleTokenWidth(ln[ti], bf, bs);
+      }
+      bw = std::max(bw, lw);
+    }
+    bw += 24 * bs;
+    // Lines holding oversized emoticons grow so images stay inside the card.
+    std::vector<float> visHeights;
+    float bh = 14.f * bs;
+    for (int li = b.scroll; li < b.scroll + visCount; ++li) {
+      float lh = pitch;
+      for (const auto& tok : allLines[li])
+        if (tok.emoticon && FindBubbleEmoticon(tok.body))
+          lh = std::max(lh, BubbleEmoticonHeight(bf, bs));
+      visHeights.push_back(lh);
+      bh += lh;
+    }
+    const float totalH = bh / 0.88f; // texture card is the top 88% (tail below)
+    float top = y - 36 * s - bh;
+    const auto iconIt = tagIconHeights.find(spawn->actor);
+    if (iconIt != tagIconHeights.end() && iconIt->second > 0) {
+      const float topZ = actorFields.position.z + spawn->height + kTagIconBaseOffset + iconIt->second;
+      float clip[4]{};
+      for (int c = 0; c < 4; ++c)
+        clip[c] = actorFields.position.x * vp.m[0][c] + actorFields.position.y * vp.m[1][c] +
+                  topZ * vp.m[2][c] + vp.m[3][c];
+      if (std::isfinite(clip[3]) && clip[3] > 0.01f) {
+        const float topY = view.Y + (1.f - clip[1] / clip[3]) * float(view.Height) * 0.5f;
+        top = std::min(top, topY - 8 * s - bh);
+      }
+    }
+    top = std::max(top, 8 * s);
+    if (top + totalH > float(view.Height) - 8 * s)
+      top = std::max(8 * s, float(view.Height) - 8 * s - totalH);
+    const float bx = x - bw / 2;
+    const bool hovered = float(mouse.x) >= bx && float(mouse.x) <= bx + bw &&
+                         float(mouse.y) >= top && float(mouse.y) <= top + totalH;
+    if (!hovered) b.ageMs += dt;
+    if (b.ageMs >= 4000.f) continue;
+    bubbleScrollHits.push_back({{bx, top, bw, totalH}, b.speakerKey, b.targetId});
+    float alpha = 1.f;
+    if (b.ageMs > 3000.f) alpha = std::max(0.f, 1.f - (b.ageMs - 3000.f) / 1000.f);
+    const auto a255 = std::uint32_t(std::clamp(alpha, 0.f, 1.f) * 255.f);
+    canvas.Depth(true, headDepth);
+    // Emote (cloud) bubbles use the same comic card/tail as chat bubbles;
+    // b.cloud still gates click-through hail/dialog behavior below.
+    if (IDirect3DTexture9* btex = BubbleTexture(canvas.Device(), BubbleBucketFor(bw, totalH), false)) {
+      canvas.UseRingTexture(btex);
+      const std::uint32_t tint = (a255 << 24) | (cfg.bubbleColor & 0xffffffu);
+      auto qa = canvas.V(bx, top, tint, 0, 0), qb = canvas.V(bx + bw, top, tint, 1, 0),
+           qc = canvas.V(bx, top + totalH, tint, 0, 1), qd = canvas.V(bx + bw, top + totalH, tint, 1, 1);
+      canvas.Tri(qa, qb, qc);
+      canvas.Tri(qb, qd, qc);
+      canvas.UseRingTexture(nullptr);
+    } else {
+      canvas.Rect(bx, top, bw, bh, (a255 << 24) | (cfg.bubbleColor & 0xffffffu));
+    }
+    if (totalLines > 5) {
+      const float trackX = bx + bw - 9 * bs, trackY = top + 6 * bs;
+      const float trackH = std::max(4.f, bh - 12 * bs);
+      canvas.Rect(trackX, trackY, 4 * bs, trackH, (a255 << 24) | 0x66808080u);
+      const float thumbH = std::max(6 * bs, trackH * float(visCount) / float(totalLines));
+      const float thumbY = trackY + (maxScroll > 0 ? (trackH - thumbH) * float(b.scroll) / float(maxScroll) : 0.f);
+      canvas.Rect(trackX, thumbY, 4 * bs, thumbH, (a255 << 24) | 0xd8deeau);
+    }
+    float ly = top + 7 * bs;
+    for (int li = b.scroll; li < b.scroll + visCount; ++li) {
+      const auto& ln = allLines[li];
+      const float lh = visHeights[std::size_t(li - b.scroll)];
+      float totalW = 0;
+      for (std::size_t ti = 0; ti < ln.size(); ++ti) {
+        if (ti) totalW += spaceW;
+        totalW += BubbleTokenWidth(ln[ti], bf, bs);
+      }
+      float tx = x - totalW / 2;
+      for (const auto& tok : ln) {
+        const float tw = BubbleTokenWidth(tok, bf, bs);
+        bool drewImage = false;
+        if (tok.emoticon) {
+          const auto eit = bubbleEmoticons.find(tok.body);
+          if (eit != bubbleEmoticons.end()) {
+            BubbleEmoticon& emo = eit->second;
+            const float eh = BubbleEmoticonHeight(bf, bs);
+            const float iy = ly + std::max(0.f, (lh - eh) / 2.f);
+            const int frame = BubbleEmoticonFrame(emo, now);
+            if (IDirect3DTexture9* etex =
+                    BubbleEmoticonTexture(emo, std::size_t(frame), canvas.Device())) {
+              const int tw2 = Pow2AtLeast(emo.w), th2 = Pow2AtLeast(emo.h);
+              const float u0 = 0.5f / float(tw2), v0 = 0.5f / float(th2);
+              const float u1 = (float(emo.w) - 0.5f) / float(tw2);
+              const float v1 = (float(emo.h) - 0.5f) / float(th2);
+              const std::uint32_t tint = (a255 << 24) | 0xffffffu;
+              canvas.UseRingTexture(etex);
+              auto qa = canvas.V(tx, iy, tint, u0, v0), qb = canvas.V(tx + tw, iy, tint, u1, v0),
+                   qc = canvas.V(tx, iy + eh, tint, u0, v1), qd = canvas.V(tx + tw, iy + eh, tint, u1, v1);
+              canvas.Tri(qa, qb, qc);
+              canvas.Tri(qb, qd, qc);
+              canvas.UseRingTexture(nullptr);
+              drewImage = true;
+            }
+          }
+        }
+        if (!drewImage) {
+          const std::uint32_t tc = tok.dialog ? ((a255 << 24) | 0xffa64du)
+                                   : tok.link ? ((a255 << 24) | 0x82b4ffu)
+                                              : ((a255 << 24) | (cfg.bubbleFontColor & 0xffffffu));
+          const float ty = ly + std::max(0.f, (lh - fontH) / 2.f);
+          canvas.Text(tx, ty, tok.emoticon ? (":" + tok.text + ":") : tok.text, tc, bf, bs, false, false);
+        }
+        if (tok.link || tok.dialog) {
+          const float ty = ly + std::max(0.f, (lh - fontH) / 2.f);
+          bubbleLinkHits.push_back({{tx, ty - 2 * bs, tw, fontH + 4 * bs}, tok.body, tok.text, tok.stml, tok.dialog});
+        }
+        tx += tw + spaceW;
+      }
+      ly += lh;
+    }
+    canvas.Depth(false);
+  }
+}
 void DrawEffects(void *render, const D3DVIEWPORT9 &viewport, ULONGLONG now) {
   D3DMATRIX vp{};
   if (!Read(render, 0x16c0, vp))
@@ -3387,6 +4179,7 @@ std::string RaidBarCommand(const std::vector<std::string>& args){
       " groups="+(cfg.raidOptions.byGroup?"on":"off")+
       " showall="+(cfg.raidOptions.showAll?"on":"off")+
       " clickable="+(cfg.raidBarsClickable?"on":"off")+
+      " pos="+std::to_string(int(cfg.raidBarX))+","+std::to_string(int(cfg.raidBarY))+
       " threshold="+std::to_string(cfg.raidOptions.threshold)+
       " priority="+hud::JoinClassIds(priority)+
       " filter="+hud::JoinClassFlags(cfg.raidOptions.classFilter)+
@@ -3976,7 +4769,9 @@ void DrawHudOverlay(IDirect3DDevice9 *device, void *render) {
     ScreenToClient(window, &mouse);
   }
   if (!cfg.minimap && !menu && !fullMap && !mapGesture.preview &&
-      !cfg.floating && !cfg.hpBars && !cfg.manaBars && !cfg.staminaBars)
+      !cfg.floating && !cfg.hpBars && !cfg.manaBars && !cfg.staminaBars &&
+      !cfg.raidBars && !cfg.assistBar && !cfg.expRateShow && !cfg.tickBar &&
+      !cfg.chatBubblesPlayers && !cfg.chatBubblesNpcs)
     return;
   IDirect3DStateBlock9 *saved = CaptureDeviceStateBlock(device);
   if (!saved)
@@ -3996,12 +4791,15 @@ void DrawHudOverlay(IDirect3DDevice9 *device, void *render) {
     DrawEffects(render, viewport, GetTickCount64());
   else
     effects.clear();
+  DrawChatBubbles(render, viewport);
+  DrawBubbleItemTip(viewport);
   DrawAssistBar(render,viewport,player);
   DrawRaidBars(viewport);
   DrawTriggers(viewport);
   DrawBuffTimers(viewport);
   if (cfg.minimap)
     DrawMinimap(player, viewport);
+  DrawExpBar(viewport);
   if (menu)
     DrawMenu(viewport);
   canvas.Flush();
@@ -4038,7 +4836,7 @@ void ResetHudState() {
   ownedFov = false;
   lastCamera = nullptr;
   cameraTick = 0;
-  menu = fullMap = dragging = false;
+  menu = dragging = false; // fullMap persists across zoning (cfg.mapExpanded)
   ownedLeft = ownedRight = false;
   flushNativeMouse=false; worldLeftHeld=worldRightHeld=false;
   buttons.clear();
@@ -4066,7 +4864,7 @@ void ShutdownHudOverlay() {
 }
 std::string NormName(std::string_view s);
 bool ConsentEligible(const std::string& name);
-void HudChatText(const char* text) {
+void HudChatText(const char* text, int chatColor) {
   if(!text)return;
   Guard guard;
   const std::string_view line=text;
@@ -4084,6 +4882,111 @@ void HudChatText(const char* text) {
       line.find(" says to you")!=std::string_view::npos;
   if(cfg.tellSound&&tellLike)PlayTellSound();
   if(cfg.inviteSound&&isInvite)PlayInviteSound();
+  if(cfg.chatBubblesPlayers||cfg.chatBubblesNpcs){
+    std::string saySpeaker, sayMessage;
+    if(hud::ParseSayChatLine(line,saySpeaker,sayMessage)){
+      const HudSpawn* local=nullptr;
+      for(const auto& e:hudSpawns)if(e.id==localId){local=&e;break;}
+      if(!local){
+        lastBubbleDiag="bub:nolocal";
+      } else {
+        if(hud::LowerAscii(saySpeaker)=="you")saySpeaker=local->name;
+        auto bubbleKey=[](std::string_view n){
+          std::string k=hud::LowerAscii(MercBaseName(n));
+          for(char& c:k)if(c=='_')c=' ';
+          return k;
+        };
+        const std::string want=bubbleKey(saySpeaker);
+        const HudSpawn* best=nullptr; float bestD2=400.f; // within 20 units
+        const HudSpawn* nearest=nullptr; float nearestD2=1e30f;
+        for(const auto& e:hudSpawns){
+          if(bubbleKey(e.name)!=want)continue;
+          const float d2=hud::DistanceSq(e.position,local->position);
+          if(d2<nearestD2){nearest=&e;nearestD2=d2;}
+          if(d2<=bestD2){best=&e;bestD2=d2;}
+        }
+        if(best&&((best->type==0&&cfg.chatBubblesPlayers)||(best->type!=0&&cfg.chatBubblesNpcs))){
+          std::erase_if(chatBubbles,[&](const ChatBubble& b){return b.targetId==best->id||b.speakerKey==want;});
+          if(chatBubbles.size()>=32)chatBubbles.erase(chatBubbles.begin());
+          chatBubbles.push_back({best->id,reinterpret_cast<std::uintptr_t>(best->object),want,sayMessage,hud::ParseBubbleSegments(sayMessage),0.f,0});
+          lastSayChatColor = chatColor;
+          lastBubbleDiag="bub:ok "+saySpeaker+" id="+std::to_string(best->id)+" d2="+std::to_string(int(bestD2))+" color="+std::to_string(chatColor);
+          {
+            std::string rawHex;
+            std::string_view rawView = line;
+            if (rawView.size() > 100) rawView = rawView.substr(0, 100);
+            for (char ch : rawView) {
+              const auto uc = static_cast<unsigned char>(ch);
+              if (uc >= 32 && uc < 127 && ch != '\\') rawHex += ch;
+              else {
+                const char* hexd = "0123456789ABCDEF";
+                rawHex += "\\x"; rawHex += hexd[uc >> 4]; rawHex += hexd[uc & 15];
+              }
+            }
+            lastBubbleDiag += " raw=" + rawHex;
+          }
+        } else if(best){
+          lastBubbleDiag="bub:typeoff "+saySpeaker+" type="+std::to_string(int(best->type));
+        } else if(nearest){
+          lastBubbleDiag="bub:far "+saySpeaker+" d2="+std::to_string(int(nearestD2));
+        } else {
+          lastBubbleDiag="bub:nomatch "+saySpeaker;
+        }
+      }
+    } else {
+      bool emoteDone = false;
+      const HudSpawn* local2 = nullptr;
+      for (const auto& e : hudSpawns) if (e.id == localId) { local2 = &e; break; }
+      if (local2) {
+        std::string_view eline = line;
+        while (!eline.empty() && (eline.front() == ' ' || eline.front() == '\t')) eline.remove_prefix(1);
+        if (!eline.empty() && eline.front() == '[') {
+          const auto cl = eline.find("] ");
+          if (cl != std::string_view::npos && cl < 32) eline.remove_prefix(cl + 2);
+        }
+        const std::string elower = hud::LowerAscii(eline);
+        const HudSpawn* esp = nullptr;
+        std::size_t espLen = 0;
+        float espD2 = 1e30f;
+        std::string espChatName;
+        for (const auto& e : hudSpawns) {
+          std::string chatName = MercBaseName(e.name);
+          for (char& c : chatName) if (c == '_') c = ' ';
+          const std::string low = hud::LowerAscii(chatName);
+          if (low.size() >= eline.size() || elower.compare(0, low.size(), low) != 0) continue;
+          if (elower[low.size()] != ' ') continue;
+          if (low.size() <= espLen) continue;
+          esp = &e; espLen = low.size();
+          espD2 = hud::DistanceSq(e.position, local2->position);
+          espChatName = chatName;
+        }
+        if (esp && espD2 <= 400.f) {
+          std::string_view emsg = eline.substr(espLen + 1);
+          while (!emsg.empty() && emsg.front() == ' ') emsg.remove_prefix(1);
+          std::string firstWord = hud::LowerAscii(emsg.substr(0, emsg.find(' ')));
+          static const char* kCombatVerbs[] = {"hits","hit","tries","misses","pierces","backstabs","slashes","crushes","bashes","kicks","bites","stings","punches","casts","conjures","swings","attacks","is","was","dies","flees","points"};
+          bool combat = false;
+          for (const char* v : kCombatVerbs) if (firstWord == v) combat = true;
+          if (emsg.find(" damage") != std::string_view::npos ||
+              emsg.find(" tries to ") != std::string_view::npos) combat = true;
+          const bool typeOk = esp->type == 0 ? cfg.chatBubblesPlayers : cfg.chatBubblesNpcs;
+          if (!combat && !emsg.empty() && typeOk) {
+            std::string ekey = hud::LowerAscii(MercBaseName(esp->name));
+            for (char& c : ekey) if (c == '_') c = ' ';
+            std::erase_if(chatBubbles, [&](const ChatBubble& b) { return b.targetId == esp->id || b.speakerKey == ekey; });
+            if (chatBubbles.size() >= 32) chatBubbles.erase(chatBubbles.begin());
+            chatBubbles.push_back({esp->id, reinterpret_cast<std::uintptr_t>(esp->object), ekey, std::string(emsg), hud::ParseBubbleSegments(emsg), 0.f, 0, true});
+            lastBubbleDiag = "bub:emote " + espChatName + " color=" + std::to_string(chatColor) + " id=" + std::to_string(esp->id);
+            emoteDone = true;
+          } else if (combat) {
+            lastBubbleDiag = "bub:combatskip color=" + std::to_string(chatColor);
+          }
+        }
+      }
+      if (!emoteDone && line.find(" says") != std::string_view::npos)
+        lastBubbleDiag = "bub:parsefail color=" + std::to_string(chatColor);
+    }
+  }
   if(!cfg.triggers||triggerRules.empty())return;
   const auto now=GetTickCount64();
   for(const auto& rule:triggerRules){
@@ -4119,8 +5022,8 @@ bool KnownPlayerName(std::string_view name) {
 std::optional<std::string> HudAbbreviateChat(const char* text, bool logLine) {
   if(!text)return std::string{};
   Guard guard;
-  if(cfg.abbrevChat<=0){lastChatDiag="abbr:off";return std::string(text);}
-  if(cfg.abbrevChat==1&&logLine){lastChatDiag="abbr:logskip";return std::string(text);}
+  if(cfg.abbrevChat<=0){lastChatDiag="abbr:off";return hud::StripMercFromChat(text);}
+  if(cfg.abbrevChat==1&&logLine){lastChatDiag="abbr:logskip";return hud::StripMercFromChat(text);}
   auto result=hud::AbbreviateChatLine(text,SelfDisplayName(),rollPlayerState);
   if(result.suppress){lastChatDiag="abbr:suppress";return std::nullopt;}
   // Only rewrite lines spoken by known players. NPC/pet dialogue and
@@ -4133,12 +5036,12 @@ std::optional<std::string> HudAbbreviateChat(const char* text, bool logLine) {
     if(senderEnd!=std::string::npos&&
        !KnownPlayerName(std::string_view(rewritten).substr(senderBegin,senderEnd-senderBegin))){
       lastChatDiag="abbr:unknown";
-      return std::string(text);
+      return hud::StripMercFromChat(text);
     }
     lastChatDiag="abbr:ok";
   }
   if(result.text==text)lastChatDiag="abbr:model-raw";
-  return result.text;
+  return hud::StripMercFromChat(result.text);
 }
 // RoF2-native class identification in chat: RoF2 renders STML color
 // tags literally, so instead of coloring the sender name we prefix it
@@ -4436,6 +5339,48 @@ std::string SitCommand(bool wantSit){
     QueueHudCommand("/sit");
   return {};
 }
+// /gusto emoti [filter]: list loaded bubble emoticons (chat lines are
+// injected directly because a reply carries only one line; 273 = the
+// UserColorDefault used for other command replies).
+std::string EmoticonListCommand(const std::vector<std::string> &args) {
+  EnsureEmoticonsLoaded();
+  std::string filter;
+  if (!args.empty()) {
+    filter = args[0];
+    for (char &c : filter) c = char(std::tolower(static_cast<unsigned char>(c)));
+  }
+  std::vector<std::string> animated, still;
+  for (const auto &kv : bubbleEmoticons) {
+    if (!filter.empty() && kv.first.find(filter) == std::string::npos) continue;
+    (kv.second.frames.size() > 1 ? animated : still).push_back(kv.first);
+  }
+  std::sort(animated.begin(), animated.end());
+  std::sort(still.begin(), still.end());
+  std::vector<std::string> lines;
+  lines.push_back("Gusto emoticons: " + std::to_string(animated.size() + still.size()) +
+                  " (" + std::to_string(animated.size()) + " animated, " +
+                  std::to_string(still.size()) + " static)" +
+                  (filter.empty() ? std::string() : " matching \"" + filter + "\"") +
+                  " - type :name: in /say");
+  auto emitSection = [&](const char *label, const std::vector<std::string> &keys) {
+    if (keys.empty()) return;
+    std::string cur = std::string(label) + " ";
+    for (const auto &k : keys) {
+      const std::string tok = ":" + k + ": ";
+      if (cur.size() + tok.size() > 112) { lines.push_back(cur); cur = "  "; }
+      cur += tok;
+    }
+    if (cur.size() > 2) lines.push_back(cur);
+  };
+  emitSection("Animations:", animated);
+  emitSection("Static:", still);
+  if (animated.empty() && still.empty())
+    lines.push_back(filter.empty() ? "No emoticons loaded (check the gusto-emoticons folder)."
+                                   : "No emoticons match \"" + filter + "\".");
+  lines.push_back("Add your own .gif/.png/.jpg/.bmp to gusto-emoticons next to eqgame.exe; size: Gusto menu > Chat display > Emoticon size.");
+  for (const auto &ln : lines) InjectLocalChatLine(ln.c_str(), 273);
+  return "";
+}
 bool HandleHudCommand(std::string_view text, std::string &reply) {
   if(HandlePipeCommand(text,reply))return true;
   std::istringstream input{std::string(text)};
@@ -4512,6 +5457,8 @@ bool HandleHudCommand(std::string_view text, std::string &reply) {
     }
     if(cmd=="/targetring"){Guard guard;reply=TargetRingCommand(rest(1));return true;}
     if(root&&sub=="targetring"){Guard guard;reply=TargetRingCommand(rest(2));return true;}
+    if(cmd=="/emoti"){Guard guard;reply=EmoticonListCommand(rest(1));return true;}
+    if(root&&(sub=="emoti"||sub=="emoticon"||sub=="emoticons")){Guard guard;reply=EmoticonListCommand(rest(2));return true;}
     {
       auto replyConsent=[&]{
         if(tellHistory.empty())return std::string("No recent tell sender to consent.");
@@ -4626,6 +5573,7 @@ bool HandleHudCommand(std::string_view text, std::string &reply) {
   };
   float f = 0;
   if (status) {
+    EnsureEmoticonsLoaded();
     reply = "Gusto HUD: frames=" + std::to_string(hudFrames.load()) +
             ", map lines=" + std::to_string(map.lines.size()) +
             ", effects=" + std::to_string(effects.size()) +
@@ -4648,6 +5596,8 @@ bool HandleHudCommand(std::string_view text, std::string &reply) {
             ", " + ExpStatusText() +
             ", buffs=" + std::to_string(localBuffs.size()) +
             ", chatDiag=" + lastChatDiag +
+            ", bubbleDiag=" + lastBubbleDiag +
+            ", emoticons=" + std::to_string(bubbleEmoticons.size()) +
             ", ringDiag=" + lastRingDiag +
             ", local mana=" + std::to_string(localManaCurrent) + "/" + std::to_string(localManaMaximum) +
             ", input=" + (originalProcessMouse && originalLeftDown && originalRightDown ? "attached" : "unavailable") +
@@ -4666,8 +5616,10 @@ bool HandleHudCommand(std::string_view text, std::string &reply) {
       toggle(cfg.autoZ, value);
     else if (sub == "reload")
       mapZone.clear();
-    else if (sub == "full")
+    else if (sub == "full") {
       fullMap = !fullMap;
+      cfg.mapExpanded = fullMap;
+    }
     else if (sub == "window")
       toggle(cfg.mapWindowed, value);
     else if (sub == "frame")

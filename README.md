@@ -29,9 +29,26 @@ For Quarm guild/PvP instances, place `GUSTO.asi` beside `eqgame.exe`. Click the 
 
 1. Fully exit EverQuest and back up your existing `GUSTO.asi`.
 2. Extract a package and copy `GUSTO.asi` beside `eqgame.exe`.
-3. Install or enable a compatible **32-bit ASI loader** if you do not already use one.
-4. Start EverQuest through your normal Windows or Wine launcher.
-5. Enter `/gusto version` to verify the version and `/gusto` to open settings.
+3. (Optional, for chat-bubble emoticons) Copy the bundled `gusto-emoticons`
+   folder beside `eqgame.exe` too — see "Chat-bubble emoticons" below.
+4. Install or enable a compatible **32-bit ASI loader** if you do not already use one.
+5. Start EverQuest through your normal Windows or Wine launcher.
+6. Enter `/gusto version` to verify the version and `/gusto` to open settings.
+
+**Chat-bubble emoticons.** With chat bubbles enabled (Chat display page),
+typing `:name:` in a `/say` line renders that image inline in the speaker's
+bubble. The bundled starter pack (244 images: 122 animated GIFs including
+party parrots, Pepe variants, viral memes and 19 waving country flags, plus
+122 static emoticons including the standard emoji faces; sources and licenses
+in `assets/emoticons/README.txt`) ships in the repo under `assets/emoticons`
+and is copied next to the plugin by the build (`build-win32/gusto-emoticons`).
+Copy the whole folder beside `eqgame.exe` to use it. Run `/gusto emoti`
+(optionally filtered, e.g. `/gusto emoti flag`) in game to list every loaded
+trigger. Add your own `.gif`/`.png`/`.jpg`/`.bmp` files to the folder — the
+filename is the trigger (e.g. `dance.gif` → `:dance:`; animated GIFs
+animate) — then restart. Size is adjustable on the Chat display page
+(**Emoticon size**, 25–400%). Emoticons only render in Gusto bubbles; the
+native chat window still shows the `:name:` text.
 
 The Windows package also includes `Install-Gusto.ps1`, which checks the plugin hash and backs up an existing plugin. See [Windows installation](docs/windows.md).
 Replacing an ASI while the game runs only stages the update; restart to load it.
@@ -65,6 +82,9 @@ cmake --build build-win32 --target gusto gusto_early_loader
 ```
 
 The outputs are `build-win32/GUSTO.dll` and `build-win32/dinput8.dll`.
+The build also copies the chat-bubble emoticon pack to
+`build-win32/gusto-emoticons` (from `assets/emoticons`); ship that folder
+beside `eqgame.exe` alongside the plugin.
 Distribute the first as `GUSTO.asi`; install both beside `eqgame.exe` to enable
 Vanguard's server-select hook. Building or loading only the ASI starts Gusto too
 late to change the initial server list. For a public update, commit

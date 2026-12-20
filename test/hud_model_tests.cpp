@@ -148,6 +148,70 @@ int main() {
   Check(PetOwnerCaption("Aggatha")=="(Aggatha's pet)","pet caption uses the real owner name");
   Check(PetOwnerCaption("").empty()&&PetOwnerCaption("bad\nname").empty()&&PetOwnerCaption(std::string(64,'a')).empty(),
         "reject unknown or malformed owner names");
+  Check(StripMercSuffix("Aduseerk (M)")=="Aduseerk","merc suffix stripped");
+  Check(StripMercSuffix("Name (M)\n(Owner's pet)")=="Name\n(Owner's pet)","merc suffix stripped first line only");
+  Check(StripMercSuffix("A Player")=="A Player","non-merc name unchanged");
+  Check(StripMercFromChat("Aduseerk (M) says, 'hi'")=="Aduseerk says, 'hi'","chat merc suffix filtered");
+  Check(StripMercFromChat("Bob (M)")=="Bob","chat merc suffix filtered at end");
+  Check(StripMercFromChat("keep(M)nospace")=="keep(M)nospace","chat parenthetical without space kept");
+  {
+    std::string sp,msg;
+    Check(ParseSayChatLine("Bob says, 'hello there'",sp,msg)&&sp=="Bob"&&msg=="hello there","say line parses");
+    Check(ParseSayChatLine("[12:00:00] Alice (M) says, 'heal me'",sp,msg)&&sp=="Alice (M)"&&msg=="heal me","say line with timestamp parses");
+    Check(!ParseSayChatLine("Bob tells you, 'x'",sp,msg),"tell line is not say");
+    Check(!ParseSayChatLine("no speech here",sp,msg),"plain line rejected");
+    Check(ParseSayChatLine("You say, 'Hail, guard'",sp,msg)&&sp=="You"&&msg=="Hail, guard","own say line parses");
+    Check(ParseSayChatLine("Priest of Discord says 'Ah, another'",sp,msg)&&sp=="Priest of Discord"&&msg=="Ah, another","npc say without comma parses");
+    {
+      const std::string body56(56,'0');
+      const std::string m1 = std::string("look ") + '\x12' + body56 + "Cool Sword" + '\x12' + " please";
+      auto segs = ParseBubbleSegments(m1);
+      Check(segs.size()==3 && !segs[0].link && segs[1].link && segs[1].text=="Cool Sword" && segs[1].body==body56 && !segs[1].stml && !segs[2].link, "bubble dialoglink segment");
+      auto segs2 = ParseBubbleSegments("see <a href=\"item 1\">Cool Sword</a> now");
+      Check(segs2.size()==3 && segs2[1].link && segs2[1].text=="Cool Sword" && segs2[1].body=="item 1" && segs2[1].stml, "bubble STML link segment");
+      auto segs4 = ParseBubbleSegments("tell me you [wish to go] now");
+      Check(segs4.size()==3 && segs4[1].dialog && segs4[1].text=="[wish to go]" && segs4[1].body=="wish to go", "bubble dialog segment");
+      const std::string dlBody = std::string("1") + "0002A" + std::string(50, '0');
+      auto dl = DecodeDialogLinkBody(dlBody);
+      Check(dl.valid && dl.action==1 && dl.itemId==42, "dialoglink body decode");
+      auto segsE = ParseBubbleSegments("hi :smile: there");
+      Check(segsE.size()==3 && segsE[1].emoticon && segsE[1].text=="smile" && segsE[1].body=="smile" && !segsE[0].emoticon, "bubble emoticon segment");
+      auto segsE2 = ParseBubbleSegments("time 12:30 ok");
+      Check(segsE2.size()==1 && !segsE2[0].emoticon, "colon time not emoticon");
+      auto segs3 = ParseBubbleSegments("plain text only");
+      Check(segs3.size()==1 && !segs3[0].link && segs3[0].text=="plain text only", "bubble plain segment");
+      auto segs5 = ParseBubbleSegments("tell me you " + std::string(1,'\x12') + body56 + "[wish to go]" + '\x12' + " now");
+      Check(segs5.size()==3 && segs5[1].dialog && !segs5[1].link && segs5[1].body=="wish to go", "bubble dialoglink bracket reclassified");
+      auto segs6 = ParseBubbleSegments("ask about <a href=\"dlg 1\">[know more]</a> please");
+      Check(segs6.size()==3 && segs6[1].dialog && segs6[1].body=="know more" && segs6[1].stml, "bubble STML bracket reclassified");
+      {
+        const std::string m2 = std::string("look ") + '\x12' + body56 + "[wish to go] now";
+        {
+        const std::string m3 = std::string("tell me you [") + '\x12' + body56 + "wish to go" + '\x12' + "] now";
+        auto segs8 = ParseBubbleSegments(m3);
+        bool noCtrl = true;
+        for (const auto& sg : segs8) for (char c : sg.text) if (c == '\x12') noCtrl = false;
+        Check(segs8.size()==3 && segs8[1].dialog && segs8[1].text=="[wish to go]" && segs8[1].body=="wish to go" && noCtrl, "bubble bracketed dialoglink segment");
+      }
+      auto segs7 = ParseBubbleSegments(m2);
+        Check(segs7.size()==3 && segs7[1].dialog && segs7[1].body=="wish to go" && segs7[1].text=="[wish to go]", "bubble unclosed dialoglink bracket");
+      }
+    }
+  }
+  {
+    std::string roll;
+    const std::string linkLine = std::string("Bob says, 'look ") + '\x12' +
+        "1A2BCool Sword" + '\x12' + " please'";
+    auto ab = AbbreviateChatLine(linkLine, "Self", roll);
+    Check(!ab.suppress && ab.text.find('\x12') != std::string::npos &&
+              ab.text.find("Cool Sword") != std::string::npos &&
+              ab.text.rfind("[S] [Bob]: ", 0) == 0,
+          "abbrev preserves item link bytes");
+    const std::string stmlLine = "Bob says, '<a href=\"item 123\">Cool Sword</a> looted'";
+    auto ab2 = AbbreviateChatLine(stmlLine, "Self", roll);
+    Check(ab2.text.find("<a href=\"item 123\">Cool Sword</a>") != std::string::npos,
+          "abbrev preserves STML link");
+  }
   Check(PetNameplate("a wolf", "Aggatha")=="a wolf\n(Aggatha's pet)","owner line belongs to native nameplate");
   Check(PetNameplate("a wolf\n(Aggatha's Pet)","Bryn")=="a wolf\n(Bryn's pet)","charm owner changes replace old captions");
   Check(PetNameplate("a wolf\n(Aggatha's pet)","")=="a wolf","charm break removes ownership caption");
@@ -456,29 +520,42 @@ int main() {
     Check(PlayerNameplateColor(st, true, true) == 0xffc78c46u,
           "class tint fills the adventurer tier");
     st.afk = true;
-    Check(PlayerNameplateColor(st, true, true) == 0xffff8000u, "AFK beats class");
+    Check(PlayerNameplateColor(st, true, true) == 0xffff8000u, "AFK exception beats class");
     st.pvpEnemy = true;
-    Check(PlayerNameplateColor(st, true, true) == 0xffff0000u, "PVP beats AFK");
+    Check(PlayerNameplateColor(st, true, true) == 0xffff8000u,
+          "class-primary: AFK exception still wins over PVP");
     st.pvpEnemy = false; st.pvpAlly = true;
-    Check(PlayerNameplateColor(st, true, true) == 0xffff8080u, "PVP ally pink-red");
+    Check(PlayerNameplateColor(st, true, true) == 0xffff8000u,
+          "class-primary: AFK exception wins over PVP ally");
     st.pvpAlly = false; st.ld = true;
     Check(PlayerNameplateColor(st, true, true) == 0xffff8000u, "AFK beats LD");
     st.afk = false;
-    Check(PlayerNameplateColor(st, true, true) == 0xffff0000u, "LD red");
-    st.ld = false; st.lfg = true;
-    Check(PlayerNameplateColor(st, true, true) == 0xffffff00u, "LFG yellow");
+    Check(PlayerNameplateColor(st, true, true) == 0xffc78c46u,
+          "LD does not override class when both toggles on");
+    st.ld = false; st.pvpEnemy = true;
+    Check(PlayerNameplateColor(st, true, true) == 0xffc78c46u,
+          "PVP does not override class when both toggles on");
+    st.pvpEnemy = false; st.lfg = true;
+    Check(PlayerNameplateColor(st, true, true) == 0xffffff00u, "LFG exception yellow");
     st.guildLfg = true;
     Check(PlayerNameplateColor(st, true, true) == 0xffffffa0u, "guild LFG pale");
     st.lfg = false; st.guildLfg = false; st.group = true;
-    Check(PlayerNameplateColor(st, true, true) == 0xff90ee90u, "group light green");
+    Check(PlayerNameplateColor(st, true, true) == 0xff90ee90u, "group exception light green");
+    st.self = true;
+    Check(PlayerNameplateColor(st, true, true) == 0xffc78c46u,
+          "self keeps class color (exceptions are for other players)");
+    st.self = false;
     st.group = false; st.raid = true;
-    Check(PlayerNameplateColor(st, true, true) == 0xffe6c8ffu, "raid light purple");
+    Check(PlayerNameplateColor(st, true, true) == 0xffe6c8ffu, "raid exception light purple");
     st.raid = false; st.roleplay = true;
-    Check(PlayerNameplateColor(st, true, true) == 0xffa020f0u, "roleplay purple");
+    Check(PlayerNameplateColor(st, true, true) == 0xffc78c46u,
+          "roleplay does not override class when both toggles on");
     st.roleplay = false; st.myGuild = true;
-    Check(PlayerNameplateColor(st, true, true) == 0xffffffffu, "my guild white");
+    Check(PlayerNameplateColor(st, true, true) == 0xffc78c46u,
+          "guild does not override class when both toggles on");
     st.myGuild = false; st.otherGuild = true;
-    Check(PlayerNameplateColor(st, true, true) == 0xffffff80u, "other guild pale yellow");
+    Check(PlayerNameplateColor(st, true, true) == 0xffc78c46u,
+          "other guild does not override class when both toggles on");
   }
   {
     auto pal = DefaultNameplatePalettes();

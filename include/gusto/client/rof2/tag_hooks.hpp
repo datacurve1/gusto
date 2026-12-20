@@ -21,6 +21,8 @@ using TagSendCommand = void (*)(void *context, const char *command);
 bool HandleTagCommand(std::string_view command, void *context,
                       TagSendCommand send, std::string &reply);
 void TickTags();
+bool InjectLocalChatLine(const char* text, int color);
+bool InjectLocalChatLine(const char* text, int color);
 std::string GetActorTagText(void *actor);
 // World-space height of the tag icon (arrow/stop/paw model) drawn for
 // this actor under the same conditions as DrawTagModels, or 0 if none.

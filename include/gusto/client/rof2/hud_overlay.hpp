@@ -15,7 +15,7 @@ void DrawHudOverlay(IDirect3DDevice9 *device, void *render);
 void ResetHudState();
 // Chat display pipeline (called from the DspChat detour in tag_hooks):
 // tracks tells/triggers/sounds and prefixes Zeal-style timestamps.
-void HudChatText(const char* text);
+void HudChatText(const char* text, int chatColor);
 std::optional<std::string> HudAbbreviateChat(const char* text, bool logLine);
 std::string HudClassTagText(const char* text);
 std::string HudTimestampedText(const char* text);
