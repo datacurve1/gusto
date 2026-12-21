@@ -1459,8 +1459,8 @@ void Action(int a) {
 
   if (a == 326) { advSoundOpen = !advSoundOpen; if (advSoundOpen) { advEmoteOpen = false; EnsureAdvSoundsLoaded(); advPanelScroll = 0; } return; }
   if (a == 327) { advEmoteOpen = !advEmoteOpen; if (advEmoteOpen) { advSoundOpen = false; EnsureAdvEmoteNames(); advPanelScroll = 0; } return; }
-  if (a >= 400 && a < 4000) {
-    const int idx = a - 400;
+  if (a >= 10000) { // sound panel items (moved out of the 400s: collided with Colors actions 500-595)
+    const int idx = a - 10000;
     EnsureAdvSoundsLoaded();
     if (idx >= 0 && idx < int(advSoundFiles.size())) {
       std::string stem = advSoundFiles[idx]; // bare filename, e.g. bruh.mp3
@@ -2931,26 +2931,34 @@ void DrawTagTexts(void* render,const D3DVIEWPORT8& view){
     const auto textIt=texts.find(e.actor);
     const auto colorIt=cachedColors.find(e.actor);
     if(textIt==texts.end()&&colorIt==cachedColors.end())continue;
-    if(modelsOn&&colorIt!=cachedColors.end()&&g_tagArrows){
-      Point wp{};float wh=0;
-      if(WorldPosition(e.object,wp,wh)){
-        const std::uint32_t entryColor=colorIt->second;
-        const auto shape=entryColor==TagPaw?TagArrows::Shape::Paw
-                         :entryColor==TagStop?TagArrows::Shape::Octagon
-                                              :TagArrows::Shape::Arrow;
-        const std::uint32_t argb=entryColor==TagNameplate?GetNameplateTagColor(e.object):entryColor;
-        float bearing=0;
-        if(shape!=TagArrows::Shape::Arrow&&haveSelf)
-          bearing=std::atan2(wp.x-selfRawA,wp.y-selfRawB); // Zeal get_bearing (raw coords)
-        wp.z+=kTagIconBaseOffset+(textIt!=texts.end()?2.f:0.f);
-        g_tagArrows->QueueTagShape(wp,argb,shape,bearing);
-        ++g_tagArrowQueued;
-      }
+    Point wp{};float wh=0;
+    const bool haveWp=WorldPosition(e.object,wp,wh);
+    float iconH=0;bool willQueue=false;
+    if(modelsOn&&colorIt!=cachedColors.end()&&g_tagArrows&&haveWp){
+      const std::uint32_t entryColor=colorIt->second;
+      const auto shape=entryColor==TagPaw?TagArrows::Shape::Paw
+                       :entryColor==TagStop?TagArrows::Shape::Octagon
+                                            :TagArrows::Shape::Arrow;
+      iconH=shape==TagArrows::Shape::Paw?2.3f:shape==TagArrows::Shape::Octagon?2.5f:4.f;
+      const std::uint32_t argb=entryColor==TagNameplate?GetNameplateTagColor(e.object):entryColor;
+      float bearing=0;
+      if(shape!=TagArrows::Shape::Arrow&&haveSelf)
+        bearing=std::atan2(wp.x-selfRawA,wp.y-selfRawB); // Zeal get_bearing (raw coords)
+      wp.z+=kTagIconBaseOffset+(textIt!=texts.end()?2.f:0.f);
+      g_tagArrows->QueueTagShape(wp,argb,shape,bearing);
+      willQueue=true;
     }
     if(textIt==texts.end()||e.type!=1)continue;
+    float x=0,y=0,depth=0;
+    if(willQueue){
+      // Label above the icon top (icon base at dagZ+1.5[+2], mesh extends iconH up).
+      if(!ScreenHeadPoint(wp,iconH+2.5f,vp,view,x,y,&depth))continue;
+      canvas.Depth(true,depth);
+      canvas.Text(x,y-2.f*cfg.scale,textIt->second,0xffffffffu,2,cfg.scale,true);
+      continue;
+    }
     ActorFields actorFields;
     if(!ReadActorFields(e.object,actorFields))continue;
-    float x=0,y=0,depth=0;
     if(!ScreenHeadPoint(actorFields.position,e.height,vp,view,x,y,&depth))continue;
     // Depth-test tag text like NPC bars so it is occluded by meshes and
     // walls instead of drawing over geometry.
@@ -5966,13 +5974,9 @@ void ZealDrawTooltipAtPoint(const void* wnd,int x,int y){
   if(fn)fn(wnd,x,y);
 }
 std::string ZealShortTickTime(int ticks){
-  int secs=ticks*6;
-  if(secs<=0)return {};
-  const int h=secs/3600;secs%=3600;
-  const int m=secs/60;secs%=60;
-  if(h>0)return std::to_string(h)+"h";
-  if(m>0)return std::to_string(m)+"m";
-  return std::to_string(secs)+"s";
+  // Gusto exact-time format (mm:ss / h:mm) instead of Zeal's single-unit
+  // short form, per user request; same call sites (tooltip + overlay).
+  return hud::FormatBuffDuration(ticks);
 }
 bool ZealBuffSlotInfo(void* charInfo,int slot,int& ticksOut){
   const std::size_t base=slot<15?0x264+std::size_t(slot)*0xA:0xDF2+std::size_t(slot-15)*0xA;
@@ -6009,9 +6013,9 @@ int __fastcall BuffRefreshHook(void* self,void* unused){
         const auto pos=base.rfind(' ');
         if(pos==std::string::npos||pos+1>=base.size())break;
         const std::string tail=base.substr(pos+1);
-        if(tail.size()<2||(tail.back()!='h'&&tail.back()!='m'&&tail.back()!='s'))break;
-        bool digits=true;
-        for(std::size_t i=0;i+1<tail.size();++i)if(!std::isdigit(static_cast<unsigned char>(tail[i])))digits=false;
+        bool digits=!tail.empty();
+        for(char c:tail)if(!std::isdigit(static_cast<unsigned char>(c))&&c!=':'&&c!='h'&&c!='m'&&c!='s')digits=false;
+        if(!digits||tail.size()<2)break;
         if(!digits)break;
         base=base.substr(0,pos);
       }
@@ -8214,7 +8218,7 @@ void DrawAdvChatWindow(const D3DVIEWPORT8& view) {
       if (dot != std::string::npos) label.resize(dot);
       while (label.size() > 3 && canvas.Width(label, 0, s) > colW - 16 * s) label.pop_back();
       canvas.Text(bx2 + 8 * s, by2 + 2 * s, label, 0xffe8eef5u, 0, s, false, false);
-      buttons.push_back({bx2, by2, colW - 4 * s, btnH2, 400 + sndBase + i});
+      buttons.push_back({bx2, by2, colW - 4 * s, btnH2, 10000 + sndBase + i});
     }
     if (advSoundFiles.empty())
       canvas.Text(outX + 6 * s, outY + fontH + 10 * s, "(no sounds in gusto-sounds folder)", 0xff8a94a6u, 0, s, false, false);

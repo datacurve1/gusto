@@ -171,12 +171,12 @@ namespace gusto::client::rof2
             static ULONGLONG lastSeen=0;
             if (!self) return false;
             if (IsAttackingTargetNpc(self)) { lastTarget=self; lastSeen=GetTickCount64(); return true; }
-            if (lastTarget==self && (GetTickCount64()-lastSeen<=1500)) return true;
+            if (lastTarget==self && (GetTickCount64()-lastSeen<=3000)) return true;
             // Stay bracketed while combat with this target is recent: the
             // autoattack byte drops between swings (slow weapons), which
             // made >>Name<< vanish and reappear every swing cycle.
             std::uint16_t id16=0;SIZE_T got=0;
-            if (ReadProcessMemory(GetCurrentProcess(),static_cast<const BYTE*>(self)+0x94,&id16,sizeof(id16),&got)&&got==sizeof(id16) && HudRecentCombat(id16,2500)) return true;
+            if (ReadProcessMemory(GetCurrentProcess(),static_cast<const BYTE*>(self)+0x94,&id16,sizeof(id16),&got)&&got==sizeof(id16) && HudRecentCombat(id16,6000)) return true;
             return false;
         }
         void __fastcall ActorNameSetterHook(
