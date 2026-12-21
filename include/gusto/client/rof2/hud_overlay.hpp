@@ -1,6 +1,6 @@
 #pragma once
 #include "gusto/client/rof2/compatibility.hpp"
-#include <d3d9.h>
+#include <d3d8.h>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -9,9 +9,10 @@ namespace gusto::client::rof2 {
 bool InstallHudHooks(HMODULE module, const ValidatedClient &validation);
 void TickHudHooks();
 void ReadHudLocalResources(int& mana,int& maxMana,int& endurance,int& maxEndurance);
-void DrawHudWorldBars(IDirect3DDevice9 *device, void *render,
-                      IDirect3DStateBlock9 *outerSaved = nullptr);
-void DrawHudOverlay(IDirect3DDevice9 *device, void *render);
+// Quarm frame entry (called from the EndScene detour after the original
+// EndScene): BeginScene, capture state, world+overlay passes, EndScene.
+void DrawHudQuarmFrame(IDirect3DDevice8 *device);
+void HudOnDeviceReset(); // release DEFAULT-pool textures before Reset
 void ResetHudState();
 // Chat display pipeline (called from the DspChat detour in tag_hooks):
 // tracks tells/triggers/sounds and prefixes Zeal-style timestamps.

@@ -291,7 +291,12 @@ bool InGame() {
   const auto now = GetTickCount64();
   if (has && now - cachedAt < 16) return cached;
   int state = 0;
-  cached = Read(Global(EverQuest), 0x5c8, state) && state == 5;
+  // Quarm: GameClass* var at 0x809478, game_state int at +0x5AC (5 = in game).
+  void* gameClass = nullptr;
+  bool haveGameClass = false;
+  if (const auto addr = ResolvePreferredVA(game, 0x809478, sizeof(void*)))
+    haveGameClass = Read(reinterpret_cast<void*>(addr), 0, gameClass) && gameClass;
+  cached = haveGameClass && Read(gameClass, 0x5ac, state) && state == 5;
   has = true;
   cachedAt = now;
   return cached;
@@ -780,8 +785,8 @@ void ReleaseRingTextures();
 struct RingTexEntry;
 RingTexEntry* LoadRingTexture(const std::string& name);
 class Canvas {
-  IDirect3DDevice9 *device = nullptr;
-  IDirect3DTexture9 *atlas = nullptr;
+  IDirect3DDevice8 *device = nullptr;
+  IDirect3DTexture8 *atlas = nullptr;
   float widths[3][96]{};
   std::vector<Vertex> vertices;
   unsigned flushCount=0;
@@ -790,7 +795,7 @@ class Canvas {
   std::filesystem::path spellDataPath;
   bool spellIconsLoaded = false;
   float vertexDepth=0;bool depthEnabled=false;
-  IDirect3DTexture9* boundRing=nullptr;bool useRing=false;
+  IDirect3DTexture8* boundRing=nullptr;bool useRing=false;
 
 public:
   ~Canvas() { Release(); }
@@ -806,7 +811,7 @@ public:
     spellDataPath.clear();
     spellIconsLoaded = false;
   }
-  bool Init(IDirect3DDevice9 *d, const std::filesystem::path& directory = {}) {
+  bool Init(IDirect3DDevice8 *d, const std::filesystem::path& directory = {}) {
     // A lost/not-reset device invalidates the atlas; drop it (and let the
     // caller skip drawing) instead of holding it across EQ's Reset.
     if (d && d->TestCooperativeLevel() != D3D_OK) {
@@ -863,7 +868,7 @@ public:
     }
     GdiFlush();
     HRESULT hr = d->CreateTexture(AtlasWidth, AtlasHeight, 1, 0, D3DFMT_A8R8G8B8,
-                                  D3DPOOL_MANAGED, &atlas, nullptr);
+                                  D3DPOOL_MANAGED, &atlas);
     if (SUCCEEDED(hr)) {
       D3DLOCKED_RECT dest{};
       hr = atlas->LockRect(0, &dest, nullptr, 0);
@@ -931,12 +936,9 @@ public:
   }
   void Begin() {
     vertices.clear();vertexDepth=0;depthEnabled=false;useRing=false;boundRing=nullptr;
-    device->SetVertexShader(nullptr);
-    device->SetPixelShader(nullptr);
-    device->SetFVF(D3DFVF_XYZRHW | D3DFVF_DIFFUSE | D3DFVF_TEX1);
+    device->SetVertexShader(D3DFVF_XYZRHW | D3DFVF_DIFFUSE | D3DFVF_TEX1); // D3D8: FVF is the vertex shader handle
+    device->SetPixelShader(0);
     device->SetTexture(0, atlas);
-    device->SetStreamSourceFreq(0, 1);
-    device->SetStreamSourceFreq(1, 1);
     device->SetRenderState(D3DRS_ZENABLE, FALSE);
     device->SetRenderState(D3DRS_ZWRITEENABLE, FALSE);
     device->SetRenderState(D3DRS_LIGHTING, FALSE);
@@ -946,10 +948,8 @@ public:
     device->SetRenderState(D3DRS_SRCBLEND, D3DBLEND_SRCALPHA);
     device->SetRenderState(D3DRS_DESTBLEND, D3DBLEND_INVSRCALPHA);
     device->SetRenderState(D3DRS_BLENDOP, D3DBLENDOP_ADD);
-    device->SetRenderState(D3DRS_SEPARATEALPHABLENDENABLE, FALSE);
     device->SetRenderState(D3DRS_ALPHATESTENABLE, FALSE);
     device->SetRenderState(D3DRS_STENCILENABLE, FALSE);
-    device->SetRenderState(D3DRS_SCISSORTESTENABLE, FALSE);
     device->SetRenderState(D3DRS_COLORWRITEENABLE, 15);
     device->SetRenderState(D3DRS_CLIPPLANEENABLE, 0);
     device->SetRenderState(D3DRS_FILLMODE, D3DFILL_SOLID);
@@ -963,17 +963,16 @@ public:
                                  D3DTTFF_DISABLE);
     device->SetTextureStageState(0, D3DTSS_TEXCOORDINDEX, 0);
     device->SetTextureStageState(1, D3DTSS_COLOROP, D3DTOP_DISABLE);
-    device->SetSamplerState(0, D3DSAMP_MINFILTER, D3DTEXF_LINEAR);
-    device->SetSamplerState(0, D3DSAMP_MAGFILTER, D3DTEXF_LINEAR);
-    device->SetSamplerState(0, D3DSAMP_ADDRESSU, D3DTADDRESS_CLAMP);
-    device->SetSamplerState(0, D3DSAMP_ADDRESSV, D3DTADDRESS_CLAMP);
+    device->SetTextureStageState(0, D3DTSS_MINFILTER, D3DTEXF_LINEAR);
+    device->SetTextureStageState(0, D3DTSS_MAGFILTER, D3DTEXF_LINEAR);
+    device->SetTextureStageState(0, D3DTSS_ADDRESSU, D3DTADDRESS_CLAMP);
+    device->SetTextureStageState(0, D3DTSS_ADDRESSV, D3DTADDRESS_CLAMP);
     // Reset sampler/stage state EQ's world pass may leave behind (logged
     // above before reset): sRGB decode, mip clamps/bias and extra enabled
     // texture stages can corrupt ring sampling on native drivers while
     // leaving the white atlas texels unaffected.
-    device->SetSamplerState(0, D3DSAMP_SRGBTEXTURE, FALSE);
-    device->SetSamplerState(0, D3DSAMP_MAXMIPLEVEL, 0);
-    { float zb=0.f; device->SetSamplerState(0, D3DSAMP_MIPMAPLODBIAS, *reinterpret_cast<DWORD*>(&zb)); }
+    device->SetTextureStageState(0, D3DTSS_MAXMIPLEVEL, 0);
+    { float zb=0.f; device->SetTextureStageState(0, D3DTSS_MIPMAPLODBIAS, *reinterpret_cast<DWORD*>(&zb)); }
     for (DWORD stage=2; stage<8; ++stage) device->SetTextureStageState(stage, D3DTSS_COLOROP, D3DTOP_DISABLE);
   }
   void Flush() {
@@ -987,10 +986,10 @@ public:
       lastError = "HUD DrawPrimitiveUP failed";
     vertices.clear();
   }
-  IDirect3DDevice9* Device() const { return device; }
+  IDirect3DDevice8* Device() const { return device; }
   // Bind a target-ring texture for subsequent quads (nullptr restores the
   // font atlas). Flushes first so batched triangles keep their texture.
-  void UseRingTexture(IDirect3DTexture9* tex) {
+  void UseRingTexture(IDirect3DTexture8* tex) {
     if (tex) {
       if (boundRing != tex) {
         Flush(); device->SetTexture(0, tex); boundRing = tex;
@@ -998,12 +997,12 @@ public:
         // LoadRingTexture for why no mip chain); mip-filtering while bound
         // is harmless because LOD clamps to level 0. (D3D9 mip blending
         // is D3DSAMP_MIPFILTER, not a MINFILTER value.)
-        device->SetSamplerState(0, D3DSAMP_MIPFILTER, D3DTEXF_LINEAR);
+        device->SetTextureStageState(0, D3DTSS_MIPFILTER, D3DTEXF_LINEAR);
       }
       useRing = true;
     } else if (useRing) {
       Flush(); device->SetTexture(0, atlas); useRing = false; boundRing = nullptr;
-      device->SetSamplerState(0, D3DSAMP_MIPFILTER, D3DTEXF_POINT);
+      device->SetTextureStageState(0, D3DTSS_MIPFILTER, D3DTEXF_POINT);
     }
   }
   std::size_t VertexCount() const { return vertices.size(); }
@@ -1221,8 +1220,8 @@ float advScrollGrabDy = 0, advScrollRangeTop = 0, advScrollRangeH = 0;
 int advScrollMax = 0, advScrollPageRows = 1;
 bool advScrollPanelMode = false; // true while a panel (not the log) is the scroll source
 std::vector<std::string> advEmoteNames;
-IDirect3DTexture9* advPlayIconTex = nullptr;
-IDirect3DDevice9* advPlayIconDevice = nullptr;
+IDirect3DTexture8* advPlayIconTex = nullptr;
+IDirect3DDevice8* advPlayIconDevice = nullptr;
 bool advPlayIconTried = false;
 int advPlayIconW = 0, advPlayIconH = 0;
 std::vector<std::uint32_t> advPlayIconPixels;
@@ -2522,7 +2521,26 @@ hud::SmoothedSpawnMotion SmoothSpawn(const HudSpawn& e,ULONGLONG now) {
       e.prevHeading,e.position.x,e.position.y,e.heading,
       e.prevSampledAt,e.sampledAt,now,e.hasPrev);
 }
-bool ScreenHeadPoint(Point p,float height,const D3DMATRIX& vp,const D3DVIEWPORT9& view,float &x,float &y,float* depth=nullptr,float* rhwOut=nullptr) {
+// Quarm has no stored view-projection matrix (RoF2 read render+0x16C0);
+// the frame entry fills this from the device's live VIEW/PROJECTION
+// transforms (row-vector convention: clip = p * (View * Proj)).
+D3DMATRIX g_viewProj{};
+bool g_viewProjValid = false;
+bool ReadViewProj(IDirect3DDevice8* device, D3DMATRIX& out) {
+  if (!device) return false;
+  D3DMATRIX view{}, proj{};
+  if (FAILED(device->GetTransform(D3DTS_VIEW, &view)) ||
+      FAILED(device->GetTransform(D3DTS_PROJECTION, &proj)))
+    return false;
+  for (int i = 0; i < 4; ++i)
+    for (int j = 0; j < 4; ++j) {
+      float sum = 0;
+      for (int k = 0; k < 4; ++k) sum += view.m[i][k] * proj.m[k][j];
+      out.m[i][j] = sum;
+    }
+  return true;
+}
+bool ScreenHeadPoint(Point p,float height,const D3DMATRIX& vp,const D3DVIEWPORT8& view,float &x,float &y,float* depth=nullptr,float* rhwOut=nullptr) {
   if (!std::isfinite(p.x)||!std::isfinite(p.y)||!std::isfinite(p.z)||
       !std::isfinite(height)||height<0||height>=1000) return false;
   p.z+=height+1.5f;
@@ -2537,7 +2555,7 @@ bool ScreenHeadPoint(Point p,float height,const D3DMATRIX& vp,const D3DVIEWPORT9
   if(rhwOut)*rhwOut=1.f/clip[3];
   return true;
 }
-bool ScreenHead(void *spawn,const D3DMATRIX& vp,const D3DVIEWPORT9& view,float &x,float &y,float* depth=nullptr) {
+bool ScreenHead(void *spawn,const D3DMATRIX& vp,const D3DVIEWPORT8& view,float &x,float &y,float* depth=nullptr) {
   Point p; float height=0;
   if (!WorldPosition(spawn,p,height)) return false;
   return ScreenHeadPoint(p,height,vp,view,x,y,depth);
@@ -2614,10 +2632,10 @@ bool NpcModelVisible(const HudSpawn& spawn,const ActorFields& actor,const NpcVis
    // visible DPVS/alpha and have a definition, but no visible body.
    spawn.race!=127&&spawn.race!=240;
 }
-void DrawOverheadBars(void *render,const D3DVIEWPORT9& view,const PlayerSnapshot& player,int pass=0,const NpcVisibilityContext* fixtureVisibility=nullptr) {
+void DrawOverheadBars(void *render,const D3DVIEWPORT8& view,const PlayerSnapshot& player,int pass=0,const NpcVisibilityContext* fixtureVisibility=nullptr) {
   if (!cfg.hpBars && !cfg.manaBars && !cfg.staminaBars) return;
   D3DMATRIX vp{};
-  if (!Read(render,0x16c0,vp)) return;
+  vp=g_viewProj; if(!g_viewProjValid) return;
   auto state=GetClientState();
   void *target=state?state->GetTarget():nullptr;
   const auto& grouped=GroupPlayerIds();
@@ -2775,11 +2793,11 @@ void DrawOverheadBars(void *render,const D3DVIEWPORT9& view,const PlayerSnapshot
 // Tag text rides with the tag icon: drawn in the larger font just
 // under the icon mesh in the world pass, instead of inside the
 // nameplate sprite where stacked lines overlap the name.
-void DrawTagTexts(void* render,const D3DVIEWPORT9& view){
+void DrawTagTexts(void* render,const D3DVIEWPORT8& view){
   const auto& texts=TagTextsCached();
   if(texts.empty())return;
   D3DMATRIX vp{};
-  if(!Read(render,0x16c0,vp))return;
+  vp=g_viewProj; if(!g_viewProjValid)return;
   for(const auto& e:hudSpawns){
     if(e.type!=1)continue;
     const auto it=texts.find(e.actor);
@@ -3021,7 +3039,7 @@ void RingButton(float x, float y, const char *text, int action) {
 // Exp/hour + server-tick bar: its own draggable panel (action 192),
 // separated from the minimap. Visibility still follows the existing
 // expRateShow / tickBar toggles.
-void DrawExpBar(const D3DVIEWPORT9 &view) {
+void DrawExpBar(const D3DVIEWPORT8 &view) {
   if (!cfg.expRateShow && !cfg.tickBar) return;
   const float s = cfg.scale;
   const float w = 110 * s;
@@ -3052,7 +3070,7 @@ void DrawExpBar(const D3DVIEWPORT9 &view) {
   }
   buttons.push_back({x - 2 * s, y - 2 * s, w + 4 * s, h + 4 * s, 192});
 }
-void DrawMinimap(const PlayerSnapshot &player, const D3DVIEWPORT9 &view) {
+void DrawMinimap(const PlayerSnapshot &player, const D3DVIEWPORT8 &view) {
   float s = cfg.scale;
   if (cfg.x < 0)
     cfg.x = std::max(0.f, float(view.Width) - 220 * s);
@@ -3103,7 +3121,7 @@ void DrawMinimap(const PlayerSnapshot &player, const D3DVIEWPORT9 &view) {
                 "Right-click: turn with the player", TextColor, 0, s);
   }
 }
-void DrawFullMap(const PlayerSnapshot &player, const D3DVIEWPORT9 &view) {
+void DrawFullMap(const PlayerSnapshot &player, const D3DVIEWPORT8 &view) {
   float s = cfg.scale;
   if (!cfg.mapWindowed) {
     float w = std::min(720.f * s, float(view.Width) - 40),
@@ -3176,7 +3194,7 @@ void DrawFullMap(const PlayerSnapshot &player, const D3DVIEWPORT9 &view) {
            hud::MapRanges[cfg.zoom] * 2, player, false, false, iw / 2 - 8 * s,
            ih / 2 - 24 * s);
 }
-void DrawMenu(const D3DVIEWPORT9 &view) {
+void DrawMenu(const D3DVIEWPORT8 &view) {
   const float s=std::min(cfg.scale,std::max(.5f,(float(view.Height)-20)/700.f));
   menuW=380*s; menuH=700*s;
   menuX=std::clamp(cfg.x-menuW-10*s,10.f,std::max(10.f,float(view.Width)-menuW-10));
@@ -3386,7 +3404,7 @@ void DrawMenu(const D3DVIEWPORT9 &view) {
 
 // Zeal assist bar: name + HP of the spawn inferred to be fighting your
 // target (last victim/attacker from combat packets), for assistWindowMs.
-void DrawAssistBar(void *render,const D3DVIEWPORT9& view,const PlayerSnapshot& player){
+void DrawAssistBar(void *render,const D3DVIEWPORT8& view,const PlayerSnapshot& player){
   (void)render;(void)player;
   if(!cfg.assistBar)return;
   const auto now=GetTickCount64();
@@ -3436,7 +3454,7 @@ std::string RaidDisplayName(std::string_view name){
 // name (trailing zeros and "(M)" stripped for matching; the display
 // keeps "(M)" but hides the zeros). Drag grip (action 191) above the
 // grid origin moves the bars; position also settable via raidbars pos.
-void DrawRaidBars(const D3DVIEWPORT9& view){
+void DrawRaidBars(const D3DVIEWPORT8& view){
   if(!cfg.raidBars)return;
   const float s=cfg.scale;
   {
@@ -3515,7 +3533,7 @@ void DrawRaidBars(const D3DVIEWPORT9& view){
 // Zeal-style target rings. Textures are user .tga strips from
 // <game>/targetrings (same folder Zeal uses); type 2 and RLE type 10,
 // 32bpp, padded to power-of-two D3D textures.
-struct RingTexEntry{IDirect3DTexture9* tex=nullptr;float uScale=1,vScale=1;IDirect3DDevice9* device=nullptr;};
+struct RingTexEntry{IDirect3DTexture8* tex=nullptr;float uScale=1,vScale=1;IDirect3DDevice8* device=nullptr;};
 std::map<std::string,RingTexEntry> ringTextures;
 std::vector<std::string> ringTextureNames;
 bool ringTexturesScanned=false;
@@ -3632,27 +3650,24 @@ RingTexEntry* LoadRingTexture(const std::string& name){
           padded[size_t(y)*pw+x]=anyAlpha?px:(px|0xFF000000u);
         }
       }
-      IDirect3DTexture9* tex=nullptr;
-      HRESULT createHr=device->CreateTexture(pw,ph,0,D3DUSAGE_AUTOGENMIPMAP,D3DFMT_A8R8G8B8,D3DPOOL_DEFAULT,&tex,nullptr);
+      IDirect3DTexture8* tex=nullptr;
+      HRESULT createHr=device->CreateTexture(pw,ph,1,0,D3DFMT_A8R8G8B8,D3DPOOL_DEFAULT,&tex);
       bool uploadOk=false;
       if(SUCCEEDED(createHr)){
-        IDirect3DTexture9* sysTex=nullptr;
-        if(SUCCEEDED(device->CreateTexture(pw,ph,1,0,D3DFMT_A8R8G8B8,D3DPOOL_SYSTEMMEM,&sysTex,nullptr))){
+        // D3D8 has no UpdateSurface/autogen-mips here: lock the DEFAULT
+        // level directly (one-time upload) and use a single mip level.
+        IDirect3DSurface8* dstSurf=nullptr;tex->GetSurfaceLevel(0,&dstSurf);
+        if(dstSurf){
           D3DLOCKED_RECT locked{};
-          if(SUCCEEDED(sysTex->LockRect(0,&locked,nullptr,0))){
+          if(SUCCEEDED(dstSurf->LockRect(&locked,nullptr,0))){
             auto* rows=static_cast<std::uint32_t*>(locked.pBits);
             const size_t pitch=locked.Pitch/sizeof(std::uint32_t);
             for(std::uint32_t y=0;y<ph;++y)
               std::copy(padded.begin()+std::ptrdiff_t(y*pw),padded.begin()+std::ptrdiff_t((y+1)*pw),rows+y*pitch);
-            sysTex->UnlockRect(0);
-            IDirect3DSurface9* srcSurf=nullptr;sysTex->GetSurfaceLevel(0,&srcSurf);
-            IDirect3DSurface9* dstSurf=nullptr;tex->GetSurfaceLevel(0,&dstSurf);
-            HRESULT updHr=(srcSurf&&dstSurf)?device->UpdateSurface(srcSurf,nullptr,dstSurf,nullptr):E_FAIL;
-            if(srcSurf)srcSurf->Release();
-            if(dstSurf)dstSurf->Release();
-            if(SUCCEEDED(updHr)){tex->GenerateMipSubLevels();uploadOk=true;}
+            dstSurf->UnlockRect();
+            uploadOk=true;
           }
-          sysTex->Release();
+          dstSurf->Release();
         }
         if(uploadOk)entry={tex,float(w)/float(pw),float(h)/float(ph),device};
         else tex->Release();
@@ -3684,7 +3699,7 @@ void ReleaseRingTextures(){
 // world units, inner from the inner percentage), con or target color at
 // configurable transparency, optional cone walls, and an auto-attack
 // fade pulse. Drawn in the world pass with world depth.
-void DrawTargetRing(void* render,const D3DVIEWPORT9& view,const PlayerSnapshot& player){
+void DrawTargetRing(void* render,const D3DVIEWPORT8& view,const PlayerSnapshot& player){
   auto setRingDiag=[&](const char* what){ if(lastRingDiag!=what)lastRingDiag=what; };
   if(!cfg.targetRing||!render){setRingDiag("off/no-render");return;}
   auto state=GetClientState(); void* target=state?state->GetTarget():nullptr;
@@ -3694,7 +3709,7 @@ void DrawTargetRing(void* render,const D3DVIEWPORT9& view,const PlayerSnapshot& 
   if(!found){setRingDiag("target not in snapshot");return;}
   if(cfg.targetRingDisableSelf&&found->id==localId){setRingDiag("self hidden");return;}
   D3DMATRIX vp{};
-  if(!Read(render,0x16c0,vp))return;
+  vp=g_viewProj; if(!g_viewProjValid)return;
   ActorFields actorFields;
   if(!ReadActorFields(found->actor,actorFields)){setRingDiag("actor read fail");return;}
   const float outer=cfg.targetRingOuter;
@@ -3885,7 +3900,7 @@ bool LoadTriggerFile(const std::string& filename,const std::string& character,
   count=int(triggerRules.size());
   return true;
 }
-void DrawTriggers(const D3DVIEWPORT9& view) {
+void DrawTriggers(const D3DVIEWPORT8& view) {
   (void)view;
   if(!cfg.triggers)return;
   const auto now=GetTickCount64();
@@ -3902,7 +3917,7 @@ void DrawTriggers(const D3DVIEWPORT9& view) {
 }
 // Buff panel, independent of the minimap (position via /gusto buffpos).
 // Shortest remaining first, urgency colors (red <1m, gold <5m).
-void DrawBuffTimers(const D3DVIEWPORT9& view) {
+void DrawBuffTimers(const D3DVIEWPORT8& view) {
   (void)view;
   if(!cfg.buffTimers)return;
   const float s=cfg.scale;
@@ -3937,7 +3952,7 @@ void DrawBuffTimers(const D3DVIEWPORT9& view) {
     buttons.push_back({cfg.buffX-2*s,cfg.buffY-2*s,234*s,
                        float(own)*13*s+10*s,190});
 }
-struct BubbleTexEntry { IDirect3DTexture9* tex=nullptr; IDirect3DDevice9* device=nullptr; };
+struct BubbleTexEntry { IDirect3DTexture8* tex=nullptr; IDirect3DDevice8* device=nullptr; };
 BubbleTexEntry bubbleTexes[5];
 BubbleTexEntry cloudTexes[5];
 int BubbleBucketFor(float bw, float bh) {
@@ -3946,15 +3961,15 @@ int BubbleBucketFor(float bw, float bh) {
   for (int i = 0; i < 5; ++i) if (W[i] >= needW && H[i] >= needH) return i;
   return 4;
 }
-IDirect3DTexture9* BubbleTexture(IDirect3DDevice9* device, int bucket, bool cloud = false) {
+IDirect3DTexture8* BubbleTexture(IDirect3DDevice8* device, int bucket, bool cloud = false) {
   if (!device || bucket < 0 || bucket > 4) return nullptr;
   auto& e = cloud ? cloudTexes[bucket] : bubbleTexes[bucket];
   if (e.tex && e.device == device) return e.tex;
   if (e.tex) { e.tex->Release(); e.tex = nullptr; e.device = nullptr; }
   const std::uint32_t W[5] = {128, 256, 256, 512, 512}, H[5] = {64, 64, 128, 128, 256};
   const std::uint32_t w = W[bucket], h = H[bucket];
-  IDirect3DTexture9* tex = nullptr;
-  if (FAILED(device->CreateTexture(w, h, 1, 0, D3DFMT_A8R8G8B8, D3DPOOL_MANAGED, &tex, nullptr)))
+  IDirect3DTexture8* tex = nullptr;
+  if (FAILED(device->CreateTexture(w, h, 1, 0, D3DFMT_A8R8G8B8, D3DPOOL_MANAGED, &tex)))
     return nullptr;
   D3DLOCKED_RECT locked{};
   if (FAILED(tex->LockRect(0, &locked, nullptr, 0))) { tex->Release(); return nullptr; }
@@ -4253,17 +4268,17 @@ int BubbleEmoticonFrame(const BubbleEmoticon& e, ULONGLONG now) {
   }
   return 0;
 }
-IDirect3DTexture9* BubbleEmoticonTexture(BubbleEmoticon& e, std::size_t frame,
-                                         IDirect3DDevice9* device) {
+IDirect3DTexture8* BubbleEmoticonTexture(BubbleEmoticon& e, std::size_t frame,
+                                         IDirect3DDevice8* device) {
   if (!device || frame >= e.frames.size()) return nullptr;
   if (e.texes.size() != e.frames.size()) e.texes.assign(e.frames.size(), {});
   auto& entry = e.texes[frame];
   if (entry.tex && entry.device == device) return entry.tex;
   if (entry.tex) { entry.tex->Release(); entry.tex = nullptr; entry.device = nullptr; }
   const int tw = Pow2AtLeast(e.w), th = Pow2AtLeast(e.h);
-  IDirect3DTexture9* tex = nullptr;
+  IDirect3DTexture8* tex = nullptr;
   if (FAILED(device->CreateTexture(tw, th, 1, 0, D3DFMT_A8R8G8B8, D3DPOOL_MANAGED,
-                                   &tex, nullptr)))
+                                   &tex)))
     return nullptr;
   D3DLOCKED_RECT locked{};
   if (FAILED(tex->LockRect(0, &locked, nullptr, 0))) { tex->Release(); return nullptr; }
@@ -4347,7 +4362,7 @@ void OpenBubbleItemTip(const BubbleLinkHit& hit, float clickX, float clickY) {
   if (hit.stml && !hit.body.empty())
     bubbleItemTip.lines.push_back("Link: " + hit.body);
 }
-void DrawBubbleItemTip(const D3DVIEWPORT9& view) {
+void DrawBubbleItemTip(const D3DVIEWPORT8& view) {
   const BubbleLinkHit* hoveredHit = nullptr;
   for (const auto& hit : bubbleLinkHits) {
     if (hit.dialog) continue;
@@ -4377,7 +4392,7 @@ void DrawBubbleItemTip(const D3DVIEWPORT9& view) {
     ly += 17 * s;
   }
 }
-void DrawChatBubbles(void* render, const D3DVIEWPORT9& view) {
+void DrawChatBubbles(void* render, const D3DVIEWPORT8& view) {
   bubbleLinkHits.clear();
   bubbleSoundHits.clear();
   bubbleScrollHits.clear();
@@ -4387,7 +4402,7 @@ void DrawChatBubbles(void* render, const D3DVIEWPORT9& view) {
   lastBubbleTick = now;
   if ((!cfg.chatBubblesPlayers && !cfg.chatBubblesNpcs) || chatBubbles.empty()) return;
   D3DMATRIX vp{};
-  if (!Read(render, 0x16c0, vp)) return;
+  vp=g_viewProj; if(!g_viewProjValid) return;
   canvas.Depth(false);
   const float s = cfg.scale;
   const auto& tagIconHeights = TagIconHeightsCached();
@@ -4468,7 +4483,7 @@ void DrawChatBubbles(void* render, const D3DVIEWPORT9& view) {
     canvas.Depth(true, headDepth);
     // Emote (cloud) bubbles use the same comic card/tail as chat bubbles;
     // b.cloud still gates click-through hail/dialog behavior below.
-    if (IDirect3DTexture9* btex = BubbleTexture(canvas.Device(), BubbleBucketFor(bw, totalH), false)) {
+    if (IDirect3DTexture8* btex = BubbleTexture(canvas.Device(), BubbleBucketFor(bw, totalH), false)) {
       canvas.UseRingTexture(btex);
       const std::uint32_t tint = (a255 << 24) | (cfg.bubbleColor & 0xffffffu);
       auto qa = canvas.V(bx, top, tint, 0, 0), qb = canvas.V(bx + bw, top, tint, 1, 0),
@@ -4534,7 +4549,7 @@ void DrawChatBubbles(void* render, const D3DVIEWPORT9& view) {
             const float eh = BubbleEmoticonHeight(bf, bs);
             const float iy = ly + std::max(0.f, (lh - eh) / 2.f);
             const int frame = BubbleEmoticonFrame(emo, now);
-            if (IDirect3DTexture9* etex =
+            if (IDirect3DTexture8* etex =
                     BubbleEmoticonTexture(emo, std::size_t(frame), canvas.Device())) {
               const int tw2 = Pow2AtLeast(emo.w), th2 = Pow2AtLeast(emo.h);
               const float u0 = 0.5f / float(tw2), v0 = 0.5f / float(th2);
@@ -4574,10 +4589,9 @@ void DrawChatBubbles(void* render, const D3DVIEWPORT9& view) {
     canvas.Depth(false);
   }
 }
-void DrawEffects(void *render, const D3DVIEWPORT9 &viewport, ULONGLONG now) {
-  D3DMATRIX vp{};
-  if (!Read(render, 0x16c0, vp))
-    return;
+void DrawEffects(void *render, const D3DVIEWPORT8 &viewport, ULONGLONG now) {
+  D3DMATRIX vp=g_viewProj;
+  if(!g_viewProjValid) return;
   std::erase_if(effects, [&](const auto &e) { return e.Life(now) >= 1; });
   for (const auto &e : effects) {
     // Resolve through the spawn snapshot instead of a native
@@ -5157,54 +5171,12 @@ bool InstallHudHooks(HMODULE module, const ValidatedClient &validation) {
   InitializePipes(game,token);
   Load();
   LoadSkeletonLaugh();
-  float zoom = 0;
-  if (!Read(reinterpret_cast<void *>(VA(0x9d0de4)), 0, zoom) || zoom != 53) {
-    lastError = "Unsupported native zoom constant";
-    return false;
-  }
-  originalMaxZoom = lastMaxZoom = zoom;
-  constexpr BYTE input[]={0x83,0xec,0x14,0xa1,0xcc,0x7c,0xe6,0};
-  constexpr BYTE leftDown[]={0xa0,0x02,0xf7,0xdd,0};
-  constexpr BYTE rightDown[]={0x83,0xec,0x08,0x81,0x3d,0x8c,0x7b,0xe6,0,0xdd,0xdd,0xdd,0xdd};
-  constexpr BYTE hit[] = {0xb8, 0xc4, 0x13, 0, 0};
-  constexpr BYTE left[] = {0x6a, 0xff, 0x68, 0xcf, 0x8a, 0x97, 0};
-  constexpr BYTE right[] = {0x81, 0xec, 0x54, 3, 0, 0};
-  constexpr BYTE wheel[] = {0xff, 0x15, 0x30, 3, 0x9c, 0};
-  bool ok = true;
-  if (!originalProcessMouse){
-    bool installed=InstallDetour(game,token,0x539e60,input,sizeof(input),reinterpret_cast<void*>(&ProcessMouseHook),reinterpret_cast<void**>(&originalProcessMouse));
-    if(!installed){std::array<BYTE,5> entry{};auto address=VA(0x539e60,5);if(address&&Read(reinterpret_cast<void*>(address),0,entry)&&entry[0]==0xe9)installed=InstallDetour(game,token,0x539e60,entry.data(),entry.size(),reinterpret_cast<void*>(&ProcessMouseHook),reinterpret_cast<void**>(&originalProcessMouse));}
-    ok=installed&&ok;
-  }
-  if (!originalLeftDown)
-    ok=InstallDetour(game,token,0x518870,leftDown,sizeof(leftDown),reinterpret_cast<void*>(&LeftDownHook),reinterpret_cast<void**>(&originalLeftDown)) && ok;
-  if (!originalRightDown)
-    ok=InstallDetour(game,token,0x518910,rightDown,sizeof(rightDown),reinterpret_cast<void*>(&RightDownHook),reinterpret_cast<void**>(&originalRightDown)) && ok;
-  if (!originalHit)
-    ok = InstallDetour(game, token, 0x52ee40, hit, sizeof(hit),
-                       reinterpret_cast<void *>(&HitHookResult),
-                       reinterpret_cast<void **>(&originalHit)) &&
-         ok;
-  if (!originalLeft)
-    ok = InstallDetour(game, token, 0x5384d0, left, sizeof(left),
-                       reinterpret_cast<void *>(&LeftHook),
-                       reinterpret_cast<void **>(&originalLeft)) &&
-         ok;
-  if (!originalRight)
-    ok = InstallDetour(game, token, 0x537d30, right, sizeof(right),
-                       reinterpret_cast<void *>(&RightHook),
-                       reinterpret_cast<void **>(&originalRight)) &&
-         ok;
-  if (!originalWheel)
-    ok = InstallDetour(game, token, 0x5f9c90, wheel, sizeof(wheel),
-                       reinterpret_cast<void *>(&WheelHook),
-                       reinterpret_cast<void **>(&originalWheel)) &&
-         ok;
+  // Quarm stage 3: the RoF2 mouse/input detours (and the native zoom
+  // constant check) are replaced in stage 4 from Zeal's Quarm addresses
+  // (ProcessMouseEvent 0x525DB4 etc.). The WndProc subclass installs
+  // lazily from the frame and needs no VA.
   initialized = true;
-  UpdateZoom();
-  if (!ok)
-    lastError = "One or more optional combat/input hooks were unavailable";
-  return ok;
+  return true;
 }
 void ReadHudLocalResources(int& mana,int& maxMana,int& endurance,int& maxEndurance){
   LocalMana(mana,maxMana);LocalEndurance(endurance,maxEndurance);
@@ -5258,7 +5230,7 @@ bool CachedZoneSnapshot(ZoneSnapshot& out){
   valid=true;cachedAt=now;out=cached;
   return true;
 }
-void DrawHudWorldBars(IDirect3DDevice9* device,void* render,IDirect3DStateBlock9* outerSaved){
+void DrawHudWorldBars(IDirect3DDevice8* device){
   if(!InGame()||!device)return;
   Guard guard;
   auto state=GetClientState();PlayerSnapshot player;
@@ -5266,15 +5238,47 @@ void DrawHudWorldBars(IDirect3DDevice9* device,void* render,IDirect3DStateBlock9
   { std::uint16_t sid=0; if(Read(state->GetLocalPlayer(),0x94,sid)) localId=sid; } // Entity SpawnId
   if(!cfg.hpBars && !cfg.manaBars && !cfg.staminaBars && TagTextsCached().empty())return;
   RefreshHudSpawns(GetTickCount64());
-  IDirect3DStateBlock9* saved=outerSaved;
-  bool ownSaved=false;
-  if(!saved){saved=CaptureDeviceStateBlock(device);if(!saved)return;ownSaved=true;}
-  D3DVIEWPORT9 view{};
-  if(SUCCEEDED(device->GetViewport(&view))&&canvas.Init(device)){
-    canvas.circleSegments=Tuning().circleSegments;
-    canvas.Begin();DrawOverheadBars(render,view,player,1);DrawTagTexts(render,view);DrawTargetRing(render,view,player);canvas.Flush();
+  D3DVIEWPORT8 view{};
+  if(SUCCEEDED(device->GetViewport(&view))){
+    DrawOverheadBars(nullptr,view,player,1);DrawTagTexts(nullptr,view);DrawTargetRing(nullptr,view,player);
   }
-  if(ownSaved)saved->Apply();
+}
+// Quarm frame: called from the EndScene detour after the original EndScene
+// (Zeal pattern). Owns the scene bracket + one state capture for both
+// passes; DrawTagModels is skipped until the stage-4 nameplate rework.
+void DrawHudWorldBars(IDirect3DDevice8* device);
+void DrawHudOverlay(IDirect3DDevice8 *device, void *render);
+void DrawHudQuarmFrame(IDirect3DDevice8* device) {
+  if (!device || !InGame()) return;
+  if (FAILED(device->BeginScene())) return; // device lost/not ready: skip this frame
+  DWORD saved = CaptureDeviceStateBlock(device);
+  if (!saved) { device->EndScene(); return; }
+  D3DVIEWPORT8 view{};
+  if (FAILED(device->GetViewport(&view)) || !canvas.Init(device)) {
+    device->ApplyStateBlock(saved);
+    device->EndScene();
+    return;
+  }
+  g_viewProjValid = ReadViewProj(device, g_viewProj);
+  canvas.circleSegments = Tuning().circleSegments;
+  canvas.Begin();
+  { // life effects first (world pass), camera from CameraInfo (+0x08)
+    Point camera{};
+    void* camInfo = nullptr;
+    if (const auto varAddr = VA(0x63b928, sizeof(void*)))
+      Read(reinterpret_cast<void*>(varAddr), 0, camInfo);
+    if (camInfo) Read(camInfo, 0x08, camera);
+    DrawLifeEffects(device, g_viewProj, camera, GetTickCount64(), saved);
+  }
+  DrawHudWorldBars(device);
+  canvas.Flush();
+  DrawHudOverlay(device, nullptr);
+  canvas.Flush();
+  device->ApplyStateBlock(saved);
+  device->EndScene();
+}
+void HudOnDeviceReset() {
+  ReleaseRingTextures(); // DEFAULT-pool ring textures cannot survive Reset
 }
 int ClassifyAdvChannel(std::string_view raw) {
   std::string low;
@@ -5710,7 +5714,7 @@ std::vector<std::vector<hud::ChatBubbleSegment>> AdvWrapSegments(
   return lines;
 }
 struct AdvAnimRect { std::string file; int x = 0, y = 0, w = 0, h = 0; bool valid = false; };
-struct AdvUiTex { IDirect3DTexture9* tex = nullptr; std::uint32_t w = 0, h = 0; };
+struct AdvUiTex { IDirect3DTexture8* tex = nullptr; std::uint32_t w = 0, h = 0; };
 std::map<std::string, AdvUiTex> advUiTexCache;
 std::map<std::string, AdvAnimRect> advAnimMap;
 struct AdvBorderNames { std::string tl, t, tr, rt, r, rb, br, b, bl, lt, l, lb; };
@@ -5867,8 +5871,8 @@ const AdvUiTex* LoadAdvUiTexture(const std::string& fileName) {
       if (DecodeRingTGA(data, w, h, pixels)) {
         auto pot = [](std::uint32_t v) { std::uint32_t q = 1; while (q < v && q < 65536) q <<= 1; return q; };
         const std::uint32_t pw = pot(w), ph = pot(h);
-        IDirect3DTexture9* tex = nullptr;
-        if (SUCCEEDED(device->CreateTexture(pw, ph, 1, 0, D3DFMT_A8R8G8B8, D3DPOOL_MANAGED, &tex, nullptr))) {
+        IDirect3DTexture8* tex = nullptr;
+        if (SUCCEEDED(device->CreateTexture(pw, ph, 1, 0, D3DFMT_A8R8G8B8, D3DPOOL_MANAGED, &tex))) {
           D3DLOCKED_RECT locked{};
           if (SUCCEEDED(tex->LockRect(0, &locked, nullptr, 0))) {
             auto* rows = static_cast<std::uint32_t*>(locked.pBits);
@@ -5953,7 +5957,7 @@ void AdvDrawBorder(const AdvBorderNames& b, float x, float y, float w, float h, 
   AdvDrawPiece(b.r, x + w - rightW, y + trh + rtH, rightW, rightMidH, tint);
   AdvDrawPiece(b.rb, x + w - rightW, y + h - brh - rbH, rightW, rbH, tint);
 }
-IDirect3DTexture9* AdvPlayIconTexture(IDirect3DDevice9* device) {
+IDirect3DTexture8* AdvPlayIconTexture(IDirect3DDevice8* device) {
   if (!device) return nullptr;
   if (advPlayIconTex && advPlayIconDevice == device) return advPlayIconTex;
   if (advPlayIconTex) { advPlayIconTex->Release(); advPlayIconTex = nullptr; advPlayIconDevice = nullptr; }
@@ -6005,8 +6009,8 @@ IDirect3DTexture9* AdvPlayIconTexture(IDirect3DDevice9* device) {
   if (!advPlayIconW || !advPlayIconH || advPlayIconPixels.empty()) return nullptr;
   if (device->TestCooperativeLevel() != D3D_OK) return nullptr;
   const int tw = Pow2AtLeast(advPlayIconW), th = Pow2AtLeast(advPlayIconH);
-  IDirect3DTexture9* tex = nullptr;
-  if (FAILED(device->CreateTexture(tw, th, 1, 0, D3DFMT_A8R8G8B8, D3DPOOL_MANAGED, &tex, nullptr))) return nullptr;
+  IDirect3DTexture8* tex = nullptr;
+  if (FAILED(device->CreateTexture(tw, th, 1, 0, D3DFMT_A8R8G8B8, D3DPOOL_MANAGED, &tex))) return nullptr;
   D3DLOCKED_RECT locked{};
   if (FAILED(tex->LockRect(0, &locked, nullptr, 0))) { tex->Release(); return nullptr; }
   auto* rows = static_cast<std::uint32_t*>(locked.pBits);
@@ -6020,7 +6024,7 @@ IDirect3DTexture9* AdvPlayIconTexture(IDirect3DDevice9* device) {
   advPlayIconDevice = device;
   return tex;
 }
-void DrawAdvChatWindow(const D3DVIEWPORT9& view) {
+void DrawAdvChatWindow(const D3DVIEWPORT8& view) {
   if (cfg.mainChatFiltersOff && !mainChatFiltersApplied) {
     if (ApplyMainChatFilters()) mainChatFiltersApplied = true;
   }
@@ -6294,7 +6298,7 @@ void DrawAdvChatWindow(const D3DVIEWPORT9& view) {
         const float ix = bx2 + std::max(0.f, (cellW - 4 * s - ew) * 0.5f);
         const float iy = by2 + std::max(0.f, (cellH - eh) * 0.5f);
         const int frame = BubbleEmoticonFrame(emo, now);
-        if (IDirect3DTexture9* etex = BubbleEmoticonTexture(emo, std::size_t(frame), canvas.Device())) {
+        if (IDirect3DTexture8* etex = BubbleEmoticonTexture(emo, std::size_t(frame), canvas.Device())) {
           const int tw2 = Pow2AtLeast(emo.w), th2 = Pow2AtLeast(emo.h);
           const float u0 = 0.5f / float(tw2), v0 = 0.5f / float(th2);
           const float u1 = (float(emo.w) - 0.5f) / float(tw2);
@@ -6332,7 +6336,7 @@ void DrawAdvChatWindow(const D3DVIEWPORT9& view) {
             const float ew = std::clamp(eh * float(emo.w) / float(std::max(1, emo.h)), eh * 0.6f, eh * 4.f);
             const float iy = ly + std::max(0.f, (lh - eh) / 2.f);
             const int frame = BubbleEmoticonFrame(emo, now);
-            if (IDirect3DTexture9* etex = BubbleEmoticonTexture(emo, std::size_t(frame), canvas.Device())) {
+            if (IDirect3DTexture8* etex = BubbleEmoticonTexture(emo, std::size_t(frame), canvas.Device())) {
               const int tw2 = Pow2AtLeast(emo.w), th2 = Pow2AtLeast(emo.h);
               const float u0 = 0.5f / float(tw2), v0 = 0.5f / float(th2);
               const float u1 = (float(emo.w) - 0.5f) / float(tw2);
@@ -6515,7 +6519,8 @@ void DrawAdvChatWindow(const D3DVIEWPORT9& view) {
 }
 
 
-void DrawHudOverlay(IDirect3DDevice9 *device, void *render) {
+void DrawHudOverlay(IDirect3DDevice8 *device, void *render) {
+  (void)render; // Quarm: viewport matrix comes from g_viewProj (frame entry)
   TickInstanceGate();
   if (!InGame() || !device)
     return;
@@ -6601,15 +6606,10 @@ void DrawHudOverlay(IDirect3DDevice9 *device, void *render) {
       !cfg.raidBars && !cfg.assistBar && !cfg.expRateShow && !cfg.tickBar &&
       !cfg.chatBubblesPlayers && !cfg.chatBubblesNpcs)
     return;
-  IDirect3DStateBlock9 *saved = CaptureDeviceStateBlock(device);
-  if (!saved)
+  // State capture + canvas Init/Begin are owned by DrawHudQuarmFrame.
+  D3DVIEWPORT8 viewport{};
+  if (FAILED(device->GetViewport(&viewport)))
     return;
-  D3DVIEWPORT9 viewport{};
-  if (FAILED(device->GetViewport(&viewport)) || !canvas.Init(device)) {
-    lastError = "HUD font atlas or viewport unavailable";
-    return;
-  }
-  canvas.circleSegments=Tuning().circleSegments;
   canvas.Begin();
   buttons.clear();
   DrawOverheadBars(render,viewport,player,2);
@@ -6633,7 +6633,6 @@ void DrawHudOverlay(IDirect3DDevice9 *device, void *render) {
   if (menu)
     DrawMenu(viewport);
   canvas.Flush();
-  saved->Apply();
 }
 void RemoveHudSpawn(std::uint32_t id,void* object) {
   if (!id) return;

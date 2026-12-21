@@ -1,6 +1,6 @@
 #pragma once
 #include "gusto/client/rof2/life_fx_model.hpp"
-#include <d3d9.h>
+#include <d3d8.h>
 namespace gusto::client::rof2 {
 struct LifeOptions {
   bool npc=true,player=true,feign=true,laugh=true;
@@ -14,7 +14,7 @@ bool ObserveLifeSample(const life::Sample& sample,std::uint64_t now,bool nearby)
 void ForgetLifeSpawn(std::uint32_t id);
 void ResetLifeEffects();
 std::size_t LifeEffectCount();
-HRESULT DrawLifeEffects(IDirect3DDevice9* device,const D3DMATRIX& viewProjection,
+HRESULT DrawLifeEffects(IDirect3DDevice8* device,const D3DMATRIX& viewProjection,
                        hud::Point camera,std::uint64_t now,
-                       IDirect3DStateBlock9* outerSaved=nullptr);
+                       DWORD outerSaved=0);
 }

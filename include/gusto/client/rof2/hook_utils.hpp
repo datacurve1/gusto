@@ -3,7 +3,7 @@
 // include/gusto/client/rof2/hook_utils.hpp
 
 #include <windows.h>
-#include <d3d9.h>
+#include <d3d8.h>
 
 #include <cstddef>
 #include <cstdint>
@@ -72,9 +72,9 @@ namespace gusto::client::rof2
     // `device`'s current state, or nullptr on failure. The block is
     // reused across frames (re-created on device change or repeated
     // capture failure), avoiding per-frame Create/Release allocation.
-    // Callers Apply() it when done and must NOT Release() it. Render
+    // Callers ApplyStateBlock(token) when done and must NOT delete it. Render
     // thread only; captures must not nest.
-    IDirect3DStateBlock9* CaptureDeviceStateBlock(IDirect3DDevice9* device);
+    DWORD CaptureDeviceStateBlock(IDirect3DDevice8* device); // D3D8 token, 0 = failure; Apply via device->ApplyStateBlock(token)
 
     // Releases the cached state block (if any). Callers must release it
     // before the game resets its device (window resize/fullscreen):

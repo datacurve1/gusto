@@ -44,7 +44,7 @@ bool ObserveLifeSample(const life::Sample& sample,std::uint64_t now,bool nearby)
 void ForgetLifeSpawn(std::uint32_t id){Guard guard;tracker.Forget(id);}
 void ResetLifeEffects(){Guard guard;tracker.Clear();events.clear();lastLaugh=0;}
 std::size_t LifeEffectCount(){Guard guard;return events.size();}
-HRESULT DrawLifeEffects(IDirect3DDevice9* device,const D3DMATRIX& vp,hud::Point camera,std::uint64_t now,IDirect3DStateBlock9* outerSaved) {
+HRESULT DrawLifeEffects(IDirect3DDevice8* device,const D3DMATRIX& vp,hud::Point camera,std::uint64_t now,DWORD outerSaved) {
   std::vector<life::Event> active;LifeOptions config;
   {
     Guard guard;config=options;
@@ -54,7 +54,7 @@ HRESULT DrawLifeEffects(IDirect3DDevice9* device,const D3DMATRIX& vp,hud::Point 
   if(active.empty())return S_FALSE;
   if(!device)return E_POINTER;
   for(const auto& row:vp.m)for(float f:row)if(!std::isfinite(f))return E_INVALIDARG;
-  IDirect3DStateBlock9* saved=outerSaved;
+  DWORD saved=outerSaved;
   bool ownSaved=false;
   if(!saved){saved=CaptureDeviceStateBlock(device);if(!saved)return E_FAIL;ownSaved=true;}
   HRESULT hr=S_OK;
@@ -62,9 +62,7 @@ HRESULT DrawLifeEffects(IDirect3DDevice9* device,const D3DMATRIX& vp,hud::Point 
   const bool transforms=SUCCEEDED(device->GetTransform(D3DTS_WORLD,&world)) &&
     SUCCEEDED(device->GetTransform(D3DTS_VIEW,&view)) && SUCCEEDED(device->GetTransform(D3DTS_PROJECTION,&projection));
   for(int i=0;i<4;++i)identity.m[i][i]=1;
-  device->SetVertexShader(nullptr);device->SetPixelShader(nullptr);
-  device->SetFVF(D3DFVF_XYZ|D3DFVF_DIFFUSE);
-  device->SetStreamSourceFreq(0,1);device->SetStreamSourceFreq(1,1);
+  device->SetVertexShader(D3DFVF_XYZ|D3DFVF_DIFFUSE);device->SetPixelShader(0);
   device->SetTransform(D3DTS_WORLD,&identity);device->SetTransform(D3DTS_VIEW,&identity);device->SetTransform(D3DTS_PROJECTION,&vp);
   device->SetTexture(0,nullptr);
   device->SetTextureStageState(0,D3DTSS_COLOROP,D3DTOP_SELECTARG1);device->SetTextureStageState(0,D3DTSS_COLORARG1,D3DTA_DIFFUSE);
@@ -74,13 +72,10 @@ HRESULT DrawLifeEffects(IDirect3DDevice9* device,const D3DMATRIX& vp,hud::Point 
   device->SetRenderState(D3DRS_CULLMODE,D3DCULL_NONE);
   device->SetRenderState(D3DRS_ALPHABLENDENABLE,TRUE);device->SetRenderState(D3DRS_SRCBLEND,D3DBLEND_SRCALPHA);
   device->SetRenderState(D3DRS_DESTBLEND,D3DBLEND_INVSRCALPHA);device->SetRenderState(D3DRS_BLENDOP,D3DBLENDOP_ADD);
-  device->SetRenderState(D3DRS_SEPARATEALPHABLENDENABLE,FALSE);device->SetRenderState(D3DRS_ALPHATESTENABLE,FALSE);
   device->SetRenderState(D3DRS_ZENABLE,TRUE);device->SetRenderState(D3DRS_ZWRITEENABLE,FALSE);
   device->SetRenderState(D3DRS_ZFUNC,D3DCMP_LESSEQUAL);device->SetRenderState(D3DRS_STENCILENABLE,FALSE);
-  device->SetRenderState(D3DRS_SCISSORTESTENABLE,FALSE);device->SetRenderState(D3DRS_COLORWRITEENABLE,15);
   device->SetRenderState(D3DRS_VERTEXBLEND,D3DVBF_DISABLE);device->SetRenderState(D3DRS_INDEXEDVERTEXBLENDENABLE,FALSE);
-  device->SetRenderState(D3DRS_FILLMODE,D3DFILL_SOLID);device->SetRenderState(D3DRS_DEPTHBIAS,0);
-  device->SetRenderState(D3DRS_SLOPESCALEDEPTHBIAS,0);
+  device->SetRenderState(D3DRS_FILLMODE,D3DFILL_SOLID);device->SetRenderState(D3DRS_ZBIAS,0);
   std::vector<life_art::Vertex> vertices;
   for(const auto& event:active) {
     const float opacity=life::Opacity(event.born,now,config.duration);if(opacity<=0)continue;
@@ -101,7 +96,7 @@ HRESULT DrawLifeEffects(IDirect3DDevice9* device,const D3DMATRIX& vp,hud::Point 
     hr=device->DrawPrimitiveUP(D3DPT_TRIANGLELIST,UINT(vertices.size()/3),vertices.data(),sizeof(life_art::Vertex));
     if(FAILED(hr))break;
   }
-  if(ownSaved)saved->Apply();
+  if(ownSaved)device->ApplyStateBlock(saved);
   if(transforms){device->SetTransform(D3DTS_WORLD,&world);device->SetTransform(D3DTS_VIEW,&view);device->SetTransform(D3DTS_PROJECTION,&projection);}
   return hr;
 }

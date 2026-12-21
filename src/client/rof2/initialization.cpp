@@ -59,26 +59,25 @@ namespace gusto::client::rof2
             return InitializationStatus::ValidationFailed;
         }
 
-        InstallInstanceGateHooks(module, g_validation);
-
-        InstallAaTabs(module, g_validation);
-        InstallBankExpansion(module, g_validation);
-
-        InstallMercenaryUiExpansion(module, g_validation);
-        InstallMercenaryHotkeys(module, g_validation);
-
-        InitializeUiCleanup(module, g_validation);
-        InitializeChatInput(module, g_validation);
-        InstallPvpGuard(module, g_validation);
+        // Quarm port stage 3: only the render + HUD-state installs run.
+        // Every RoF2 detour below is dormant until its Quarm stage
+        // (chat/nameplates in stage 4; mercenary/AA/bank/server-select
+        // are RoF2-only and dropped in stage 5). See docs/quarm-port.md.
+        //InstallInstanceGateHooks(module, g_validation);
+        //InstallAaTabs(module, g_validation);
+        //InstallBankExpansion(module, g_validation);
+        //InstallMercenaryUiExpansion(module, g_validation);
+        //InstallMercenaryHotkeys(module, g_validation);
+        //InitializeUiCleanup(module, g_validation);
+        //InitializeChatInput(module, g_validation);
+        //InstallPvpGuard(module, g_validation);
 
         InstallTagHooks(module, g_validation);
         InstallHudHooks(module, g_validation);
 
-        InstallInterpretCmdHook(module, g_validation);
-
-        install_slow_turn_keys(module, g_validation);
-
-        InstallNameplateHooks(module, g_validation);
+        //InstallInterpretCmdHook(module, g_validation);
+        //install_slow_turn_keys(module, g_validation);
+        //InstallNameplateHooks(module, g_validation);
 
         static ClientState clientState(module, g_validation);
         g_clientState = &clientState;
@@ -86,7 +85,7 @@ namespace gusto::client::rof2
         g_status = InitializationStatus::Ready;
 
         ReleaseSRWLockExclusive(&g_lock);
-        StartServerSelectHooks(module, g_validation);
+        //StartServerSelectHooks(module, g_validation); // RoF2-only (stage 5)
         return InitializationStatus::Ready;
     }
 

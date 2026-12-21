@@ -16,8 +16,10 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
-#include <d3d9.h>
+#include <d3d8.h>
+#include <chrono>
 #include <limits>
+#include <thread>
 #include <vector>
 
 namespace gusto::client::rof2 {
@@ -488,7 +490,7 @@ bool ActorPosition(void *actor, float (&position)[3]) {
                      [](float f) { return std::isfinite(f); });
 }
 
-void DrawTagModels(IDirect3DStateBlock9 *outerSaved = nullptr) {
+void DrawTagModels(DWORD outerSaved = 0) {
   if (!showModels || !InGame())
     return;
   const auto entries = Entries();
@@ -496,7 +498,7 @@ void DrawTagModels(IDirect3DStateBlock9 *outerSaved = nullptr) {
     renderStage = "no tags";
     return;
   }
-  IDirect3DDevice9 *device = nullptr;
+  IDirect3DDevice8 *device = nullptr;
   D3DMATRIX viewProjection{};
   if (!Read(hookedRender, DeviceOffset, device) || !device ||
       !Readable(device, sizeof(void *)) ||
@@ -515,7 +517,7 @@ void DrawTagModels(IDirect3DStateBlock9 *outerSaved = nullptr) {
         RenderFailure("invalid camera", E_INVALIDARG);
         return;
       }
-  IDirect3DStateBlock9 *saved = outerSaved;
+  DWORD saved = outerSaved;
   bool ownSaved = false;
   if (!saved) {
     saved = CaptureDeviceStateBlock(device);
@@ -535,17 +537,14 @@ void DrawTagModels(IDirect3DStateBlock9 *outerSaved = nullptr) {
   D3DMATRIX identity{};
   for (int i = 0; i < 4; ++i)
     identity.m[i][i] = 1;
-  device->SetVertexShader(nullptr);
-  device->SetPixelShader(nullptr);
-  result = device->SetFVF(D3DFVF_XYZ | D3DFVF_DIFFUSE);
+  result = device->SetVertexShader(D3DFVF_XYZ | D3DFVF_DIFFUSE);
+  device->SetPixelShader(0);
   if (FAILED(result)) {
     RenderFailure("vertex format", result);
-    if (ownSaved) saved->Apply();
+    if (ownSaved) device->ApplyStateBlock(saved);
     return;
   }
   // User-memory draws cannot inherit the engine's instancing stream flags.
-  device->SetStreamSourceFreq(0, 1);
-  device->SetStreamSourceFreq(1, 1);
   device->SetTexture(0, nullptr);
   device->SetTextureStageState(0, D3DTSS_COLOROP, D3DTOP_SELECTARG1);
   device->SetTextureStageState(0, D3DTSS_COLORARG1, D3DTA_DIFFUSE);
@@ -561,19 +560,17 @@ void DrawTagModels(IDirect3DStateBlock9 *outerSaved = nullptr) {
   device->SetRenderState(D3DRS_ZWRITEENABLE, TRUE);
   device->SetRenderState(D3DRS_ZFUNC, D3DCMP_LESSEQUAL);
   device->SetRenderState(D3DRS_STENCILENABLE, FALSE);
-  device->SetRenderState(D3DRS_SCISSORTESTENABLE, FALSE);
   device->SetRenderState(D3DRS_COLORWRITEENABLE, 15);
   device->SetRenderState(D3DRS_VERTEXBLEND, D3DVBF_DISABLE);
   device->SetRenderState(D3DRS_INDEXEDVERTEXBLENDENABLE, FALSE);
   device->SetRenderState(D3DRS_FILLMODE, D3DFILL_SOLID);
-  device->SetRenderState(D3DRS_DEPTHBIAS, 0);
-  device->SetRenderState(D3DRS_SLOPESCALEDEPTHBIAS, 0);
+  device->SetRenderState(D3DRS_ZBIAS, 0);
   result = device->SetTransform(D3DTS_VIEW, &identity);
   if (SUCCEEDED(result))
     result = device->SetTransform(D3DTS_PROJECTION, &viewProjection);
   if (FAILED(result)) {
     RenderFailure("camera transform", result);
-    if (ownSaved) saved->Apply();
+    if (ownSaved) device->ApplyStateBlock(saved);
     return;
   }
   renderStage = "no drawable tags";
@@ -637,49 +634,11 @@ void DrawTagModels(IDirect3DStateBlock9 *outerSaved = nullptr) {
     } else
       renderStage = "draw failed";
   }
-  if (ownSaved) saved->Apply();
+  if (ownSaved) device->ApplyStateBlock(saved);
   if (haveTransforms) {
     device->SetTransform(D3DTS_WORLD, &world);
     device->SetTransform(D3DTS_VIEW, &view);
     device->SetTransform(D3DTS_PROJECTION, &projection);
-  }
-}
-// Keep the early callback for frame identity; draw only once the world is
-// complete, before C2DPrimitiveManager emits its first label/UI pass.
-void RenderTags() {
-  TickInstanceGate();
-  ++renderFrames;
-  if (previousRender)
-    previousRender();
-  drawPending = InGame();
-  overlayPending = InGame();
-  renderStage = "queued for late pass";
-}
-void __fastcall PrimitiveRenderHook(void *self, void *, bool firstPass,
-                                    bool deferredPass) {
-  ++latePasses;
-  if (firstPass && !deferredPass && drawPending.exchange(false)) {
-    IDirect3DDevice9* device=nullptr;D3DMATRIX matrix{};hud::Point camera{};void* activeCamera=nullptr;
-    if(Read(hookedRender,DeviceOffset,device) && Read(hookedRender,0x16c0,matrix)) {
-      Read(Global(addresses::Display),0x118,activeCamera);Read(activeCamera,0xbc,camera);
-      // One state capture for the whole world pass (life effects, tag
-      // models, NPC/pet bars + tag texts) instead of one per draw.
-      // World depth is still bound here. Later 2D/UI passes may clear or
-      // replace it, so depth-tested NPC bars must precede those passes.
-      IDirect3DStateBlock9* saved=CaptureDeviceStateBlock(device);
-      DrawLifeEffects(device,matrix,camera,GetTickCount64(),saved);
-      DrawTagModels(saved);
-      DrawHudWorldBars(device,hookedRender,saved);
-      if(saved)saved->Apply();
-    } else {
-      DrawTagModels(nullptr);
-    }
-  }
-  if (originalPrimitives)
-    originalPrimitives(self, firstPass, deferredPass);
-  if (!firstPass && !deferredPass && overlayPending.exchange(false)) {
-    IDirect3DDevice9* device = nullptr;
-    if (Read(hookedRender, DeviceOffset, device)) DrawHudOverlay(device, hookedRender);
   }
 }
 } // namespace
@@ -764,88 +723,6 @@ void TickTags() {
     Refresh(old);
   }
   TickHudHooks();
-  void *engine = Global(GraphicsEngine, 16);
-  void *render = nullptr;
-  if (!Read(engine, 12, render) || !render) {
-    renderStage = "no renderer";
-    return;
-  }
-  void *current = nullptr;
-  if (originalPrimitives && render == hookedRender &&
-      Read(render, CallbackOffset, current) &&
-      current == reinterpret_cast<void *>(&RenderTags))
-    return;
-  const auto graphics = GetModuleHandleA("EQGraphicsDX9.dll");
-  if (!graphics) {
-    renderStage = "no graphics DLL";
-    return;
-  }
-  const auto base = reinterpret_cast<std::uintptr_t>(graphics);
-  // These instructions have no relocated operands. Reject an unknown graphics
-  // build.
-  constexpr BYTE setter[] = {0x8b, 0x54, 0x24, 0x04, 0x8b, 0x81, 0xc4,
-                             0xa9, 0,    0,    0x89, 0x91, 0xc4, 0xa9,
-                             0,    0,    0xc2, 4,    0};
-  constexpr BYTE caller[] = {0x8b, 0x86, 0xc4, 0xa9, 0,    0,
-                             0x3b, 0xc3, 0x74, 2,    0xff, 0xd0};
-  const auto *setterAddress = reinterpret_cast<const void *>(base + 0x92540);
-  const auto *callerAddress = reinterpret_cast<const void *>(base + 0x97729);
-  if (!Readable(setterAddress, sizeof(setter)) ||
-      std::memcmp(setterAddress, setter, sizeof(setter)) ||
-      !Readable(callerAddress, sizeof(caller)) ||
-      std::memcmp(callerAddress, caller, sizeof(caller))) {
-    renderStage = "graphics signature mismatch";
-    return;
-  }
-  if (!originalPrimitives) {
-    // Back off failed installs (thread-suspending) instead of retrying
-    // at the 4Hz full-tick cadence forever.
-    static ULONGLONG nextPrimitiveRetry = 0;
-    if (tickNow < nextPrimitiveRetry)
-      return;
-    // sub esp,0x20; cmp byte ptr [esp+0x24],0: two complete,
-    // position-independent instructions, confirmed in the supported DLL.
-    constexpr BYTE primitiveBytes[] = {0x83, 0xec, 0x20, 0x80,
-                                       0x7c, 0x24, 0x24, 0};
-    if (!InstallModuleDetour(module, validation, graphics, 0xae370,
-                             primitiveBytes, sizeof(primitiveBytes),
-                             reinterpret_cast<void *>(&PrimitiveRenderHook),
-                             reinterpret_cast<void **>(&originalPrimitives))) {
-      renderStage = "late-pass hook unavailable";
-      nextPrimitiveRetry = tickNow + 5000;
-      return;
-    }
-  }
-  void *old = nullptr;
-  if (!Read(render, CallbackOffset, old)) {
-    renderStage = "callback unreadable";
-    return;
-  }
-  auto **slot =
-      reinterpret_cast<void **>(static_cast<BYTE *>(render) + CallbackOffset);
-  MEMORY_BASIC_INFORMATION info{};
-  if (!VirtualQuery(slot, &info, sizeof(info))) {
-    renderStage = "callback page unavailable";
-    return;
-  }
-  const DWORD protection = info.Protect & 255;
-  if (protection != PAGE_READWRITE && protection != PAGE_WRITECOPY &&
-      protection != PAGE_EXECUTE_READWRITE &&
-      protection != PAGE_EXECUTE_WRITECOPY) {
-    renderStage = "callback not writable";
-    return;
-  }
-  if (old == reinterpret_cast<void *>(&RenderTags))
-    return;
-  previousRender = reinterpret_cast<RenderCallback>(old);
-  hookedRender = render;
-  renderStage = "attached, awaiting frame";
-  if (InterlockedCompareExchangePointer(
-          slot, reinterpret_cast<void *>(&RenderTags), old) != old) {
-    hookedRender = nullptr;
-    previousRender = nullptr;
-    renderStage = "callback changed";
-  }
 }
 const std::unordered_map<void *, std::string> &TagTextsByActor() {
   // Built once per 16ms window: GetActorTagText runs per nameplate
@@ -922,6 +799,7 @@ TagDisplayOptions GetTagDisplayOptions() {
   ReleaseSRWLockShared(&lock);
   return o;
 }
+
 void SetTagDisplayOptions(const TagDisplayOptions& o) {
   AcquireSRWLockExclusive(&lock);
   tags.enabled=o.enabled; tags.defaultArrow=o.defaultArrow;
@@ -1157,6 +1035,66 @@ bool InjectLocalChatLine(const char* text, int color) {
   originalChat(g_chatContext, HudTimestampedText(text).c_str(), color, false, true);
   return true;
 }
+// Quarm render hooks (stage 3): no detours on eqgame code. A detached
+// poll thread waits for eqgfx_dx8.dll and the game device pointer
+// (eqgfx+0xA4F92C, Zeal directx.cpp), then patches the device vtable
+// EndScene[35]/Reset[14] slots once. EndScene calls the original first,
+// then DrawHudQuarmFrame (its own BeginScene/EndScene). The patches stay
+// across device recreation (same vtable); the handler adopts whichever
+// device calls it.
+IDirect3DDevice8* g_dxDevice = nullptr;
+using QuarmEndSceneFn = HRESULT(__stdcall*)(IDirect3DDevice8*);
+using QuarmResetFn = HRESULT(__stdcall*)(IDirect3DDevice8*, D3DPRESENT_PARAMETERS*);
+QuarmEndSceneFn g_origEndScene = nullptr;
+QuarmResetFn g_origReset = nullptr;
+bool g_quarmRenderHooked = false;
+
+HRESULT __stdcall QuarmEndScene(IDirect3DDevice8* device) {
+  HRESULT hr = g_origEndScene ? g_origEndScene(device) : D3D_OK;
+  if (device) {
+    g_dxDevice = device;
+    DrawHudQuarmFrame(device);
+  }
+  return hr;
+}
+HRESULT __stdcall QuarmReset(IDirect3DDevice8* device, D3DPRESENT_PARAMETERS* params) {
+  HudOnDeviceReset(); // release DEFAULT-pool ring textures before Reset
+  return g_origReset ? g_origReset(device, params) : D3DERR_INVALIDCALL;
+}
+bool PatchVtableSlot(void** slot, void* fn, void** orig) {
+  DWORD oldProtect = 0;
+  if (!VirtualProtect(slot, sizeof(void*), PAGE_READWRITE, &oldProtect)) return false;
+  *orig = *slot;
+  *slot = fn;
+  DWORD tmp = 0;
+  VirtualProtect(slot, sizeof(void*), oldProtect, &tmp);
+  return true;
+}
+void QuarmRenderPoll() {
+  for (int i = 0; i < 720 && !g_quarmRenderHooked; ++i) { // ~6 minutes max
+    HMODULE gfx = GetModuleHandleA("eqgfx_dx8.dll");
+    IDirect3DDevice8* dev = nullptr;
+    if (gfx && Read(reinterpret_cast<void*>(reinterpret_cast<std::uintptr_t>(gfx) + 0xa4f92c), 0, dev) && dev) {
+      void** vtable = *reinterpret_cast<void***>(dev);
+      if (vtable) {
+        void* origEnd = nullptr;
+        void* origReset = nullptr;
+        if (PatchVtableSlot(&vtable[35], reinterpret_cast<void*>(&QuarmEndScene), &origEnd) &&
+            PatchVtableSlot(&vtable[14], reinterpret_cast<void*>(&QuarmReset), &origReset)) {
+          g_origEndScene = reinterpret_cast<QuarmEndSceneFn>(origEnd);
+          g_origReset = reinterpret_cast<QuarmResetFn>(origReset);
+          g_dxDevice = dev;
+          g_quarmRenderHooked = true;
+          renderStage = "quarm render hooked";
+          return;
+        }
+      }
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(500));
+  }
+  renderStage = "quarm render hook timeout";
+}
+
 bool InstallTagHooks(HMODULE clientModule,
                      const ValidatedClient &clientValidation) {
   if (ready)
@@ -1165,39 +1103,11 @@ bool InstallTagHooks(HMODULE clientModule,
     return false;
   module = clientModule;
   validation = clientValidation;
-  const auto spawnAddress = ResolvePreferredVA(module, 0x5996e0, 5);
-  const auto nameAddress = ResolvePreferredVA(module, 0x58e2d0, 5);
-  constexpr BYTE spawnBytes[] = {0x8b, 0x44, 0x24, 4, 0x50};
-  // Nameplate hooks may already own this entry, so initialize tags before those
-  // hooks.
-  constexpr BYTE nameBytes[] = {0xb8, 0xa8, 0x26, 0, 0};
-  if (!spawnAddress || !nameAddress ||
-      !Readable(reinterpret_cast<void *>(spawnAddress), 5) ||
-      !Readable(reinterpret_cast<void *>(nameAddress), 5) ||
-      std::memcmp(reinterpret_cast<void *>(spawnAddress), spawnBytes, 5) ||
-      std::memcmp(reinterpret_cast<void *>(nameAddress), nameBytes, 5))
-    return false;
-  getSpawn = reinterpret_cast<GetSpawnFn>(spawnAddress);
-  refreshName = reinterpret_cast<NameStateFn>(nameAddress);
-  constexpr BYTE stateBytes[] = {0x8b, 0x44, 0x24, 4, 0x89,
-                                 0x81, 0xc8, 5,    0, 0};
-
-  if (!originalGameState &&
-      !InstallDetour(module, validation, 0x519750, stateBytes,
-                     sizeof(stateBytes),
-                     reinterpret_cast<void *>(&GameStateHook),
-                     reinterpret_cast<void **>(&originalGameState)))
-    return false;
-  if (!InstallInstanceGateHooks(clientModule, clientValidation))
-    return false;
-  constexpr BYTE removeBytes[] = {0x51, 0x56, 0x8b, 0x74, 0x24, 0x0c};
-  if (!originalRemoveSpawn &&
-      !InstallDetour(module, validation, 0x8cf790, removeBytes,
-                     sizeof(removeBytes),
-                     reinterpret_cast<void *>(&RemoveSpawnHook),
-                     reinterpret_cast<void **>(&originalRemoveSpawn)))
-    return false;
   ready = true;
+  // Stage 3: only the render hooks are installed. The RoF2 chat/nameplate/
+  // instance-gate detours in this file stay dormant until their Quarm
+  // stages (see docs/quarm-port.md).
+  std::thread(QuarmRenderPoll).detach();
   return true;
 }
 } // namespace gusto::client::rof2

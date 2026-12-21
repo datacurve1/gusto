@@ -426,45 +426,45 @@ namespace gusto::client::rof2
 
     namespace
     {
-        IDirect3DDevice9* g_stateBlockDevice = nullptr;
-        IDirect3DStateBlock9* g_stateBlock = nullptr;
+        IDirect3DDevice8* g_stateBlockDevice = nullptr;
+        DWORD g_stateBlockToken = 0; // D3D8 state blocks are DWORD tokens, not objects
     }
 
     void ReleaseCachedStateBlock()
     {
-        if (g_stateBlock)
-            g_stateBlock->Release();
-        g_stateBlock = nullptr;
+        if (g_stateBlockToken && g_stateBlockDevice)
+            g_stateBlockDevice->DeleteStateBlock(g_stateBlockToken);
+        g_stateBlockToken = 0;
         g_stateBlockDevice = nullptr;
     }
 
-    IDirect3DStateBlock9* CaptureDeviceStateBlock(IDirect3DDevice9* device)
+    DWORD CaptureDeviceStateBlock(IDirect3DDevice8* device)
     {
-        if (!device) return nullptr;
+        if (!device) return 0;
         // While the device is lost/not-reset (mode change in flight) the
         // cached block must not be used or held across EQ's Reset call.
         if (device->TestCooperativeLevel() != D3D_OK)
         {
             ReleaseCachedStateBlock();
-            return nullptr;
+            return 0;
         }
-        if (g_stateBlock && g_stateBlockDevice != device)
+        if (g_stateBlockToken && g_stateBlockDevice != device)
             ReleaseCachedStateBlock();
         for (int attempt = 0; attempt < 2; ++attempt)
         {
-            if (!g_stateBlock)
+            if (!g_stateBlockToken)
             {
-                if (FAILED(device->CreateStateBlock(D3DSBT_ALL, &g_stateBlock)))
+                if (FAILED(device->CreateStateBlock(D3DSBT_ALL, &g_stateBlockToken)))
                 {
-                    g_stateBlock = nullptr;
+                    g_stateBlockToken = 0;
                     continue;
                 }
                 g_stateBlockDevice = device;
             }
-            if (SUCCEEDED(g_stateBlock->Capture())) return g_stateBlock;
+            if (SUCCEEDED(device->CaptureStateBlock(g_stateBlockToken))) return g_stateBlockToken;
             ReleaseCachedStateBlock();
         }
-        return nullptr;
+        return 0;
     }
 
 }
