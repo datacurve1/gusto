@@ -2582,14 +2582,23 @@ struct ActorFields {
   unsigned flags=0, visibleFrame=0;
   Point position{};
 };
-bool ReadActorFields(void* actor,ActorFields& out){
-  if(!actor)return false;
-  std::array<BYTE,0x178> bytes{};
-  if(!Read(actor,0,bytes))return false;
+bool ReadActorFields(void* actorInfo,ActorFields& out){
+  // Quarm: e.actor is ActorInfo*; the render actor is its ViewActor_
+  // (+0x0): Position Vec3 at +0x10 (feet), Flags at +0xC (0x40000000 =
+  // invisible). No DPVS frame/alpha fields exist; alpha is derived from
+  // the invisible bit and visibleFrame is a constant sentinel.
+  if(!actorInfo)return false;
+  void* viewActor=nullptr;
+  if(!Read(actorInfo,0,viewActor)||!viewActor)return false;
+  std::array<BYTE,0x40> bytes{};
+  if(!Read(viewActor,0,bytes))return false;
   auto field=[&]<class T>(std::size_t offset,T& value){std::memcpy(&value,bytes.data()+offset,sizeof(value));};
-  field(0x44,out.visibleFrame);field(0x48,out.alpha);field(0x114,out.position);
-  field(0x13c,out.flags);field(0x174,out.definition);
-  return true;
+  field(0xc,out.flags);
+  field(0x10,out.position);
+  out.definition=viewActor;
+  out.alpha=(out.flags&0x40000000u)?0.f:1.f;
+  out.visibleFrame=1;
+  return std::isfinite(out.position.x)&&std::isfinite(out.position.y)&&std::isfinite(out.position.z);
 }
 struct NpcVisibilityContext {unsigned frame=0,invisibleMask=0;bool ready=false;};
 NpcVisibilityContext ReadNpcVisibility(){
@@ -2637,12 +2646,14 @@ const std::unordered_map<void*,float>& TagIconHeightsCached(){
   return cached;
 }
 bool NpcModelVisible(const HudSpawn& spawn,const ActorFields& actor,const NpcVisibilityContext& visibility){
- return visibility.ready&&actor.definition&&
+ if(visibility.ready) return actor.definition&&
    std::isfinite(actor.alpha)&&actor.alpha>0&&
    !(actor.flags&visibility.invisibleMask)&&actor.visibleFrame==visibility.frame&&
    // Race 240 is Teleport Man / TPN_ACTORDEF: Nexus helpers report
    // visible DPVS/alpha and have a definition, but no visible body.
    spawn.race!=127&&spawn.race!=240;
+ // Quarm: no DPVS probe; ViewActor invisible bit is the gate.
+ return actor.definition&&std::isfinite(actor.alpha)&&actor.alpha>0&&!(actor.flags&0x40000000u);
 }
 void DrawOverheadBars(void *render,const D3DVIEWPORT8& view,const PlayerSnapshot& player,int pass=0,const NpcVisibilityContext* fixtureVisibility=nullptr) {
   if (!cfg.hpBars && !cfg.manaBars && !cfg.staminaBars) return;
@@ -2740,7 +2751,7 @@ void DrawOverheadBars(void *render,const D3DVIEWPORT8& view,const PlayerSnapshot
   auto drawOne=[&](const BarCandidate& cand){
     const auto& e=*cand.spawn;
     std::uint32_t actual=0;
-    if(!Read(e.object,0x148,actual)||actual!=e.id)return;
+    { std::uint16_t actualW=0; if(!Read(e.object,0x94,actualW)||actualW!=e.id)return; }
     ActorFields actorFields;
     if(!ReadActorFields(e.actor,actorFields))return;
     if(e.type!=0 && !NpcModelVisible(e,actorFields,visibility))return;
@@ -3751,9 +3762,7 @@ void DrawTargetRing(void* render,const D3DVIEWPORT8& view,const PlayerSnapshot& 
   // Ground the ring at the target's feet. RoF2 actor origins sit at
   // model-center height (live-confirmed: the ring floated at the waist),
   // so drop half the model height from the actor origin.
-  float groundZ=actorFields.position.z;
-  if(found->height>0&&found->height<200)
-    groundZ=actorFields.position.z-found->height*.5f;
+  float groundZ=actorFields.position.z; // Quarm ViewActor position is already at the feet
   const float cz=groundZ;
   auto proj=[&](float radius,float ang,float z,float& x,float& y,float& d,float& rhw){
     const Point p{actorFields.position.x+std::cos(ang)*radius,

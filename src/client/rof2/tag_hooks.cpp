@@ -26,12 +26,6 @@
 #include <vector>
 
 namespace gusto::client::rof2 {
-void QuarmDebugLog(const char* stage) { // temporary diagnostic (removed once chat hooks verified)
-  wchar_t buf[32768]{};
-  if (!GetModuleFileNameW(nullptr, buf, 32768)) return;
-  std::ofstream out(std::filesystem::path(buf).parent_path() / L"gusto-quarm-debug.log", std::ios::app);
-  if (out) out << "stage " << stage << "\n";
-}
 namespace {
 // May 10 2013 RoF2: eqlib emu-rof2 offsets; graphics corrections verified
 // against EQGraphicsDX9.dll. See docs/tagging.md for provenance and byte
@@ -663,15 +657,6 @@ bool InstallInstanceGateHooks(HMODULE clientModule, const ValidatedClient &clien
   constexpr BYTE bytes[] = {0xb8, 0xdc, 0xb1, 0x5d, 0x00};
   const bool installed = InstallDetour(module, validation, 0x537f99, bytes, sizeof(bytes),
       reinterpret_cast<void *>(&ChatHook), reinterpret_cast<void **>(&originalChat));
-  { // temporary install diagnostic
-    BYTE actual[5]{};
-    char msg[128]{};
-    if (const auto addr = ResolvePreferredVA(module, 0x537f99, 5))
-      Read(reinterpret_cast<void*>(addr), 0, actual);
-    std::snprintf(msg, sizeof(msg), "dspchat detour=%d bytes=%02x %02x %02x %02x %02x", installed?1:0,
-                  actual[0],actual[1],actual[2],actual[3],actual[4]);
-    QuarmDebugLog(msg);
-  }
   // No UseSwitch/instance-gate hook on Quarm (stage 4 scope: chat display).
   return installed;
 }
@@ -1152,7 +1137,7 @@ void InstallQuarmExecuteCmdHook() {
     ok = InstallDetour(module, validation, 0x54050c, actual, sizeof(actual),
                        reinterpret_cast<void*>(&QuarmExecuteCmd),
                        reinterpret_cast<void**>(&g_origExecuteCmd));
-  { char msg[64]{}; std::snprintf(msg, sizeof(msg), "executecmd detour=%d", ok?1:0); QuarmDebugLog(msg); }
+  (void)ok;
 }
 
 bool InstallTagHooks(HMODULE clientModule,
