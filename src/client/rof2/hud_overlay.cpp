@@ -2490,7 +2490,7 @@ void RefreshHudSpawns(ULONGLONG now) {
       hud::HealthSample h{reinterpret_cast<std::uintptr_t>(spawn),e.hp,e.hpMax,
         e.type==0,e.owner!=0,e.id==localId};
       auto old=previousHealth.find(e.id);
-      if (cfg.floating && cfg.healing && old!=previousHealth.end()) {
+      if (cfg.floating && cfg.healing && e.id==localId && old!=previousHealth.end()) { // others: HPUpdate packets (Zeal)
         auto gain=hud::DetectHealing(old->second,h);
         if (gain.amount>0) {
           hud::FloatEffect effect;
@@ -4778,6 +4778,39 @@ void DrawEffects(void *render, const D3DVIEWPORT8 &viewport, ULONGLONG now) {
     canvas.Text(x, y, text, Alpha(color, alpha), font, effScale, true);
   }
 }
+// Zeal ReportSuccessfulHit (0x5297D2) floating damage source: Damage_Struct
+// target@0 source@2 type@4 spellid@6 damage@8 (Zeal add_damage rules mapped
+// to Gusto toggles: mine always, toMe needs cfg.self, others need cfg.others).
+using ReportHitFn=void(__fastcall*)(int,int,void*,char,int);
+ReportHitFn originalReportHit=nullptr;
+void CaptureZealDamage(const void* dmg){
+  std::uint16_t target=0,source=0,type=0;std::int16_t spellid=0,damage=0;
+  if(!dmg||!Read(dmg,0,target)||!Read(dmg,2,source)||!Read(dmg,4,type)||
+     !Read(dmg,6,spellid)||!Read(dmg,8,damage))return;
+  if(!target||damage<=0)return; // Zeal add_damage guard (heals via HPUpdate)
+  const bool isSpell=spellid>0;
+  const bool mine=source==localId||(petId&&source==petId);
+  const bool toMe=target==localId;
+  Guard guard;
+  if(!cfg.floating||!(mine||(toMe&&cfg.self)||cfg.others))return;
+  if(isSpell?!cfg.spells:!cfg.melee)return;
+  if(effects.size()>=256)effects.erase(effects.begin());
+  hud::FloatEffect effect;
+  effect.target=target;
+  effect.identity=reinterpret_cast<std::uintptr_t>(Spawn(target));
+  effect.source=source;
+  effect.damage=damage;
+  effect.spell=isSpell?spellid:-1;
+  effect.born=GetTickCount64();
+  effect.critical=damage>=cfg.bigHit||type==8; // Zeal highlight: big hit or backstab
+  effect.y=float(int((effect.born+source*7)%41)-20);
+  effect.x=float(int((effect.born+target*17+effects.size()*13)%81)-40);
+  effects.push_back(effect);
+}
+void __fastcall ReportHitHook(int t,int u,void* dmg,char output_text,int always_zero){
+  CaptureZealDamage(dmg);
+  if(originalReportHit)originalReportHit(t,u,dmg,output_text,always_zero);
+}
 void CaptureHit(void *packet) {
   std::uint16_t target = 0, source = 0;
   int spell = -1, damage = -1;
@@ -5318,6 +5351,46 @@ void __fastcall CameraHook(void *camera, void *) {
 }
 } // namespace
 
+void HudFloatingPacket(unsigned opcode,const char* buffer,unsigned len){
+  // Zeal handle_hp_update_packet (OP 0x40B2): green +percent heals, pre-client-update.
+  if(opcode!=0x40B2||!buffer||len<12)return;
+  if(!cfg.floating||!cfg.healing)return;
+  std::uint32_t spawnId=0;std::int32_t cur=0,maxHp=0;
+  std::memcpy(&spawnId,buffer,4);std::memcpy(&cur,buffer+4,4);std::memcpy(&maxHp,buffer+8,4);
+  void* ent=Spawn(spawnId);if(!ent)return;
+  BYTE magic=0,type=255;
+  if(!Read(ent,0,magic)||magic!=0x03||!Read(ent,0xa8,type))return;
+  std::uint16_t id16=0;Read(ent,0x94,id16);
+  if(id16==localId)return; // Zeal: self HP updates disabled here (snapshot self-heal retained)
+  Guard guard;
+  auto pushHeal=[&](int delta){
+    if(effects.size()>=256)effects.erase(effects.begin());
+    hud::FloatEffect effect;
+    effect.target=spawnId;effect.identity=reinterpret_cast<std::uintptr_t>(ent);
+    effect.damage=delta;effect.healing=true;effect.percent=true;
+    effect.born=GetTickCount64();
+    effect.x=float(int((effect.born+spawnId*17)%61)-30);
+    effect.y=float(int((effect.born+spawnId*7)%41)-20);
+    effects.push_back(effect);
+  };
+  if(type==1){ // NPC: percents, ignore pet regen ticks <5%
+    if(cur<=100&&maxHp==100){
+      int curPct=0;Read(ent,0x9c,curPct);
+      const int delta=int(cur)-curPct;
+      std::uint16_t owner=0;Read(ent,0x96,owner);
+      const int minLimit=owner?5:0;
+      if(delta>minLimit&&cur>0)pushHeal(delta);
+    }
+    return;
+  }
+  if(type!=0)return; // corpses: no bars
+  int hpCur=0,hpMax=0;Read(ent,0x9c,hpCur);Read(ent,0x98,hpMax);
+  if(!maxHp||!hpMax)return;
+  const int curPct=hpCur*100/hpMax;
+  const int newPct=int(cur)*100/int(maxHp);
+  const int delta=newPct-curPct;
+  if(newPct>0&&delta>=5)pushHeal(delta);
+}
 bool HudAssistIncoming(unsigned opcode,const char* buffer,unsigned len){
   if(!cfg.assistBar||!buffer)return false;
   if(opcode==0x4200&&len>=2){ // Assist response
@@ -5393,6 +5466,14 @@ bool InstallHudHooks(HMODULE module, const ValidatedClient &validation) {
   // doesn't poll mouse/camera input while Gusto UI owns the mouse. The
   // RoF2 button/wheel detours stay dormant (WndProc consumption covers
   // clicks; wheel goes through WM_MOUSEWHEEL).
+  { // Zeal ReportSuccessfulHit hook (0x5297D2): floating damage source (8-byte PIC prologue)
+    BYTE actual[8]{};
+    const auto addr = ResolvePreferredVA(module, 0x5297d2, sizeof(actual));
+    if (addr && Read(reinterpret_cast<void*>(addr), 0, actual))
+      InstallDetour(game, token, 0x5297d2, actual, sizeof(actual),
+                    reinterpret_cast<void*>(&ReportHitHook),
+                    reinterpret_cast<void**>(&originalReportHit));
+  }
   { // Zeal SendMessage hook (0x54E51A): outgoing assist interception
     BYTE actual[5]{};
     const auto addr = ResolvePreferredVA(module, 0x54e51a, sizeof(actual));

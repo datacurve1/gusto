@@ -12,6 +12,7 @@ void ReadHudLocalResources(int& mana,int& maxMana,int& endurance,int& maxEnduran
 float HudTickCycleFraction(); // Zeal server-tick gauge source; -1 until learned
 float HudExpPerHour(); // Zeal experience gauge source (raw exp points/hour)
 bool HudAssistIncoming(unsigned opcode,const char* buffer,unsigned len); // Zeal AssistTarget packets; true=consumed
+void HudFloatingPacket(unsigned opcode,const char* buffer,unsigned len); // Zeal HPUpdate heals
 bool HudAssistOutgoing(unsigned opcode,const char* buffer,unsigned len);
 // Quarm frame entries: world pass inside the game's scene (BeginScene
 // hook), overlay pass in its own Begin/EndScene (EndScene hook).

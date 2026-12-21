@@ -63,7 +63,9 @@ Not yet Zeal-aligned (backlog, in rough priority order):
   cast/recast gauge overrides (25–34; need CharInfo gem/cast data).
 - Assist-bar rendering uses Gusto's canvas (Zeal uses bitmap sprite
   fonts); inference/request machinery follows `assist_target.cpp`.
-- Floating damage sources (Zeal `floating_damage.cpp` packet-driven).
+- Floating-damage rendering/colors use Gusto's canvas palette (Zeal
+  uses sprite fonts + options palette indices 32–40); sources follow
+  Zeal (ReportSuccessfulHit damage + HPUpdate heals).
 - Zeal target-blink *fade* on nameplate tint (Gusto's white attack-flash
   toggle is retained and now gated on Zeal's autoattack byte).
 
