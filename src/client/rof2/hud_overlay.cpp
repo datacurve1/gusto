@@ -5890,7 +5890,7 @@ using ZealCxSetFn=void(__thiscall*)(void*,const char*);
 using ZealCxAppendFn=void(__thiscall*)(void*,const char*);
 using ZealValidSpellFn=bool(__cdecl*)(int);
 using ZealMaxBuffsFn=unsigned char(__thiscall*)(void*);
-using ZealGetRectFn=ZealRect(__thiscall*)(const void*);
+using ZealGetRectFn=void(__thiscall*)(const void*,ZealRect*); // MSVC hidden return ptr (explicit: MinGW struct-return ABI differs)
 using ZealDrawTipFn=void(__thiscall*)(const void*,int,int);
 void* ZealCxPtr(void* wnd){void* d=nullptr;if(wnd)Read(wnd,0x64,d);return d;}
 std::string ZealCxText(void* wnd){
@@ -5922,7 +5922,8 @@ ZealRect ZealGetScreenRect(const void* wnd){
   static ZealGetRectFn fn=nullptr;static bool tried=false;
   if(!tried){tried=true;fn=reinterpret_cast<ZealGetRectFn>(VA(0x5751c0,5));}
   ZealRect r{};
-  if(fn&&wnd)r=fn(wnd);
+  if(fn&&wnd)fn(wnd,&r);
+  if(r.r<=r.l||r.b<=r.t||r.l<-4096||r.t<-4096||r.r>16384||r.b>16384)return ZealRect{};
   return r;
 }
 void ZealDrawTooltipAtPoint(const void* wnd,int x,int y){
@@ -5988,7 +5989,7 @@ int __fastcall BuffPostDrawHook(void* self,void* unused){
     void* tip=static_cast<BYTE*>(btn)+0x64;
     ZealCxSet(tip,ZealShortTickTime(ticks).c_str());
     const ZealRect rect=ZealGetScreenRect(btn);
-    ZealDrawTooltipAtPoint(btn,rect.l,rect.t);
+    if(rect.r>rect.l)ZealDrawTooltipAtPoint(btn,rect.l,rect.t);
     ZealCxSet(tip,orig.c_str());
   }
   return result;
@@ -6024,7 +6025,7 @@ int __fastcall CastPostDrawHook(void* self,void* unused){
     void* tip=static_cast<BYTE*>(gem)+0x64;
     ZealCxSet(tip,timeText.c_str());
     const ZealRect rect=ZealGetScreenRect(gem);
-    ZealDrawTooltipAtPoint(gem,(leftAlign?rect.l:rect.r)+2,rect.t+2);
+    if(rect.r>rect.l)ZealDrawTooltipAtPoint(gem,(leftAlign?rect.l:rect.r)+2,rect.t+2);
     ZealCxSet(tip,orig.c_str());
   }
   return result;
