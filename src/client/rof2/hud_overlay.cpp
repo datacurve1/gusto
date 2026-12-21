@@ -6677,20 +6677,22 @@ bool InstallHudHooks(HMODULE module, const ValidatedClient &validation) {
                     reinterpret_cast<void*>(&EditWndKeyHook),
                     reinterpret_cast<void**>(&originalEditWndKey));
   }
-  { // Zeal ui_buff: buff refresh/postdraw + cast-window recast tooltips (detours, whole-instruction prologues)
-    BYTE b6[6]{},b7[7]{};
-    if (const auto a = ResolvePreferredVA(module, 0x409334, sizeof(b6)); a && Read(reinterpret_cast<void*>(a), 0, b6))
-      InstallDetour(game, token, 0x409334, b6, sizeof(b6),
-                    reinterpret_cast<void*>(&BuffRefreshHook),
-                    reinterpret_cast<void**>(&originalBuffRefresh));
-    if (const auto a = ResolvePreferredVA(module, 0x4095fe, sizeof(b7)); a && Read(reinterpret_cast<void*>(a), 0, b7))
-      InstallDetour(game, token, 0x4095fe, b7, sizeof(b7),
-                    reinterpret_cast<void*>(&BuffPostDrawHook),
-                    reinterpret_cast<void**>(&originalBuffPostDraw));
-    if (const auto a = ResolvePreferredVA(module, 0x40a2a4, sizeof(b6)); a && Read(reinterpret_cast<void*>(a), 0, b6))
-      InstallDetour(game, token, 0x40a2a4, b6, sizeof(b6),
-                    reinterpret_cast<void*>(&CastPostDrawHook),
-                    reinterpret_cast<void**>(&originalCastPostDraw));
+  {
+    // Runtime-read detour install: if the entry already starts with an
+    // eqw E9 jmp, patch length must be 5 (Gusto's trampoline relocates a
+    // lone E9 only at length 5; longer copies tear the next instruction
+    // and crash on first call). Otherwise use the whole-instruction len.
+    auto installRuntime=[&](std::uintptr_t va,std::size_t wholeLen,void* hook,void** orig){
+      BYTE actual[16]{};
+      const auto a=ResolvePreferredVA(module,va,sizeof(actual));
+      if(!a||!Read(reinterpret_cast<void*>(a),0,actual))return;
+      const std::size_t len=actual[0]==0xE9?5:wholeLen;
+      InstallDetour(game,token,va,actual,len,hook,orig);
+    };
+    // Zeal ui_buff detours (whole-instruction lengths from objdump).
+    installRuntime(0x409334,6,reinterpret_cast<void*>(&BuffRefreshHook),reinterpret_cast<void**>(&originalBuffRefresh));
+    installRuntime(0x4095fe,7,reinterpret_cast<void*>(&BuffPostDrawHook),reinterpret_cast<void**>(&originalBuffPostDraw));
+    installRuntime(0x40a2a4,6,reinterpret_cast<void*>(&CastPostDrawHook),reinterpret_cast<void**>(&originalCastPostDraw));
     // Buff click-through: SidlWnd vtable swaps (Zeal hook_type_vtable slots)
     SwapZealVTableSlot(0x5e3ed4, reinterpret_cast<void*>(&BuffDownHook), reinterpret_cast<void**>(&originalBuffDown));
     SwapZealVTableSlot(0x5e3ed8, reinterpret_cast<void*>(&BuffUpHook), reinterpret_cast<void**>(&originalBuffUp));
