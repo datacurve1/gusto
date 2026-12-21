@@ -43,6 +43,8 @@ class TagArrows {
 
   // Releases resources including DirectX. Must call on a DirectX reset / lost device.
   void Release();  // Note: No longer usable after this call (delete object).
+  bool Ready() const { return vertex_buffer != nullptr; }
+  std::size_t Queued() const { return arrow_queue.size(); }
 
 
  private:

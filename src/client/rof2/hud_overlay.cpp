@@ -277,6 +277,7 @@ ULONGLONG cameraTick = 0;
 void ZealSynchronizeLev();
 float g_barCamExtra = 0; // camera-distance bar-range extension (status diag)
 std::unique_ptr<TagArrows> g_tagArrows; // Zeal tag shapes renderer (lazy, released on reset)
+std::size_t g_tagArrowQueued=0;
 std::uint32_t localId = 0, petId = 0;
 constexpr addresses::Global EverQuest{0xe67ccc,
                                       addresses::Storage::PointerStorage};
@@ -1335,6 +1336,19 @@ void AdvSendChatInput() {
       // InterpretCmd hook block; that block is bypassed from this input.
       hudReply = std::string("GUSTO ") + GUSTO_VERSION_STRING + " - Quarm/Titanium";
       handled = true;
+    }
+    else if (low.rfind("/tag", 0) == 0 &&
+             (low.size() == 4 || low[4] == ' ' || low[4] == '\t')) {
+      // The detour's /tag block is bypassed from this input; handle here.
+      // Send callback routes wire/join messages through the original cmd.
+      struct TagCtx { int unused = 0; } tagCtx;
+      HandleTagCommand(std::string_view(cmd).substr(4), &tagCtx,
+                       [](void*, const char* command) { SubmitHudCommand(command); },
+                       hudReply);
+      handled = true;
+    } else if (low.rfind("/pipe", 0) == 0 &&
+               (low.size() == 5 || low[5] == ' ' || low[5] == '\t')) {
+      handled = HandlePipeCommand(cmd, hudReply); // detour path bypassed here
     }
   }
   if (!handled && HandleHudCommand(cmd, hudReply)) handled = true;
@@ -2898,6 +2912,7 @@ void DrawOverheadBars(void *render,const D3DVIEWPORT8& view,const PlayerSnapshot
 // under the icon mesh in the world pass, instead of inside the
 // nameplate sprite where stacked lines overlap the name.
 void DrawTagTexts(void* render,const D3DVIEWPORT8& view){
+  g_tagArrowQueued=0;
   const auto& texts=TagTextsCached();
   static thread_local std::unordered_map<void*,std::uint32_t> cachedColors;
   static ULONGLONG colorsCachedAt=0;
@@ -2929,6 +2944,7 @@ void DrawTagTexts(void* render,const D3DVIEWPORT8& view){
           bearing=std::atan2(wp.x-selfRawA,wp.y-selfRawB); // Zeal get_bearing (raw coords)
         wp.z+=kTagIconBaseOffset+(textIt!=texts.end()?2.f:0.f);
         g_tagArrows->QueueTagShape(wp,argb,shape,bearing);
+        ++g_tagArrowQueued;
       }
     }
     if(textIt==texts.end()||e.type!=1)continue;
@@ -9503,6 +9519,8 @@ bool HandleHudCommand(std::string_view text, std::string &reply) {
             ", input=" + (originalProcessMouse ? "attached" : "unavailable") +
             ", camera=" + (originalSetCameraLens ? "attached" : "waiting") +
             ", zealcam=" + (originalDoCamAI&&originalProcMouse&&originalMouseWheel ? "attached" : "waiting") +
+            ", tagArrows=" + (g_tagArrows?(g_tagArrows->Ready()?"ready":"nobuf"):"none") +
+            " queued=" + std::to_string(g_tagArrowQueued) +
             ", settings=" + (settingsPath.empty() ? "unavailable" : "saved");
     if (!lastError.empty())
       reply += "; " + lastError;
