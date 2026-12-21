@@ -150,6 +150,7 @@ struct Settings {
   bool toggleOverheadView=true,toggleZealView=true,toggleFree1View=true,toggleFree2View=true; int panDelay=0; // Zeal toggle-cam slots + pan
   bool recastTimers=false,recastLeftAlign=false,buffClickThru=false; // Zeal ui_buff
   bool zealInput=true; // Zeal UseZealInput (native chat box enhancements)
+  bool brownSkeletons=false; // Zeal BrownSkeletons patch
   bool buffPanel=false; // Gusto custom buff panel (opt-in; native timers default)
 } cfg;
 hud::MinimapGesture mapGesture;
@@ -478,7 +479,7 @@ void Save() {
   put(L"Y", cfg.y);
   put(L"Scale", cfg.scale);
   put(L"Smoothing", cfg.smoothing);
-  put(L"Fov", cfg.fov); put(L"SensX",cfg.sensX); put(L"SensY",cfg.sensY); put(L"Sens3X",cfg.sens3X); put(L"Sens3Y",cfg.sens3Y); put(L"OldSens",cfg.useOldSens); put(L"CamLock",cfg.camLock); put(L"SelfClickThru",cfg.selfClickThru); put(L"PlayerClickThru",cfg.playerClickThru); put(L"LeftClickCon",cfg.leftClickCon); put(L"DampenLev",cfg.dampenLev); put(L"ToggleOverheadView",cfg.toggleOverheadView); put(L"ToggleZealView",cfg.toggleZealView); put(L"ToggleFree1View",cfg.toggleFree1View); put(L"ToggleFree2View",cfg.toggleFree2View); put(L"PanDelay",cfg.panDelay); put(L"RecastTimers",cfg.recastTimers); put(L"RecastTimersLeftAlign",cfg.recastLeftAlign); put(L"BuffClickThru",cfg.buffClickThru); put(L"ZealInput",cfg.zealInput); put(L"BuffPanel",cfg.buffPanel);
+  put(L"Fov", cfg.fov); put(L"SensX",cfg.sensX); put(L"SensY",cfg.sensY); put(L"Sens3X",cfg.sens3X); put(L"Sens3Y",cfg.sens3Y); put(L"OldSens",cfg.useOldSens); put(L"CamLock",cfg.camLock); put(L"SelfClickThru",cfg.selfClickThru); put(L"PlayerClickThru",cfg.playerClickThru); put(L"LeftClickCon",cfg.leftClickCon); put(L"DampenLev",cfg.dampenLev); put(L"ToggleOverheadView",cfg.toggleOverheadView); put(L"ToggleZealView",cfg.toggleZealView); put(L"ToggleFree1View",cfg.toggleFree1View); put(L"ToggleFree2View",cfg.toggleFree2View); put(L"PanDelay",cfg.panDelay); put(L"RecastTimers",cfg.recastTimers); put(L"RecastTimersLeftAlign",cfg.recastLeftAlign); put(L"BuffClickThru",cfg.buffClickThru); put(L"ZealInput",cfg.zealInput); put(L"BrownSkeletons",cfg.brownSkeletons); put(L"BuffPanel",cfg.buffPanel);
   put(L"MaxZoom", cfg.maxZoom);
   section.push_back(L'\0');
   if (!WritePrivateProfileSectionW(L"GustoHUD",section.c_str(),settingsPath.c_str()))
@@ -717,7 +718,7 @@ void Load() {
   cfg.leftClickCon=get(L"LeftClickCon",0)!=0; cfg.dampenLev=get(L"DampenLev",0)!=0; cfg.toggleOverheadView=get(L"ToggleOverheadView",1)!=0; cfg.toggleZealView=get(L"ToggleZealView",1)!=0;
   cfg.toggleFree1View=get(L"ToggleFree1View",1)!=0; cfg.toggleFree2View=get(L"ToggleFree2View",1)!=0;
   cfg.panDelay=std::clamp(get(L"PanDelay",0),0,5000); cfg.recastTimers=get(L"RecastTimers",0)!=0; cfg.recastLeftAlign=get(L"RecastTimersLeftAlign",0)!=0;
-  cfg.buffClickThru=get(L"BuffClickThru",0)!=0; cfg.zealInput=get(L"ZealInput",1)!=0; cfg.buffPanel=get(L"BuffPanel",0)!=0;
+  cfg.buffClickThru=get(L"BuffClickThru",0)!=0; cfg.zealInput=get(L"ZealInput",1)!=0; cfg.brownSkeletons=get(L"BrownSkeletons",0)!=0; cfg.buffPanel=get(L"BuffPanel",0)!=0;
 }
 void UpdateZoom() {
   // Quarm/Zeal has no RoF2 max-zoom constant to patch: Zeal clamps zoom
@@ -1635,6 +1636,12 @@ void Action(int a) {
   case 273: cfg.zealInput=!cfg.zealInput; break;
   case 185: cfg.buffTimers=!cfg.buffTimers;break;
   case 274: cfg.buffPanel=!cfg.buffPanel; break;
+  case 275: {
+    cfg.brownSkeletons=!cfg.brownSkeletons;
+    const auto a=VA(0x49f297,1); // Zeal SetBrownSkeletons byte
+    if(a){const BYTE v=cfg.brownSkeletons?0xEB:0x75;SIZE_T w=0;WriteProcessMemory(GetCurrentProcess(),reinterpret_cast<void*>(a),&v,1,&w);}
+    break;
+  }
   case 186: cfg.tickBar=!cfg.tickBar;break;
   case 178: cfg.mapWindowed=!cfg.mapWindowed;break;
   case 179: cfg.mapFrame=!cfg.mapFrame;break;
@@ -3445,6 +3452,7 @@ void DrawMenu(const D3DVIEWPORT8 &view) {
     adjust("Floating text size: "+std::to_string(int(hud::FloatTextScales[std::clamp(cfg.floatSizeIdx,0,4)]*100+.5f))+"%",183,184);
     row("Buff timers",cfg.buffTimers,185);
     row("Custom buff panel",cfg.buffPanel,274);
+    row("Brown skeletons",cfg.brownSkeletons,275);
     row("Spell recast timers",cfg.recastTimers,270);
     row("Recast timers left-aligned",cfg.recastLeftAlign,271);
     row("Buff window click-through",cfg.buffClickThru,272);
@@ -6651,6 +6659,98 @@ int __cdecl GetGaugeHook(int type,ZealCxStrView* str){
   }
   return originalGetGauge?originalGetGauge(type,str):0;
 }
+// Zeal patches.cpp: client byte patches + zone-info retry, corpse-type
+// fix, CanIBreathe guard, hand-to-hand delay call patch.
+int ZealHandToHandDelayMs(){
+  void* ci=Global(LocalPC);if(!ci)return 3500;
+  static const BYTE kMnkHumH[]={99,35,35,35,35,35,35,35,35,35,35,35,35,35,35,35,35,35,35,35,35,35,35,35,35,35,35,35,34,34,34,34,33,33,33,33,32,32,32,32,31,31,31,31,30,30,30,30,29,29,29,29,28,28,28,28,27,27,27,27,26,24,22};
+  static const BYTE kMnkIksH[]={99,35,35,35,35,35,35,35,35,35,35,35,35,35,35,35,35,35,35,35,35,35,35,35,35,35,35,35,35,35,34,34,34,34,34,34,33,33,33,33,33,33,32,32,32,32,32,32,31,31,31,31,31,31,30,30,30,30,30,30,29,25,23};
+  static const BYTE kBstH[]={99,35,35,35,35,35,35,35,35,35,35,35,35,35,35,35,35,35,35,35,35,35,35,35,35,35,35,35,35,34,34,34,34,34,33,33,33,33,33,32,32,32,32,32,31,31,31,31,31,30,30,30,30,30,29,29,29,29,29,28,28,28,28,28};
+  std::uint16_t lvl16=0,race16=0;BYTE clsB=0;
+  Read(ci,0x90,lvl16);Read(ci,0x8A,race16);Read(ci,0x8C,clsB);
+  const int level=lvl16;int h2h=35;
+  if(clsB==7){
+    void* hands=nullptr;Read(ci,0xD7C+11*4,hands);
+    std::uint16_t wid=0;if(hands)Read(hands,0xB4,wid);
+    if(hands&&wid==10652&&level>50)h2h=16;
+    else if(level>62)h2h=race16==128?21:20;
+    else if(level>=0)h2h=race16==128?kMnkIksH[level]:kMnkHumH[level];
+  }else if(clsB==15){
+    if(level>63)h2h=27;else if(level>=0)h2h=kBstH[level];
+  }
+  return h2h*100;
+}
+using GetZoneInfoFn=void(__fastcall*)(int*,int,char*);
+GetZoneInfoFn originalGetZoneInfo=nullptr;
+void __fastcall GetZoneInfoHook(int* t,int unused,char* p1){
+  int* backup=t;
+  if(originalGetZoneInfo)originalGetZoneInfo(t,unused,p1);
+  int retries=0;
+  while(!t){
+    if(++retries>=15){MessageBoxA(nullptr,"Zeal attempted to retry GetZoneInfoFromNetwork but has failed","Crash",0);break;}
+    Sleep(100);t=backup;
+    if(originalGetZoneInfo)originalGetZoneInfo(t,unused,p1);
+  }
+}
+using ProcessDeathFn=void(__fastcall*)(unsigned int,unsigned int,void*);
+ProcessDeathFn originalProcessDeath=nullptr;
+void __fastcall ProcessDeathHook(unsigned int ecx_,unsigned int edx_,void* death){
+  std::uint16_t spawnId=0;if(death)std::memcpy(&spawnId,death,2);
+  void* ent=Spawn(spawnId);
+  BYTE type=255;const bool playerDeath=ent&&Read(ent,0xa8,type)&&type==0;
+  if(originalProcessDeath)originalProcessDeath(ecx_,edx_,death);
+  if(playerDeath&&ent){
+    BYTE now=255;
+    if(Read(ent,0xa8,now)&&now==2){const BYTE v=3;SIZE_T w=0;WriteProcessMemory(GetCurrentProcess(),static_cast<BYTE*>(ent)+0xa8,&v,1,&w);}
+  }
+}
+using CanIBreatheFn=int(__fastcall*)(void*,unsigned int);
+CanIBreatheFn originalCanIBreathe=nullptr;
+int __fastcall CanIBreatheHook(void* charInfo,unsigned int unused){
+  if(!charInfo)return 1;
+  void* spawnInfo=nullptr;Read(charInfo,0xD74,spawnInfo);
+  if(!spawnInfo){
+    const unsigned zero=0;SIZE_T w=0;
+    WriteProcessMemory(GetCurrentProcess(),static_cast<BYTE*>(charInfo)+0xD04,&zero,4,&w); // IsSwimmingUnderwater
+    return 1;
+  }
+  return originalCanIBreathe?originalCanIBreathe(charInfo,unused):1;
+}
+void ZealApplyClientPatches(){
+  std::vector<CodePatch> patches;
+  auto add=[&](std::uintptr_t va,std::vector<BYTE> exp,std::vector<BYTE> rep){
+    patches.push_back(CodePatch{va,std::move(exp),std::move(rep)});
+  };
+  add(0x548822,{0x08},{0x0F}); // social editor name limit 8->15
+  add(0x42d14d,{0x33,0xC0},{0xEB,0x1A}); // pet sit shortcut crash fix
+  if(cfg.brownSkeletons)add(0x49f297,{0x75},{0xEB});
+  add(0x4c1d99,{0x0D},{0x2D}); // martial itemtype 0xd -> patched 0x2d
+  {
+    std::vector<BYTE> rep(10,0x90);rep[0]=0xE8;
+    const std::int32_t rel=std::int32_t(reinterpret_cast<std::uintptr_t>(&ZealHandToHandDelayMs)-(0x4c1dad+5));
+    std::memcpy(&rep[1],&rel,4);
+    add(0x4c1dad,{0x8b,0x04,0x85,0xec,0x7a,0x7f,0x00,0x8b,0x40,0x04},rep);
+  }
+  add(0x4c3f93,{0x66,0x01,0xbe,0x9a,0,0,0},std::vector<BYTE>(7,0x90)); // client mana ticking off
+  add(0x4c7642,{0x66,0x01,0x87,0x9a,0,0,0},std::vector<BYTE>(7,0x90));
+  add(0x4c28b5,{0x55,0x50,0x8b,0xce,0xe8,0x10,0x65,0xff,0xff},std::vector<BYTE>(9,0x90)); // client hp ticking off
+  add(0x4c28ef,{0x0F,0x89},{0x90,0xE9});
+  add(0x4c298b,{0x55,0x57},{0x90,0x90});
+  add(0x4c2991,{0xE8,0x38,0x64,0xFF,0xFF},std::vector<BYTE>(5,0x90));
+  add(0x4c2bb4,{0x55,0x57,0x8b,0xce,0xe8,0x11,0x62,0xff,0xff},std::vector<BYTE>(9,0x90));
+  add(0x40f07a,{0x01},{0x00}); // char select rotation default off
+  add(0x40f07d,{0x74},{0xEB});
+  {
+    BYTE cur[27]{};bool have=false;
+    if(const auto a=VA(0x5ff96c,sizeof(cur)))have=Read(reinterpret_cast<void*>(a),0,cur);
+    if(have){
+      std::vector<BYTE> rep={'P','a','t','c','h','i','n','g','_','r','a','n','d','o','m','_','Z','e','a','l','_','c','r','a','s','h',0};
+      add(0x5ff96c,std::vector<BYTE>(cur,cur+sizeof(cur)),rep);
+    }
+  }
+  add(0x4a14cf,{0x75},{0xEB}); // skip XML-compat warning jump
+  ApplyCodePatches(game,token,patches);
+}
 void __fastcall CameraHook(void *camera, void *) {
   // With camera enhancements off (and no owned FOV to restore) the hook
   // only needs to call through; skip its per-frame memory reads.
@@ -6978,6 +7078,7 @@ bool InstallHudHooks(HMODULE module, const ValidatedClient &validation) {
   token = validation;
   InitializePipes(game,token);
   Load();
+  ZealApplyClientPatches();
   LoadSkeletonLaugh();
   // Quarm stage 5d: ProcessMouseEvent detour (Zeal 0x525DB4) so the game
   // doesn't poll mouse/camera input while Gusto UI owns the mouse. The
@@ -7056,6 +7157,9 @@ bool InstallHudHooks(HMODULE module, const ValidatedClient &validation) {
     // Zeal ui_buff detours (whole-instruction lengths from objdump).
     installRuntime(0x409334,6,reinterpret_cast<void*>(&BuffRefreshHook),reinterpret_cast<void**>(&originalBuffRefresh));
     installRuntime(0x436680,7,reinterpret_cast<void*>(&GetLabelHook),reinterpret_cast<void**>(&originalGetLabel));
+    installRuntime(0x53d026,9,reinterpret_cast<void*>(&GetZoneInfoHook),reinterpret_cast<void**>(&originalGetZoneInfo));
+    installRuntime(0x528e16,9,reinterpret_cast<void*>(&ProcessDeathHook),reinterpret_cast<void**>(&originalProcessDeath));
+    installRuntime(0x4c0dab,9,reinterpret_cast<void*>(&CanIBreatheHook),reinterpret_cast<void**>(&originalCanIBreathe));
     installRuntime(0x43600d,5,reinterpret_cast<void*>(&GetGaugeHook),reinterpret_cast<void**>(&originalGetGauge));
     installRuntime(0x4095fe,7,reinterpret_cast<void*>(&BuffPostDrawHook),reinterpret_cast<void**>(&originalBuffPostDraw));
     installRuntime(0x40a2a4,6,reinterpret_cast<void*>(&CastPostDrawHook),reinterpret_cast<void**>(&originalCastPostDraw));
