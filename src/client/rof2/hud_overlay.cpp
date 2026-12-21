@@ -263,10 +263,10 @@ ULONGLONG cameraTick = 0;
 std::uint32_t localId = 0, petId = 0;
 constexpr addresses::Global EverQuest{0xe67ccc,
                                       addresses::Storage::PointerStorage};
-constexpr addresses::Global SpawnManager{0xe641d0,
-                                         addresses::Storage::PointerStorage};
-constexpr addresses::Global LocalPC{0xdd261c,
-                                    addresses::Storage::PointerStorage};
+constexpr addresses::Global SpawnManager{0x7f9498,
+                                         addresses::Storage::PointerStorage}; // EntListPtr var -> Entity list head
+constexpr addresses::Global LocalPC{0x7f94e8,
+                                    addresses::Storage::PointerStorage}; // GAMECHARINFO* var (self)
 constexpr addresses::Global WorldData{0xdd2600,
                                       addresses::Storage::PointerStorage};
 void *Global(addresses::Global a, std::size_t size = 4) {
@@ -2092,19 +2092,20 @@ LRESULT CALLBACK HudWndProc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp) {
              ? CallWindowProcW(previousWndProc, hwnd, message, wp, lp)
              : DefWindowProcW(hwnd, message, wp, lp);
 }
-using GetSpawnFn = void *(__thiscall *)(void *, int);
 void *Spawn(std::uint32_t id) {
-  if (!id || id > INT_MAX)
+  // Client ID LUT: Entity*[5000] at 0x78C47C (Zeal get_entity_by_id).
+  if (!id || id >= 5000)
     return nullptr;
-  auto manager = Global(SpawnManager, 0x18);
-  auto fn = VA(0x5996e0, 5);
-  return manager && fn ? reinterpret_cast<GetSpawnFn>(fn)(manager, int(id))
-                       : nullptr;
+  const auto table = VA(0x78c47c, 5000 * sizeof(void*));
+  void* found = nullptr;
+  return table && Read(reinterpret_cast<void*>(table), id * sizeof(void*), found) ? found : nullptr;
 }
+// Render position for an entity: ActorInfo (+0x84) -> DagHeadPoint (+0x288)
+// -> GAMEDAGINFO.Position (+0x7C); height is Entity.Height (+0xF0).
 bool WorldPosition(void *spawn, Point &p, float &height) {
-  void *actor = nullptr;
-  if (!Read(spawn, 0x101c, actor) || !actor || !Read(actor, 0x114, p) ||
-      !Read(spawn, 0x13c, height))
+  void *actorInfo = nullptr, *dag = nullptr;
+  if (!Read(spawn, 0x84, actorInfo) || !actorInfo || !Read(actorInfo, 0x288, dag) || !dag ||
+      !Read(dag, 0x7c, p) || !Read(spawn, 0xf0, height))
     return false;
   return std::isfinite(p.x) && std::isfinite(p.y) && std::isfinite(p.z) &&
          std::isfinite(height) && height >= 0 && height < 1000;
@@ -2116,41 +2117,45 @@ const std::unordered_set<std::uint32_t>& GroupPlayerIds() {
   static ULONGLONG cachedAt=0;
   if(GetTickCount64()-cachedAt<32)return cached;
   cached.clear();
-  void *group=nullptr;
-  if (Read(Global(LocalPC),0x31cc,group) && group)
-    for (int i=0;i<6;++i) {
-      void *member=nullptr,*spawn=nullptr; std::uint32_t id=0;
-      if (Read(group,4+i*4,member)&&Read(member,0x28,spawn)&&Read(spawn,0x148,id)&&id) cached.insert(id);
+  // Quarm GroupInfo (direct base 0x7912B0): LeaderName+0x15C empty = ungrouped,
+  // member entities at EntityList+0x148, SpawnId at Entity+0x94.
+  void* groupInfo=reinterpret_cast<void*>(VA(0x7912b0,0x15c+64));
+  char leader[64]{};
+  if (groupInfo && Read(groupInfo,0x15c,leader) && leader[0])
+    for (int i=0;i<5;++i) {
+      void *member=nullptr; std::uint16_t id=0;
+      if (Read(groupInfo,0x148+i*4,member)&&member&&Read(member,0x94,id)&&id) cached.insert(id);
     }
   cachedAt=GetTickCount64();
   return cached;
 }
 const std::vector<RaidRosterEntry>& RaidRoster() {
-  // Raid roster in the client raid object (72 slots at +0x218 used flags,
-  // names at +0x260 + i*0x94, class +0x81, group leader +0x83 relative to
-  // the name; same layout the pipe snapshot uses). Roster changes are
-  // infrequent, so cache 250ms.
+  // Quarm RaidInfo (direct base 0x7914D0): MemberList at +0x48, stride 0xD0,
+  // MemberCount at +0x3ACC. Roster changes are infrequent, so cache 250ms.
   static std::vector<RaidRosterEntry> cached;
   static ULONGLONG cachedAt=0;
   if(GetTickCount64()-cachedAt<250)return cached;
   cached.clear();
-  void* raid=reinterpret_cast<void*>(VA(0xdd2690,0x3964));
+  void* raid=reinterpret_cast<void*>(VA(0x7914d0,0x3acc+4));
   if(raid){
-    for(int i=0;i<72;++i){
-      BYTE used=0;
-      if(!Read(raid,0x218+i,used)||!used)continue;
-      char text[64]{};
-      if(!Read(raid,0x260+i*0x94,text))continue;
-      text[63]='\0';
-      if(!text[0])continue;
-      RaidRosterEntry entry;
-      entry.name=text;
-      BYTE cls=0,groupLeader=0; int group=-1;
-      Read(raid,0x260+i*0x94+0x81,cls); Read(raid,0x260+i*0x94+0x83,groupLeader);
-      Read(raid,0x260+i*0x94+0x88,group); // int32 GroupNumber (MQ RaidMember)
-      entry.cls=cls; entry.groupLeader=groupLeader!=0;
-      entry.group=group>=0&&group<=11?group:-1;
-      cached.push_back(std::move(entry));
+    int count=0;
+    if(Read(raid,0x3acc,count)){
+      count=std::clamp(count,0,72);
+      for(int i=0;i<count;++i){
+        const std::size_t base=std::size_t(0x48+i*0xd0);
+        char text[64]{};
+        if(!Read(raid,base,text))continue;
+        text[63]='\0';
+        if(!text[0])continue;
+        RaidRosterEntry entry;
+        entry.name=text;
+        std::uint16_t cls=0; BYTE groupLeader=0; std::uint32_t group=0xffffffffu;
+        Read(raid,base+0xc8,cls); Read(raid,base+0xcb,groupLeader);
+        Read(raid,base+0xcc,group); // GroupNumber (0xffffffff = ungrouped)
+        entry.cls=cls; entry.groupLeader=groupLeader!=0;
+        entry.group=(group<=11)?int(group):-1;
+        cached.push_back(std::move(entry));
+      }
     }
   }
   cachedAt=GetTickCount64();
@@ -2169,59 +2174,25 @@ const std::unordered_set<std::string>& RaidPlayerNames() {
   }
   return cached;
 }
-void* ResolveProfileObject(void *pc) {
-  void *vbtable=nullptr,*list=nullptr;
-  int displacement=0,type=0;
-  if (!Read(pc,8,vbtable)||!Read(vbtable,4,displacement)||displacement<0||displacement>0x10000)
-    return nullptr;
-  const std::size_t manager=std::size_t(displacement)+12;
-  if (!Read(pc,manager,list)||!Read(pc,manager+4,type)) return nullptr;
-  // The profile list is stable for a character session; cache the
-  // resolved profile node per kind instead of walking it every refresh.
-  // A changed list head (zone/character change) invalidates the cache.
-  static void* cachedListHead=nullptr;
-  static std::unordered_map<int,void*> cachedProfiles;
-  if(list!=cachedListHead){cachedListHead=list;cachedProfiles.clear();}
-  if(auto hit=cachedProfiles.find(type);hit!=cachedProfiles.end())
-    return hit->second;
-  std::unordered_set<void*> seen;
-  while (list && seen.size()<64 && seen.insert(list).second) {
-    int kind=-1; void *profile=nullptr,*next=nullptr;
-    if (!Read(list,0,kind)||!Read(list,4,profile)||!Read(list,12,next)) return nullptr;
-    if (kind==type) {
-      cachedProfiles[type]=profile;
-      return profile;
-    }
-    list=next;
-  }
-  return nullptr;
-}
-bool ProfileResource(void *pc,std::size_t offset,int& value) {
-  void* profile=ResolveProfileObject(pc);
-  return profile && Read(profile,offset,value) && value>=0;
-}
-bool ProfileMana(void *pc,int& mana) { return ProfileResource(pc,0x338c,mana); }
+// Quarm: LocalPC resolves to the self GAMECHARINFO (global var 0x7F94E8).
+// Mana comes from the client thiscall accessors on CharInfo; endurance is
+// the inverted Stamina byte (100 = empty). See docs/quarm-port.md.
 bool LocalMana(int& current,int& maximum) {
-  void *pc=Global(LocalPC);
-  const auto fn=VA(0x581e60,9);
-  constexpr BYTE expected[]={0x56,0x8b,0xf1,0x8b,0x86,0x40,0xd2,0xff,0xff};
-  std::array<BYTE,9> actual{};
-  if (!pc || !ProfileMana(pc,current) || !fn ||
-      !Read(reinterpret_cast<void*>(fn),0,actual) || std::memcmp(actual.data(),expected,9)) return false;
-  using MaxManaFn=int(__thiscall*)(void*,bool);
-  maximum=reinterpret_cast<MaxManaFn>(fn)(static_cast<BYTE*>(pc)+0x2dc8,true);
-  return maximum>0;
+  void* charInfo=Global(LocalPC);
+  const auto fnCur=VA(0x4b9450,16);
+  const auto fnMax=VA(0x4b9483,16);
+  if (!charInfo || !fnCur || !fnMax) return false;
+  using ManaFn=short(__thiscall*)(void*);
+  current=reinterpret_cast<ManaFn>(fnCur)(charInfo);
+  maximum=reinterpret_cast<ManaFn>(fnMax)(charInfo);
+  return maximum>0 && current>=0;
 }
 bool LocalEndurance(int& current,int& maximum) {
-  void *pc=Global(LocalPC);
-  const auto fn=VA(0x582020,8);
-  constexpr BYTE expected[]={0x83,0xec,0x08,0x53,0x55,0x56,0x8b,0xf1};
-  std::array<BYTE,8> actual{};
-  if (!pc || !ProfileResource(pc,0x3390,current) || !fn ||
-      !Read(reinterpret_cast<void*>(fn),0,actual) || std::memcmp(actual.data(),expected,8)) return false;
-  using MaxEnduranceFn=int(__thiscall*)(void*,bool);
-  maximum=reinterpret_cast<MaxEnduranceFn>(fn)(static_cast<BYTE*>(pc)+0x2dc8,true);
-  return maximum>0;
+  void* charInfo=Global(LocalPC);
+  BYTE stamina=0;
+  if (!charInfo || !Read(charInfo,0x135E,stamina)) return false;
+  current=std::clamp(100-int(stamina),0,100); maximum=100;
+  return true;
 }
 int FindSoundAsset(std::string_view wantedLower) {
   wchar_t path[32768]{};if(!GetModuleFileNameW(game,path,32768))return -1;
@@ -2360,17 +2331,21 @@ void CaptureLifeSample(void* spawn,const BYTE* data,ULONGLONG now,bool inGame) {
   if(!cfg.life.npc&&!cfg.life.player&&!cfg.life.feign)return;
   life::Sample sample;
   auto field=[&]<class T>(std::size_t offset,T& value){std::memcpy(&value,data+offset,sizeof(value));};
-  field(0x148,sample.id);field(0x125,sample.type);field(0x35c,sample.stand);
-  field(0x2e4,sample.hp);field(0x2dc,sample.maximum);sample.identity=reinterpret_cast<std::uintptr_t>(spawn);
-  Point position;field(0x68,position.x);field(0x64,position.y);field(0x6c,position.z);
+  { std::uint16_t spawnId=0; field(0x94,spawnId); sample.id=spawnId; }
+  field(0xa8,sample.type);field(0xb1,sample.stand);
+  field(0x9c,sample.hp);
+  if(sample.type==1) sample.maximum=100; // NPC HpCurrent is already a percent on Quarm
+  else field(0x98,sample.maximum);
+  sample.identity=reinterpret_cast<std::uintptr_t>(spawn);
+  Point position;field(0x48,position.x);field(0x4c,position.y);field(0x50,position.z);
   const bool nearby=lifeViewerValid && std::isfinite(position.x)&&std::isfinite(position.y)&&std::isfinite(position.z) &&
     std::hypot(std::hypot(position.x-lifeViewer.x,position.y-lifeViewer.y),position.z-lifeViewer.z)<=cfg.life.range;
   if(nearby && (cfg.life.npc||cfg.life.player||cfg.life.feign)){
-    // Height is already in the copied spawn block; only the actor pointer
-    // and its graphics position need fresh reads.
-    float height=0;field(0x13c,height);
-    void* actor=nullptr;Point graphics{};
-    if(Read(spawn,0x101c,actor)&&actor&&Read(actor,0x114,graphics)&&
+    // Height is already in the copied entity block; only the ActorInfo ->
+    // DagHeadPoint graphics position needs fresh reads.
+    float height=0;field(0xf0,height);
+    void* actorInfo=nullptr;void* dag=nullptr;Point graphics{};
+    if(Read(spawn,0x84,actorInfo)&&actorInfo&&Read(actorInfo,0x288,dag)&&dag&&Read(dag,0x7c,graphics)&&
        std::isfinite(graphics.x)&&std::isfinite(graphics.y)&&std::isfinite(graphics.z)&&
        std::isfinite(height)&&height>=0&&height<1000){
       sample.position=graphics;sample.height=height;sample.positionValid=true;
@@ -2404,22 +2379,22 @@ const std::unordered_map<int,std::string>& SpellNames() {
   }
   return names;
 }
-// Sample own buffs from the PcProfile EQ_Affect array (MQ emu-rof2:
-// +0xc0, 97 entries x 0x58; SpellID +8, Duration +0xc) at spawn-refresh
-// cadence only. This replaces the old per-frame buff/tick polling that
-// crashed: one checked bulk read per refresh, only when enabled.
-void CaptureBuffs(void* pc){
+// Sample own buffs from GAMECHARINFO (Quarm): Buff[15] at +0x264 and
+// BuffsExt[15] at +0xDF2, _GAMEBUFFINFO size 0x0A (SpellId WORD+4, Ticks
+// WORD+6 in 6-second units; active iff SpellId != 0xFFFF). One checked
+// bulk read per refresh, only when enabled.
+void CaptureBuffs(void* charInfo){
   localBuffs.clear();
-  void* profile=ResolveProfileObject(pc);
-  if(!profile)return;
-  std::array<BYTE,97*88> bytes{};
-  if(!Read(profile,0xc0,bytes))return;
-  for(int i=0;i<97;++i){
-    int spellId=0,duration=0;
-    std::memcpy(&spellId,bytes.data()+i*0x58+8,sizeof(spellId));
-    std::memcpy(&duration,bytes.data()+i*0x58+0xc,sizeof(duration));
-    if(spellId<=0)continue;
-    localBuffs.push_back({spellId,duration});
+  if(!charInfo)return;
+  std::array<BYTE,0xEA8> bytes{};
+  if(!Read(charInfo,0,bytes))return;
+  for(int i=0;i<30;++i){
+    const std::size_t base=i<15?std::size_t(0x264+i*0x0A):std::size_t(0xDF2+(i-15)*0x0A);
+    std::uint16_t spellId=0,ticks=0;
+    std::memcpy(&spellId,bytes.data()+base+4,sizeof(spellId));
+    std::memcpy(&ticks,bytes.data()+base+6,sizeof(ticks));
+    if(spellId==0xFFFF||spellId<=0)continue;
+    localBuffs.push_back({int(spellId),int(ticks)*6});
   }
   if(!localBuffs.empty())(void)SpellNames();
 }
@@ -2438,18 +2413,17 @@ void RefreshHudSpawns(ULONGLONG now) {
   static thread_local std::unordered_set<void*> seen;seen.clear();
   static thread_local std::unordered_set<std::uint32_t> seenHealth;seenHealth.clear();
   void *spawn=nullptr;
-  // PlayerManagerClient adds a vptr before PlayerManagerBase; TList starts +8.
-  Read(Global(SpawnManager),8,spawn);
+  // Quarm: entity list head is *(Entity**)EntListPtr (0x7F9498, via the
+  // SpawnManager global); entities link via Next at +0x7C, magic 0x03.
+  spawn=Global(SpawnManager);
   while (spawn && seen.size()<4096) {
     if(!seen.insert(spawn).second)break;
     HudSpawn e; e.object=spawn;
-    // One checked copy avoids a separate process-memory call for every
-    // field. Copy the prefix covering actor (+0x101c) and race (+0xeb4)
-    // in that single read; fall back to the smaller copy plus separate
-    // reads if a spawn object is truncated at a page boundary.
-    std::array<BYTE,0x1028> bigBytes{};
+    // One checked copy of the 0x160-byte Entity; fall back to the prefix
+    // covering every field below if truncated at a page boundary.
+    std::array<BYTE,0x160> bigBytes{};
     const bool bigOk=Read(spawn,0,bigBytes);
-    std::array<BYTE,0x498> smallBytes{};
+    std::array<BYTE,0xF4> smallBytes{};
     const BYTE* dataPtr=nullptr;
     std::size_t dataSize=0;
     if(bigOk){dataPtr=bigBytes.data();dataSize=bigBytes.size();}
@@ -2457,33 +2431,30 @@ void RefreshHudSpawns(ULONGLONG now) {
       if(!Read(spawn,0,smallBytes))break;
       dataPtr=smallBytes.data();dataSize=smallBytes.size();
     }
+    if(dataSize==0||dataPtr[0]!=0x03)break; // StructType magic (Zeal validity check)
     CaptureLifeSample(spawn,dataPtr,now,inGame);
     auto field=[&]<class T>(std::size_t offset,T& out) {
       if (offset+sizeof(T)<=dataSize) std::memcpy(&out,dataPtr+offset,sizeof(T));
     };
-    void *next=nullptr; field(8,next); // vptr-adjusted TListNode::m_pNext.
-    field(0x148,e.id); field(0x125,e.type);
-    field(0x68,e.position.x); field(0x64,e.position.y); field(0x6c,e.position.z);
-    field(0x80,e.heading); field(0x38c,e.owner); field(0x34c,e.guild);
-    { int afkTmp=0; field(0x3c0,afkTmp); e.afk=(afkTmp!=0); }
-    field(0x2e4,e.hp); field(0x2dc,e.hpMax);
-    { BYTE clsByte=0, lvlByte=0; field(0xeb8,clsByte); e.cls=clsByte;
-      if(!e.cls){ BYTE alt=0; field(0x19e,alt); if(alt>=1&&alt<=16)e.cls=alt; }
-      field(0x250,lvlByte); e.level=lvlByte; }
-    field(0x494,e.mana); field(0x354,e.manaMax);
-    field(0x1a0,e.stamina); field(0x3c4,e.staminaMax);
-    field(0x13c,e.height);
-    std::memcpy(e.name,dataPtr+0xa4,sizeof(e.name));
-    e.name[sizeof(e.name)-1]='\0';
-    // Cached at refresh rate so per-frame bar drawing needs one bulk
-    // actor read instead of several per-field reads per spawn.
-    if(bigOk){
-      std::memcpy(&e.actor,dataPtr+0x101c,sizeof(e.actor));
-      std::memcpy(&e.race,dataPtr+0xeb4,sizeof(e.race));
-    }else{
-      Read(spawn,0x101c,e.actor);
-      Read(spawn,0xeb4,e.race);
-    }
+    void *next=nullptr; field(0x7c,next); // Entity::Next
+    { std::uint16_t spawnId=0; field(0x94,spawnId); e.id=spawnId; }
+    field(0xa8,e.type);
+    field(0x48,e.position.x); field(0x4c,e.position.y); field(0x50,e.position.z);
+    { float headingRad=0; field(0x54,headingRad); e.heading=headingRad*(256.0f/3.14159265f); }
+    { std::uint16_t ownerId=0; field(0x96,ownerId); e.owner=ownerId; }
+    { short guildId=0; field(0xa0,guildId); e.guild=guildId; }
+    { int afkTmp=0; field(0x11c,afkTmp); e.afk=(afkTmp!=0); }
+    field(0x9c,e.hp); field(0x98,e.hpMax);
+    if(e.type==1)e.hpMax=100; // NPC HpCurrent is already a percent on Quarm
+    { BYTE clsByte=0, lvlByte=0; field(0xa9,clsByte); e.cls=clsByte;
+      field(0xad,lvlByte); e.level=lvlByte; }
+    // Mana/stamina stay -1/0 for non-self (only self CharInfo is populated
+    // on this client); the self override below fills them from CharInfo.
+    field(0xf0,e.height);
+    std::memcpy(e.name,dataPtr+0x01,30);
+    e.name[30]='\0'; e.name[sizeof(e.name)-1]='\0';
+    field(0x84,e.actor); // ActorInfo* (stage 3: DagHeadPoint graphics position)
+    { std::uint16_t raceW=0; field(0xaa,raceW); e.race=raceW; }
     if (e.id && e.type<=1 && std::isfinite(e.position.x) &&
         std::isfinite(e.position.y) && std::isfinite(e.position.z) && std::isfinite(e.heading)) {
       if (e.id==localId) {
@@ -2492,12 +2463,11 @@ void RefreshHudSpawns(ULONGLONG now) {
         LocalMana(e.mana,e.manaMax);
         e.stamina=-1; e.staminaMax=0; LocalEndurance(e.stamina,e.staminaMax);
         localManaCurrent=e.mana; localManaMaximum=e.manaMax;
-        // Exp/buffs live on the PcClient object, reached via the LocalPC
-        // global (as LocalMana does) - the spawn-list self pointer is a
-        // different subobject and reads zeros/garbage for these fields.
-        void* localPc=Global(LocalPC);
+        // Exp/buffs live on the self GAMECHARINFO (LocalPC global).
+        void* localPc=Global(LocalPC); // GAMECHARINFO (self)
         std::int64_t rawExp=0;
-        if(localPc&&Read(localPc,0x2910,rawExp)){
+        std::uint32_t rawExp32=0;
+        if(localPc&&Read(localPc,0x94,rawExp32)){ rawExp=rawExp32;
           if(expResetPending){expTracker.Reset(now,rawExp,e.level);expResetPending=false;}
           else expTracker.Add(now,rawExp,e.level);
         }
@@ -5293,7 +5263,7 @@ void DrawHudWorldBars(IDirect3DDevice9* device,void* render,IDirect3DStateBlock9
   Guard guard;
   auto state=GetClientState();PlayerSnapshot player;
   if(!state||!CachedPlayerSnapshot(player)||!player.positionValid)return;
-  Read(state->GetLocalPlayer(),0x148,localId);
+  { std::uint16_t sid=0; if(Read(state->GetLocalPlayer(),0x94,sid)) localId=sid; } // Entity SpawnId
   if(!cfg.hpBars && !cfg.manaBars && !cfg.staminaBars && TagTextsCached().empty())return;
   RefreshHudSpawns(GetTickCount64());
   IDirect3DStateBlock9* saved=outerSaved;
@@ -6559,8 +6529,9 @@ void DrawHudOverlay(IDirect3DDevice9 *device, void *render) {
       !player.headingValid || !CachedZoneSnapshot(zone) ||
       !zone.shortNameValid)
     return;
-  Read(state->GetLocalPlayer(), 0x148, localId);
-  Read(state->GetLocalPlayer(), 0x2b4, petId);
+  { std::uint16_t sid=0; if(Read(state->GetLocalPlayer(),0x94,sid)) localId=sid; } // Entity SpawnId
+  { void* selfEnt=state->GetLocalPlayer(); void* actorInfo=nullptr; std::int16_t pid=0;
+    if(selfEnt&&Read(selfEnt,0x84,actorInfo)&&actorInfo&&Read(actorInfo,0x1c2,pid)) petId=std::uint32_t(pid>0?pid:0); } // ActorInfo->PetID
   if (mapZone!=zone.shortName) {
     previousHealth.clear(); hudSpawns.clear(); spawnTick=0;
   }
@@ -6667,7 +6638,7 @@ void DrawHudOverlay(IDirect3DDevice9 *device, void *render) {
 void RemoveHudSpawn(std::uint32_t id,void* object) {
   if (!id) return;
   Guard guard;
-  if(object){std::array<BYTE,0x498> bytes{};if(Read(object,0,bytes))CaptureLifeSample(object,bytes.data(),GetTickCount64(),InGame());}
+  if(object){std::array<BYTE,0x160> bytes{};if(Read(object,0,bytes))CaptureLifeSample(object,bytes.data(),GetTickCount64(),InGame());}
   ForgetLifeSpawn(id);
   previousHealth.erase(id);
   std::erase_if(hudSpawns,[&](const auto& e){ return e.id==id; });
