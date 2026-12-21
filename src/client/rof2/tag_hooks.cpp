@@ -1066,7 +1066,10 @@ HRESULT __stdcall QuarmEndScene(IDirect3DDevice8* device) {
   return hr;
 }
 HRESULT __stdcall QuarmReset(IDirect3DDevice8* device, D3DPRESENT_PARAMETERS* params) {
-  HudOnDeviceReset(); // release DEFAULT-pool ring textures before Reset
+  // D3D8 state-block tokens do not survive Reset: delete the cached token
+  // (and DEFAULT-pool ring textures) before the original Reset runs.
+  ReleaseCachedStateBlock();
+  HudOnDeviceReset();
   return g_origReset ? g_origReset(device, params) : D3DERR_INVALIDCALL;
 }
 bool PatchVtableSlot(void** slot, void* fn, void** orig) {
