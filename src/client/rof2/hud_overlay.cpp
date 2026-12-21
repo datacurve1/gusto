@@ -2421,26 +2421,44 @@ const std::unordered_map<int,std::string>& SpellNames() {
   static std::unordered_map<int,std::string> names;
   static bool loaded=false;
   if(loaded)return names;
-  loaded=true;
   const auto path=SpellGameDirectory()/"spells_us.txt";
   std::error_code ec;
-  if(std::filesystem::file_size(path,ec)>128*1024*1024||ec)return names;
-  std::ifstream input(path);
-  if(!input)return names;
-  for(std::string line;std::getline(input,line);){
-    // Fields 0=id, 1=name only: find the first two separators directly
-    // instead of splitting all ~237 fields per line.
-    const auto first=line.find('^');
-    if(first==std::string::npos)continue;
-    int id=-1;
-    const auto parsed=std::from_chars(line.data(),line.data()+first,id);
-    if(parsed.ec!=std::errc{}||parsed.ptr!=line.data()+first||id<=0)continue;
-    const auto second=line.find('^',first+1);
-    if(second==std::string::npos)continue;
-    std::string name=line.substr(first+1,second-first-1);
-    while(!name.empty()&&(name.back()=='\r'||name.back()=='\n'))name.pop_back();
-    if(!name.empty())names.emplace(id,std::move(name));
+  if(!ec&&std::filesystem::file_size(path,ec)<=128*1024*1024){
+    std::ifstream input(path);
+    if(input){
+      loaded=true;
+      for(std::string line;std::getline(input,line);){
+        // Fields 0=id, 1=name only: find the first two separators directly
+        // instead of splitting all ~237 fields per line.
+        const auto first=line.find('^');
+        if(first==std::string::npos)continue;
+        int id=-1;
+        const auto parsed=std::from_chars(line.data(),line.data()+first,id);
+        if(parsed.ec!=std::errc{}||parsed.ptr!=line.data()+first||id<=0)continue;
+        const auto second=line.find('^',first+1);
+        if(second==std::string::npos)continue;
+        std::string name=line.substr(first+1,second-first-1);
+        while(!name.empty()&&(name.back()=='\r'||name.back()=='\n'))name.pop_back();
+        if(!name.empty())names.emplace(id,std::move(name));
+      }
+      return names;
+    }
   }
+  // Quarm has no spells_us.txt: resolve names from the client SPELLMGR
+  // (Spells[id]->Name at +0xD0, Zeal get_spell_name). Retry until ready.
+  void* mgr=nullptr;
+  if(const auto ma=VA(0x805cb0,sizeof(void*)))Read(reinterpret_cast<void*>(ma),0,mgr);
+  if(!mgr)return names;
+  std::array<void*,4000> ptrs{};
+  if(!Read(mgr,0,ptrs))return names;
+  for(int id=1;id<4000;++id){
+    if(!ptrs[id])continue;
+    const char* namePtr=nullptr;
+    if(!Read(ptrs[id],0xD0,namePtr)||!namePtr)continue;
+    char buf[64]{};
+    if(Read(namePtr,0,buf)&&buf[0])names.emplace(id,std::string(buf));
+  }
+  if(!names.empty())loaded=true;
   return names;
 }
 // Sample own buffs from GAMECHARINFO (Quarm): Buff[15] at +0x264 and
@@ -2458,7 +2476,7 @@ void CaptureBuffs(void* charInfo){
     std::memcpy(&spellId,bytes.data()+base+4,sizeof(spellId));
     std::memcpy(&ticks,bytes.data()+base+6,sizeof(ticks));
     if(spellId==0xFFFF||spellId<=0)continue;
-    localBuffs.push_back({int(spellId),int(ticks)*6});
+    localBuffs.push_back({int(spellId),int(ticks)}); // raw ticks; BuffRemainingSeconds converts
   }
   if(!localBuffs.empty())(void)SpellNames();
 }
