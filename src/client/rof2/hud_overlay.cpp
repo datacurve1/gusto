@@ -150,6 +150,7 @@ struct Settings {
   bool toggleOverheadView=true,toggleZealView=true,toggleFree1View=true,toggleFree2View=true; int panDelay=0; // Zeal toggle-cam slots + pan
   bool recastTimers=false,recastLeftAlign=false,buffClickThru=false; // Zeal ui_buff
   bool zealInput=true; // Zeal UseZealInput (native chat box enhancements)
+  bool buffPanel=false; // Gusto custom buff panel (opt-in; native timers default)
 } cfg;
 hud::MinimapGesture mapGesture;
 bool menu = false, fullMap = false, dragging = false, dragMoved = false,
@@ -475,7 +476,7 @@ void Save() {
   put(L"Y", cfg.y);
   put(L"Scale", cfg.scale);
   put(L"Smoothing", cfg.smoothing);
-  put(L"Fov", cfg.fov); put(L"SensX",cfg.sensX); put(L"SensY",cfg.sensY); put(L"Sens3X",cfg.sens3X); put(L"Sens3Y",cfg.sens3Y); put(L"OldSens",cfg.useOldSens); put(L"CamLock",cfg.camLock); put(L"SelfClickThru",cfg.selfClickThru); put(L"PlayerClickThru",cfg.playerClickThru); put(L"LeftClickCon",cfg.leftClickCon); put(L"DampenLev",cfg.dampenLev); put(L"ToggleOverheadView",cfg.toggleOverheadView); put(L"ToggleZealView",cfg.toggleZealView); put(L"ToggleFree1View",cfg.toggleFree1View); put(L"ToggleFree2View",cfg.toggleFree2View); put(L"PanDelay",cfg.panDelay); put(L"RecastTimers",cfg.recastTimers); put(L"RecastTimersLeftAlign",cfg.recastLeftAlign); put(L"BuffClickThru",cfg.buffClickThru); put(L"ZealInput",cfg.zealInput);
+  put(L"Fov", cfg.fov); put(L"SensX",cfg.sensX); put(L"SensY",cfg.sensY); put(L"Sens3X",cfg.sens3X); put(L"Sens3Y",cfg.sens3Y); put(L"OldSens",cfg.useOldSens); put(L"CamLock",cfg.camLock); put(L"SelfClickThru",cfg.selfClickThru); put(L"PlayerClickThru",cfg.playerClickThru); put(L"LeftClickCon",cfg.leftClickCon); put(L"DampenLev",cfg.dampenLev); put(L"ToggleOverheadView",cfg.toggleOverheadView); put(L"ToggleZealView",cfg.toggleZealView); put(L"ToggleFree1View",cfg.toggleFree1View); put(L"ToggleFree2View",cfg.toggleFree2View); put(L"PanDelay",cfg.panDelay); put(L"RecastTimers",cfg.recastTimers); put(L"RecastTimersLeftAlign",cfg.recastLeftAlign); put(L"BuffClickThru",cfg.buffClickThru); put(L"ZealInput",cfg.zealInput); put(L"BuffPanel",cfg.buffPanel);
   put(L"MaxZoom", cfg.maxZoom);
   section.push_back(L'\0');
   if (!WritePrivateProfileSectionW(L"GustoHUD",section.c_str(),settingsPath.c_str()))
@@ -714,7 +715,7 @@ void Load() {
   cfg.leftClickCon=get(L"LeftClickCon",0)!=0; cfg.dampenLev=get(L"DampenLev",0)!=0; cfg.toggleOverheadView=get(L"ToggleOverheadView",1)!=0; cfg.toggleZealView=get(L"ToggleZealView",1)!=0;
   cfg.toggleFree1View=get(L"ToggleFree1View",1)!=0; cfg.toggleFree2View=get(L"ToggleFree2View",1)!=0;
   cfg.panDelay=std::clamp(get(L"PanDelay",0),0,5000); cfg.recastTimers=get(L"RecastTimers",0)!=0; cfg.recastLeftAlign=get(L"RecastTimersLeftAlign",0)!=0;
-  cfg.buffClickThru=get(L"BuffClickThru",0)!=0; cfg.zealInput=get(L"ZealInput",1)!=0;
+  cfg.buffClickThru=get(L"BuffClickThru",0)!=0; cfg.zealInput=get(L"ZealInput",1)!=0; cfg.buffPanel=get(L"BuffPanel",0)!=0;
 }
 void UpdateZoom() {
   // Quarm/Zeal has no RoF2 max-zoom constant to patch: Zeal clamps zoom
@@ -1618,6 +1619,7 @@ void Action(int a) {
   case 272: cfg.buffClickThru=!cfg.buffClickThru; break;
   case 273: cfg.zealInput=!cfg.zealInput; break;
   case 185: cfg.buffTimers=!cfg.buffTimers;break;
+  case 274: cfg.buffPanel=!cfg.buffPanel; break;
   case 186: cfg.tickBar=!cfg.tickBar;break;
   case 178: cfg.mapWindowed=!cfg.mapWindowed;break;
   case 179: cfg.mapFrame=!cfg.mapFrame;break;
@@ -2536,7 +2538,7 @@ void RefreshHudSpawns(ULONGLONG now) {
             }
           }
         }
-        if(cfg.buffTimers&&localPc)CaptureBuffs(localPc);
+        if(cfg.buffPanel&&localPc)CaptureBuffs(localPc);
       }
       hud::HealthSample h{reinterpret_cast<std::uintptr_t>(spawn),e.hp,e.hpMax,
         e.type==0,e.owner!=0,e.id==localId};
@@ -3388,6 +3390,7 @@ void DrawMenu(const D3DVIEWPORT8 &view) {
     adjust("Big hit threshold: "+std::to_string(cfg.bigHit),22,23);
     adjust("Floating text size: "+std::to_string(int(hud::FloatTextScales[std::clamp(cfg.floatSizeIdx,0,4)]*100+.5f))+"%",183,184);
     row("Buff timers",cfg.buffTimers,185);
+    row("Custom buff panel",cfg.buffPanel,274);
     row("Spell recast timers",cfg.recastTimers,270);
     row("Recast timers left-aligned",cfg.recastLeftAlign,271);
     row("Buff window click-through",cfg.buffClickThru,272);
@@ -4157,7 +4160,7 @@ void DrawTriggers(const D3DVIEWPORT8& view) {
 // Shortest remaining first, urgency colors (red <1m, gold <5m).
 void DrawBuffTimers(const D3DVIEWPORT8& view) {
   (void)view;
-  if(!cfg.buffTimers)return;
+  if(!cfg.buffPanel)return;
   const float s=cfg.scale;
   const auto& names=SpellNames();
   auto spellLabel=[&](int spellId){
@@ -5984,7 +5987,21 @@ int __fastcall BuffRefreshHook(void* self,void* unused){
     int ticks=0;if(!ZealBuffSlotInfo(ci,slot,ticks))continue;
     void* btn=nullptr;if(!Read(self,0x17C+std::size_t(i)*4,btn)||!btn)continue;
     if(!ZealCxPtr(btn))continue;
-    ZealCxAppend(static_cast<BYTE*>(btn)+0x64,(" "+ZealShortTickTime(ticks)).c_str());
+    { // Idempotent append: strip any previous " <n>[hms]" suffix first so
+      // repeated refreshes do not accumulate garbled duplicate times.
+      std::string base=ZealCxText(btn);
+      for(int k=0;k<4;++k){
+        const auto pos=base.rfind(' ');
+        if(pos==std::string::npos||pos+1>=base.size())break;
+        const std::string tail=base.substr(pos+1);
+        if(tail.size()<2||(tail.back()!='h'&&tail.back()!='m'&&tail.back()!='s'))break;
+        bool digits=true;
+        for(std::size_t i=0;i+1<tail.size();++i)if(!std::isdigit(static_cast<unsigned char>(tail[i])))digits=false;
+        if(!digits)break;
+        base=base.substr(0,pos);
+      }
+      ZealCxSet(static_cast<BYTE*>(btn)+0x64,(base+" "+ZealShortTickTime(ticks)).c_str());
+    }
   }
   return result;
 }
