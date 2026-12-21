@@ -16,6 +16,8 @@
 #include "gusto/client/rof2/hud_external_map.hpp"
 #include "gusto/client/rof2/nameplate_hooks.hpp"
 #include "gusto/client/rof2/tag_hooks.hpp"
+#include "gusto/client/rof2/tag_state.hpp"
+#include "gusto/client/rof2/tag_arrows.hpp"
 #include "gusto/client/rof2/initialization.hpp"
 #include <algorithm>
 #include <array>
@@ -271,6 +273,7 @@ Point smoothPos{}, smoothAngles{};
 ULONGLONG cameraTick = 0;
 void ZealSynchronizeLev();
 float g_barCamExtra = 0; // camera-distance bar-range extension (status diag)
+std::unique_ptr<TagArrows> g_tagArrows; // Zeal tag shapes renderer (lazy, released on reset)
 std::uint32_t localId = 0, petId = 0;
 constexpr addresses::Global EverQuest{0xe67ccc,
                                       addresses::Storage::PointerStorage};
@@ -2883,13 +2886,39 @@ void DrawOverheadBars(void *render,const D3DVIEWPORT8& view,const PlayerSnapshot
 // nameplate sprite where stacked lines overlap the name.
 void DrawTagTexts(void* render,const D3DVIEWPORT8& view){
   const auto& texts=TagTextsCached();
-  if(texts.empty())return;
+  static thread_local std::unordered_map<void*,std::uint32_t> cachedColors;
+  static ULONGLONG colorsCachedAt=0;
+  const auto nowMs=GetTickCount64();
+  if(nowMs-colorsCachedAt>=16){cachedColors=GetSpawnTagColors();colorsCachedAt=nowMs;}
+  const bool modelsOn=GetTagDisplayOptions().models;
+  if(texts.empty()&&(!modelsOn||cachedColors.empty()))return;
   D3DMATRIX vp{};
   vp=g_viewProj; if(!g_viewProjValid)return;
+  auto* device=static_cast<IDirect3DDevice8*>(render);
+  if(modelsOn&&device&&!g_tagArrows)g_tagArrows=std::make_unique<TagArrows>(*device);
+  // Self raw position (Y,X order) for Zeal bearing computation.
+  float selfRawA=0,selfRawB=0;bool haveSelf=false;
+  for(const auto& e:hudSpawns)if(e.id==localId){selfRawA=e.position.y;selfRawB=e.position.x;haveSelf=true;break;}
   for(const auto& e:hudSpawns){
-    if(e.type!=1)continue;
-    const auto it=texts.find(e.actor);
-    if(it==texts.end())continue;
+    const auto textIt=texts.find(e.actor);
+    const auto colorIt=cachedColors.find(e.actor);
+    if(textIt==texts.end()&&colorIt==cachedColors.end())continue;
+    if(modelsOn&&colorIt!=cachedColors.end()&&g_tagArrows){
+      Point wp{};float wh=0;
+      if(WorldPosition(e.object,wp,wh)){
+        const std::uint32_t entryColor=colorIt->second;
+        const auto shape=entryColor==TagPaw?TagArrows::Shape::Paw
+                         :entryColor==TagStop?TagArrows::Shape::Octagon
+                                              :TagArrows::Shape::Arrow;
+        const std::uint32_t argb=entryColor==TagNameplate?GetNameplateTagColor(e.object):entryColor;
+        float bearing=0;
+        if(shape!=TagArrows::Shape::Arrow&&haveSelf)
+          bearing=std::atan2(wp.x-selfRawA,wp.y-selfRawB); // Zeal get_bearing (raw coords)
+        wp.z+=kTagIconBaseOffset+(textIt!=texts.end()?2.f:0.f);
+        g_tagArrows->QueueTagShape(wp,argb,shape,bearing);
+      }
+    }
+    if(textIt==texts.end()||e.type!=1)continue;
     ActorFields actorFields;
     if(!ReadActorFields(e.object,actorFields))continue;
     float x=0,y=0,depth=0;
@@ -2897,8 +2926,9 @@ void DrawTagTexts(void* render,const D3DVIEWPORT8& view){
     // Depth-test tag text like NPC bars so it is occluded by meshes and
     // walls instead of drawing over geometry.
     canvas.Depth(true,depth);
-    canvas.Text(x,y+4.f*cfg.scale,it->second,0xffffffffu,2,cfg.scale,true);
+    canvas.Text(x,y+4.f*cfg.scale,textIt->second,0xffffffffu,2,cfg.scale,true);
   }
+  if(modelsOn&&g_tagArrows)g_tagArrows->FlushQueueToScreen();
   canvas.Depth(false);
 }
 void LoadMap(const std::string &name) {
@@ -6441,13 +6471,13 @@ bool CachedZoneSnapshot(ZoneSnapshot& out){
   valid=true;cachedAt=now;out=cached;
   return true;
 }
-void DrawHudWorldBars(IDirect3DDevice8* device){
+void DrawHudWorldBars(IDirect3DDevice8* device,DWORD saved=0){
   if(!InGame()||!device)return;
   Guard guard;
   auto state=GetClientState();PlayerSnapshot player;
   if(!state||!CachedPlayerSnapshot(player)||!player.positionValid)return;
   { std::uint16_t sid=0; if(Read(state->GetLocalPlayer(),0x94,sid)) localId=sid; } // Entity SpawnId
-  if(!cfg.hpBars && !cfg.manaBars && !cfg.staminaBars && TagTextsCached().empty())return;
+  if(!cfg.hpBars && !cfg.manaBars && !cfg.staminaBars && TagTextsCached().empty() && GetSpawnTagIconHeights().empty())return;
   RefreshHudSpawns(GetTickCount64());
   D3DVIEWPORT8 view{};
   if(SUCCEEDED(device->GetViewport(&view))){
@@ -6456,7 +6486,7 @@ void DrawHudWorldBars(IDirect3DDevice8* device){
 }
 // Quarm frame: called from the EndScene detour after the original EndScene
 // (Zeal pattern). Owns the scene bracket + one state capture for both
-// passes; DrawTagModels is skipped until the stage-4 nameplate rework.
+// passes; tag 3D models draw in the world pass with this saved token.
 void DrawHudWorldBars(IDirect3DDevice8* device);
 void DrawHudOverlay(IDirect3DDevice8 *device, void *render);
 void DrawHudQuarmWorldPass(IDirect3DDevice8* device) {
@@ -6481,7 +6511,7 @@ void DrawHudQuarmWorldPass(IDirect3DDevice8* device) {
     if (camInfo) Read(camInfo, 0x08, camera);
     DrawLifeEffects(device, g_viewProj, camera, GetTickCount64(), saved);
   }
-  DrawHudWorldBars(device);
+  DrawHudWorldBars(device,saved);
   DrawChatBubbles(device, view);
   canvas.Flush();
   device->ApplyStateBlock(saved);
@@ -6510,6 +6540,7 @@ void DrawHudQuarmOverlayPass(IDirect3DDevice8* device) {
 }
 void HudOnDeviceReset() {
   ReleaseRingTextures(); // DEFAULT-pool ring textures cannot survive Reset
+  g_tagArrows.reset(); // Zeal TagArrows buffers are DEFAULT-pool too
 }
 int ClassifyAdvChannel(std::string_view raw) {
   std::string low;

@@ -21,6 +21,7 @@ using TagSendCommand = void (*)(void *context, const char *command);
 bool HandleTagCommand(std::string_view command, void *context,
                       TagSendCommand send, std::string &reply);
 void TickTags();
+void DrawTagModels(DWORD outerSaved = 0); // 3D tag shapes (world pass)
 bool InjectLocalChatLine(const char* text, int color);
 bool InjectLocalChatLine(const char* text, int color);
 std::string GetActorTagText(void *actor);
@@ -32,4 +33,6 @@ float SpawnTagIconHeight(void *actor);
 std::unordered_map<void *, std::string> GetSpawnTagTexts();
 // Tag icon heights keyed by actor (same conditions as above).
 std::unordered_map<void *, float> GetSpawnTagIconHeights();
+// Tag colors keyed by actor (TagOff entries excluded), for 3D tag shapes.
+std::unordered_map<void *, std::uint32_t> GetSpawnTagColors();
 } // namespace gusto::client::rof2

@@ -39,6 +39,7 @@ add_library(gusto SHARED
     src/client/rof2/tag_hooks.cpp
     src/client/rof2/tag_state.cpp
     src/client/rof2/tag_models.cpp
+    src/client/rof2/tag_arrows.cpp
     src/client/rof2/hud_model.cpp
     src/client/rof2/life_fx_model.cpp
     src/client/rof2/life_fx.cpp
@@ -112,6 +113,7 @@ add_executable(gusto_safety_tests
     src/client/rof2/tag_hooks.cpp
     src/client/rof2/tag_state.cpp
     src/client/rof2/tag_models.cpp
+    src/client/rof2/tag_arrows.cpp
     src/client/rof2/hud_model.cpp
     src/client/rof2/life_fx_model.cpp
     src/client/rof2/life_fx.cpp

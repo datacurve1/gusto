@@ -56,7 +56,6 @@ buff click-through (`ui_buff.cpp`).
 
 Not yet Zeal-aligned (backlog, in rough priority order):
 
-- Tag 3D arrows/icons (Zeal `tag_arrows.cpp`); tag text works.
 - Native chat-box enhancements (Zeal `chat.cpp` input handling:
   tab-completion/clipboard in the native box); Gusto Chat input works.
 

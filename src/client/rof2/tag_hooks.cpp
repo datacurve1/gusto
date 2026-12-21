@@ -26,6 +26,7 @@
 #include <vector>
 
 namespace gusto::client::rof2 {
+extern IDirect3DDevice8* g_dxDevice; // defined in hook_utils.cpp, set by render hooks
 namespace {
 // May 10 2013 RoF2: eqlib emu-rof2 offsets; graphics corrections verified
 // against EQGraphicsDX9.dll. See docs/tagging.md for provenance and byte
@@ -480,27 +481,10 @@ void __fastcall GameStateHook(void *self, void *, int state) {
 // The getter at graphics + 0x54560 returns actor + 0x114. Unlike the
 // gameplay Y/X fields, these are the coordinates consumed by the renderer.
 bool ActorPosition(void *actor, float (&position)[3]) {
-  // Cache the validated getter address: GetModuleHandleA + signature check
-  // per tag per frame is wasteful, and EQGraphicsDX9 stays loaded.
-  static std::uintptr_t getter = 0;
-  if (!getter) {
-    const auto graphics = GetModuleHandleA("EQGraphicsDX9.dll");
-    if (!graphics)
-      return false;
-    const auto candidate =
-        reinterpret_cast<std::uintptr_t>(graphics) + 0x54560;
-    constexpr BYTE expected[] = {0x8d, 0x81, 0x14, 0x01, 0, 0, 0xc3};
-    if (!Readable(reinterpret_cast<void *>(candidate), sizeof(expected)) ||
-        std::memcmp(reinterpret_cast<void *>(candidate), expected,
-                    sizeof(expected)))
-      return false;
-    getter = candidate;
-  }
-  void *table = nullptr;
-  void *function = nullptr;
-  if (!Read(actor, 0, table) || !Read(table, 0x7c, function) ||
-      reinterpret_cast<std::uintptr_t>(function) != getter ||
-      !Read(actor, 0x114, position))
+  // Quarm: ActorInfo->DagHeadPoint (+0x288) -> GAMEDAGINFO.Position (+0x7C),
+  // raw Vec3 order (the same source hud_overlay projects heads from).
+  void *dag = nullptr;
+  if (!actor || !Read(actor, 0x288, dag) || !dag || !Read(dag, 0x7c, position))
     return false;
   return std::all_of(std::begin(position), std::end(position),
                      [](float f) { return std::isfinite(f); });
@@ -514,13 +498,25 @@ void DrawTagModels(DWORD outerSaved = 0) {
     renderStage = "no tags";
     return;
   }
-  IDirect3DDevice8 *device = nullptr;
+  IDirect3DDevice8 *device = g_dxDevice;
   D3DMATRIX viewProjection{};
-  if (!Read(hookedRender, DeviceOffset, device) || !device ||
-      !Readable(device, sizeof(void *)) ||
-      !Read(hookedRender, 0x16c0, viewProjection)) {
-    RenderFailure("device/matrix read", E_POINTER);
+  if (!device) {
+    RenderFailure("device unavailable", E_POINTER);
     return;
+  }
+  { // Quarm: live VIEW/PROJECTION transforms (no stored VP matrix like RoF2)
+    D3DMATRIX view{}, projection{};
+    if (FAILED(device->GetTransform(D3DTS_VIEW, &view)) ||
+        FAILED(device->GetTransform(D3DTS_PROJECTION, &projection))) {
+      RenderFailure("camera transform unavailable", E_FAIL);
+      return;
+    }
+    for (int i = 0; i < 4; ++i)
+      for (int j = 0; j < 4; ++j) {
+        float sum = 0;
+        for (int k = 0; k < 4; ++k) sum += view.m[i][k] * projection.m[k][j];
+        viewProjection.m[i][j] = sum;
+      }
   }
   HRESULT result = device->TestCooperativeLevel();
   if (FAILED(result)) {
@@ -615,8 +611,8 @@ void DrawTagModels(DWORD outerSaved = 0) {
     auto transform = identity;
     if (shape != TagModels::Shape::Arrow && havePlayer &&
         ActorPosition(player.actor, playerPosition)) {
-      const float angle = std::atan2(playerPosition[0] - position[0],
-                                     playerPosition[1] - position[1]);
+      const float angle = std::atan2(position[0] - playerPosition[0],
+                                     position[1] - playerPosition[1]); // Zeal get_bearing
       transform.m[0][0] = std::cos(angle);
       transform.m[0][1] = -std::sin(angle);
       transform.m[1][0] = std::sin(angle);
@@ -624,7 +620,7 @@ void DrawTagModels(DWORD outerSaved = 0) {
     }
     transform.m[3][0] = position[0];
     transform.m[3][1] = position[1];
-    transform.m[3][2] = position[2] + spawn.height + kTagIconBaseOffset;
+    transform.m[3][2] = position[2] + kTagIconBaseOffset; // DagHeadPoint is head-top already
     float clip[4]{};
     for (int c = 0; c < 4; ++c)
       clip[c] = transform.m[3][0] * viewProjection.m[0][c] +
@@ -803,6 +799,20 @@ std::unordered_map<void *, float> GetSpawnTagIconHeights() {
       result.emplace(spawn.actor, entry.color == TagPaw    ? 2.3f
                                               : entry.color == TagStop ? 2.5f
                                                                        : 4.f);
+  }
+  return result;
+}
+std::unordered_map<void *, std::uint32_t> GetSpawnTagColors() {
+  std::unordered_map<void *, std::uint32_t> result;
+  if (!ready.load())
+    return result;
+  for (const auto &[id, entry] : Entries()) {
+    if (entry.color == TagOff)
+      continue;
+    Spawn spawn;
+    if (Lookup(id, spawn) && spawn.actor &&
+        entry.name == NormalizeTagName(spawn.name))
+      result.emplace(spawn.actor, entry.color);
   }
   return result;
 }
