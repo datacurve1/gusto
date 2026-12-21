@@ -5240,7 +5240,7 @@ void DrawHudWorldBars(IDirect3DDevice8* device){
   RefreshHudSpawns(GetTickCount64());
   D3DVIEWPORT8 view{};
   if(SUCCEEDED(device->GetViewport(&view))){
-    DrawOverheadBars(nullptr,view,player,1);DrawTagTexts(nullptr,view);DrawTargetRing(nullptr,view,player);
+    DrawOverheadBars(device,view,player,1);DrawTagTexts(device,view);DrawTargetRing(device,view,player);
   }
 }
 // Quarm frame: called from the EndScene detour after the original EndScene
@@ -5248,18 +5248,26 @@ void DrawHudWorldBars(IDirect3DDevice8* device){
 // passes; DrawTagModels is skipped until the stage-4 nameplate rework.
 void DrawHudWorldBars(IDirect3DDevice8* device);
 void DrawHudOverlay(IDirect3DDevice8 *device, void *render);
+int g_framesSinceReset = 1000; // temporary fullscreen-crash diagnostic
+void QuarmStageLog(const char* stage) {
+  if (g_framesSinceReset > 3) return;
+  std::ofstream out(SpellGameDirectory() / L"gusto-quarm-debug.log", std::ios::app);
+  if (out) out << "stage " << stage << " framesSinceReset=" << g_framesSinceReset << "\n";
+}
+bool g_quarmSceneOpen = false; // frame leaves the scene open for Present; Reset must close it first
 void DrawHudQuarmFrame(IDirect3DDevice8* device) {
+  QuarmStageLog("frame-enter");
   if (!device || !InGame()) return;
-  if (FAILED(device->BeginScene())) return; // device lost/not ready: skip this frame
+  // Called from the BeginScene hook: the game has just begun the scene.
   DWORD saved = CaptureDeviceStateBlock(device);
-  if (!saved) { device->EndScene(); return; }
+  if (!saved) return;
   D3DVIEWPORT8 view{};
   if (FAILED(device->GetViewport(&view)) || !canvas.Init(device)) {
     device->ApplyStateBlock(saved);
-    device->EndScene();
     return;
   }
   g_viewProjValid = ReadViewProj(device, g_viewProj);
+  QuarmStageLog("after-capture-init");
   canvas.circleSegments = Tuning().circleSegments;
   canvas.Begin();
   { // life effects first (world pass), camera from CameraInfo (+0x08)
@@ -5269,13 +5277,17 @@ void DrawHudQuarmFrame(IDirect3DDevice8* device) {
       Read(reinterpret_cast<void*>(varAddr), 0, camInfo);
     if (camInfo) Read(camInfo, 0x08, camera);
     DrawLifeEffects(device, g_viewProj, camera, GetTickCount64(), saved);
+  QuarmStageLog("after-life");
   }
   DrawHudWorldBars(device);
+  QuarmStageLog("after-world");
   canvas.Flush();
-  DrawHudOverlay(device, nullptr);
+  DrawHudOverlay(device, device);
   canvas.Flush();
   device->ApplyStateBlock(saved);
-  device->EndScene();
+  QuarmStageLog("after-apply");
+  // No EndScene here: we draw inside the game's scene (BeginScene hook).
+  if (g_framesSinceReset < 1000) ++g_framesSinceReset;
 }
 void HudOnDeviceReset() {
   ReleaseRingTextures(); // DEFAULT-pool ring textures cannot survive Reset

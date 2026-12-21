@@ -20,6 +20,8 @@
 #include <chrono>
 #include <limits>
 #include <thread>
+#include <filesystem>
+#include <fstream>
 #include <vector>
 
 namespace gusto::client::rof2 {
@@ -1043,34 +1045,88 @@ bool InjectLocalChatLine(const char* text, int color) {
 // across device recreation (same vtable); the handler adopts whichever
 // device calls it.
 IDirect3DDevice8* g_dxDevice = nullptr;
+extern bool g_quarmSceneOpen; // hud_overlay.cpp: frame left the scene open for Present
 using QuarmEndSceneFn = HRESULT(__stdcall*)(IDirect3DDevice8*);
-using QuarmResetFn = HRESULT(__stdcall*)(IDirect3DDevice8*, D3DPRESENT_PARAMETERS*);
-QuarmEndSceneFn g_origEndScene = nullptr;
-QuarmResetFn g_origReset = nullptr;
+QuarmEndSceneFn g_origEndScene = nullptr; // retained for the pre-Reset scene close (unused while BeginScene-hooked)
+void* g_origResetRaw = nullptr; // original Reset fn (called via asm thiscall)
 bool g_quarmRenderHooked = false;
 
-HRESULT __stdcall QuarmEndScene(IDirect3DDevice8* device) {
-  // DrawHudQuarmFrame ends its own scene, which re-enters this hook:
-  // pass straight through on re-entry instead of recursing (Zeal avoids
-  // this by never ending the scene inside callbacks).
-  static thread_local bool inFrame = false;
-  if (inFrame)
-    return g_origEndScene ? g_origEndScene(device) : D3D_OK;
-  HRESULT hr = g_origEndScene ? g_origEndScene(device) : D3D_OK;
-  if (device) {
+using QuarmBeginSceneFn = HRESULT(__stdcall*)(IDirect3DDevice8*);
+QuarmBeginSceneFn g_origBeginScene = nullptr;
+HRESULT __stdcall QuarmBeginScene(IDirect3DDevice8* device) {
+  // Draw inside the game's scene (after its BeginScene): no extra
+  // Begin/End bracketing of our own, which this wrapper mishandles
+  // around Reset/mode changes.
+  HRESULT hr = g_origBeginScene ? g_origBeginScene(device) : D3D_OK;
+  if (SUCCEEDED(hr) && device) {
     g_dxDevice = device;
-    inFrame = true;
     DrawHudQuarmFrame(device);
-    inFrame = false;
   }
   return hr;
 }
-HRESULT __stdcall QuarmReset(IDirect3DDevice8* device, D3DPRESENT_PARAMETERS* params) {
+extern int g_framesSinceReset; // hud_overlay.cpp (temporary diagnostic)
+extern bool g_quarmSceneOpen; // hud_overlay.cpp: frame left the scene open for Present
+void QuarmDebugLog(const char* stage) { // temporary fullscreen-crash diagnostic
+  wchar_t buf[32768]{};
+  if (!GetModuleFileNameW(module, buf, 32768)) return;
+  std::ofstream out(std::filesystem::path(buf).parent_path() / L"gusto-quarm-debug.log", std::ios::app);
+  if (out) out << "stage " << stage << "\n";
+}
+HRESULT CallOrigEndScene(IDirect3DDevice8* device) {
+  // Original EndScene is __thiscall (ECX=device, no stack args); our
+  // stdcall-typed pointer must not rely on ECX surviving prior calls.
+  if (!g_origEndScene) return D3DERR_INVALIDCALL;
+  HRESULT hr = E_FAIL;
+  __asm__ volatile(
+      "mov %[d], %%ecx\n\t"
+      "call *%[f]"
+      : "=a"(hr)
+      : [d]"r"(device), [f]"r"((void*)g_origEndScene)
+      : "ecx", "memory");
+  return hr;
+}
+HRESULT CallOrigReset(IDirect3DDevice8* device, D3DPRESENT_PARAMETERS* params) {
+  // Original Reset is __thiscall (ECX=device, params on stack).
+  if (!g_origResetRaw) return D3DERR_INVALIDCALL;
+  HRESULT hr = E_FAIL;
+  __asm__ volatile(
+      "push %[p]\n\t"
+      "mov %[d], %%ecx\n\t"
+      "call *%[f]\n\t"
+      "add $4, %%esp"
+      : "=a"(hr)
+      : [d]"r"(device), [p]"r"(params), [f]"r"(g_origResetRaw)
+      : "ecx", "memory");
+  return hr;
+}
+HRESULT __fastcall QuarmResetImpl(IDirect3DDevice8* device, D3DPRESENT_PARAMETERS* params) {
+  g_framesSinceReset = 0;
+  QuarmDebugLog("reset-enter");
   // D3D8 state-block tokens do not survive Reset: delete the cached token
   // (and DEFAULT-pool ring textures) before the original Reset runs.
   ReleaseCachedStateBlock();
   HudOnDeviceReset();
-  return g_origReset ? g_origReset(device, params) : D3DERR_INVALIDCALL;
+  QuarmDebugLog("reset-after-release");
+  if (g_quarmSceneOpen && g_origEndScene) {
+    CallOrigEndScene(device); // close our left-open scene so Reset can succeed
+    g_quarmSceneOpen = false;
+    QuarmDebugLog("reset-closed-scene");
+  }
+  HRESULT hr = CallOrigReset(device, params);
+  { char msg[64]{}; std::snprintf(msg, sizeof(msg), "reset-orig-done hr=0x%08lx", (unsigned long)hr); QuarmDebugLog(msg); }
+  return hr;
+}
+// Reset arrives __thiscall (ECX=device, params on stack), unlike EndScene's
+// stack-arg layout on this wrapper. Forward ECX (fastcall arg1) and the
+// stack param (fastcall arg2 via EDX) into the impl, then clean the
+// caller's stack arg (ret $4) to stay balanced.
+void* g_resetImplPtr __asm__("gusto_quarm_reset_impl") =
+    reinterpret_cast<void*>(&QuarmResetImpl);
+__attribute__((naked)) HRESULT __stdcall QuarmResetThunk() {
+  __asm__ volatile(
+      "mov 4(%esp), %edx\n\t"
+      "call *gusto_quarm_reset_impl\n\t"
+      "ret $4");
 }
 bool PatchVtableSlot(void** slot, void* fn, void** orig) {
   DWORD oldProtect = 0;
@@ -1090,10 +1146,14 @@ void QuarmRenderPoll() {
       if (vtable) {
         void* origEnd = nullptr;
         void* origReset = nullptr;
-        if (PatchVtableSlot(&vtable[35], reinterpret_cast<void*>(&QuarmEndScene), &origEnd) &&
-            PatchVtableSlot(&vtable[14], reinterpret_cast<void*>(&QuarmReset), &origReset)) {
-          g_origEndScene = reinterpret_cast<QuarmEndSceneFn>(origEnd);
-          g_origReset = reinterpret_cast<QuarmResetFn>(origReset);
+        // NOTE: no Reset vtable hook (slot 14 intentionally unpatched):
+        // forwarding Reset through our handler returns DEVICELOST on this
+        // wrapper (its Reset is thiscall on a different object than the
+        // stack-arg device). Pre-reset releases happen in HudWndProc on
+        // WM_WINDOWPOSCHANGING/Alt+Enter, before the game's own Reset.
+        if (PatchVtableSlot(&vtable[34], reinterpret_cast<void*>(&QuarmBeginScene), &origEnd)) {
+          g_origBeginScene = reinterpret_cast<QuarmBeginSceneFn>(origEnd);
+          g_origResetRaw = origReset;
           g_dxDevice = dev;
           g_quarmRenderHooked = true;
           renderStage = "quarm render hooked";
