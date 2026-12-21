@@ -11,6 +11,7 @@
 #include <cstring>
 #include <cmath>
 #include <sstream>
+#include <cstdlib>
 #include <unordered_map>
 #include <unordered_set>
 namespace gusto::client::rof2 {
@@ -34,25 +35,35 @@ std::string Utf8(std::string_view text){
 std::string Name(const void* ptr,std::size_t off){std::array<char,64> text{};if(!Read(ptr,off,text))return {};text.back()=0;return Utf8(text.data());}
 std::optional<PipeEntity> Entity(void* ptr){
  PipeEntity e;
- // One bulk copy covers every field (through cls at +0xeb8); fall back
- // to per-field reads if the object is truncated at a page boundary.
- std::array<BYTE,0xEC0> bytes{};
+ // Quarm Entity (Zeal game_structures.h): magic +0x00, Name +0x01 (30),
+ // ZoneId +0x44, Position Vec3 +0x48 (memory order Y,X — Zeal pipe dumps
+ // raw Position.x/y, kept here for consumer compatibility), Heading
+ // +0x54 (already 0..512), SpawnId WORD +0x94, HpMax +0x98, HpCurrent
+ // +0x9C, Type +0xA8, Class +0xA9, Race WORD +0xAA, Level +0xAD.
+ // One bulk copy covers every field; fall back to per-field reads if
+ // the object is truncated at a page boundary.
+ std::array<BYTE,0x160> bytes{};
  if(Read(ptr,0,bytes)){
+  if(bytes[0]!=0x03)return {}; // Zeal StructType validity check
   auto field=[&]<class T>(std::size_t off,T& v){std::memcpy(&v,bytes.data()+off,sizeof(v));};
-  field(0x148,e.id);if(!e.id)return {};
-  char text[64]{};std::memcpy(text,bytes.data()+0xa4,sizeof(text));text[63]='\0';e.name=Utf8(text);
-  field(0x2e4,e.hp);field(0x2dc,e.maxHP);
-  BYTE byte=0;field(0x250,byte);e.level=byte;field(0x125,byte);e.type=byte;field(0xeb8,byte);e.cls=byte;
-  field(0xeb4,e.race);
-  field(0x68,e.x);field(0x64,e.y);field(0x6c,e.z);field(0x80,e.heading);
+  std::uint16_t id16=0,race16=0;
+  field(0x94,id16);if(!id16)return {};e.id=id16;
+  char text[31]{};std::memcpy(text,bytes.data()+0x01,sizeof(text)-1);e.name=Utf8(text);
+  field(0x9c,e.hp);field(0x98,e.maxHP);
+  BYTE byte=0;field(0xad,byte);e.level=byte;field(0xa8,byte);e.type=byte;field(0xa9,byte);e.cls=byte;
+  field(0xaa,race16);e.race=race16;
+  field(0x48,e.x);field(0x4c,e.y);field(0x50,e.z);field(0x54,e.heading);
   e.position=std::isfinite(e.x)&&std::isfinite(e.y)&&std::isfinite(e.z)&&std::isfinite(e.heading);
   return e;
  }
- if(!Read(ptr,0x148,e.id)||!e.id)return {};
- e.name=Name(ptr,0xa4);Read(ptr,0x2e4,e.hp);Read(ptr,0x2dc,e.maxHP);
- BYTE byte=0;if(Read(ptr,0x250,byte))e.level=byte;if(Read(ptr,0x125,byte))e.type=byte;
- if(Read(ptr,0xeb8,byte))e.cls=byte;Read(ptr,0xeb4,e.race);
- e.position=Read(ptr,0x68,e.x)&&Read(ptr,0x64,e.y)&&Read(ptr,0x6c,e.z)&&Read(ptr,0x80,e.heading)&&std::isfinite(e.x)&&std::isfinite(e.y)&&std::isfinite(e.z)&&std::isfinite(e.heading);
+ BYTE magic=0;std::uint16_t id16=0;
+ if(!Read(ptr,0,magic)||magic!=0x03||!Read(ptr,0x94,id16)||!id16)return {};
+ e.id=id16;
+ e.name=Name(ptr,0x01);Read(ptr,0x9c,e.hp);Read(ptr,0x98,e.maxHP);
+ BYTE byte=0;if(Read(ptr,0xad,byte))e.level=byte;if(Read(ptr,0xa8,byte))e.type=byte;
+ if(Read(ptr,0xa9,byte))e.cls=byte;
+ std::uint16_t race16=0;if(Read(ptr,0xaa,race16))e.race=race16;
+ e.position=Read(ptr,0x48,e.x)&&Read(ptr,0x4c,e.y)&&Read(ptr,0x50,e.z)&&Read(ptr,0x54,e.heading)&&std::isfinite(e.x)&&std::isfinite(e.y)&&std::isfinite(e.z)&&std::isfinite(e.heading);
  return e;
 }
 void Publish(PipeType type,const std::string& data){auto packet=PipeEnvelope(type,data,character);server.Publish(packet);if(options.zealAlias)zealServer.Publish(packet);}
@@ -61,51 +72,64 @@ void Snapshot(){
  if(!state || !state->GetZoneSnapshot(zone))return;
  auto self=Entity(state->GetLocalPlayer());if(!self)return;
  PipeSnapshot s;s.self=*self;s.zone=zone.zoneIdValid?zone.zoneId:0;character=s.self.name;
- BYTE attacking=0;Read(VA(0xddf618,0x83f9c),0x83f92,attacking);s.autoattack=attacking!=0;
- s.target=Entity(state->GetTarget());if(s.target){auto display=Name(state->GetTarget(),0xe4);if(!display.empty())s.target->name=display;}Read(state->GetLocalPlayer(),0x2b4,s.pet);
- if(s.pet==0xffffffffu)s.pet=0;
- void* group=nullptr;Read(Global(0xdd261c),0x31cc,group);
- for(int i=0;i<6;++i){void *member=nullptr,*spawn=nullptr;
-  if(Read(group,4+i*4,member)&&Read(member,0x28,spawn))if(auto e=Entity(spawn);e&&e->id!=s.self.id)s.group.push_back(*e);
- }
- ReadHudLocalResources(s.mana,s.maxMana,s.endurance,s.maxEndurance);
- std::vector<PipeRaidMember> roster;auto raid=VA(0xdd2690,0x3964);
- for(int i=0;i<72;++i){BYTE used=0;if(!Read(raid,0x218+i,used)||!used)continue;
-  std::size_t off=0x260+i*0x94;PipeRaidMember m;m.entity.name=Name(raid,off);if(m.entity.name.empty())continue;
-  BYTE level=0,cls=0,leader=0,groupLeader=0;
-  if(Read(raid,off+0x80,level))m.entity.level=level;if(Read(raid,off+0x81,cls))m.entity.cls=cls;
-  Read(raid,off+0x82,leader);Read(raid,off+0x83,groupLeader);Read(raid,off+0x88,m.group);
-  m.rank=leader?"Raid Leader":groupLeader?"Group Leader":"";roster.push_back(m);
- }
- // Resolve pet and raid members by walking only while a consumer needs a snapshot.
- // One bulk copy per spawn (next/id/name all lie in the first 0x498 bytes)
- // instead of a full Entity() read for every spawn in the zone.
- std::unordered_map<std::string_view,int> rosterByName;
- for(int i=0;i<int(roster.size());++i)rosterByName.emplace(roster[i].entity.name,i);
- std::vector<PipeEntity> matched(roster.size());
- std::vector<char> hasMatched(roster.size(),0);
- static thread_local std::unordered_set<void*> seen;seen.clear();
- void* spawn=nullptr;if(s.pet || !roster.empty())Read(Global(0xe641d0),8,spawn);
- while(spawn && seen.size()<8192){
-  if(!seen.insert(spawn).second)break;
-  std::array<BYTE,0x498> bytes{};
-  void* next=nullptr;
-  if(!Read(spawn,0,bytes)){if(!Read(spawn,8,next))break;spawn=next;continue;}
-  std::memcpy(&next,bytes.data()+8,sizeof(next));
-  std::uint32_t id=0;std::memcpy(&id,bytes.data()+0x148,sizeof(id));
-  if(id && s.pet && id==s.pet){if(auto e=Entity(spawn))s.petEntity=*e;}
-  if(id && !rosterByName.empty()){
-   const char* raw=reinterpret_cast<const char*>(bytes.data()+0xa4);
-   const char* nul=static_cast<const char*>(std::memchr(raw,'\0',64));
-   if(nul){
-    auto found=rosterByName.find(std::string_view(raw,std::size_t(nul-raw)));
-    if(found!=rosterByName.end() && !hasMatched[found->second]){
-     if(auto e=Entity(spawn)){matched[found->second]=*e;hasMatched[found->second]=1;}
-    }
+  BYTE attacking=0;Read(VA(0x7f6ffe,1),0,attacking);s.autoattack=attacking!=0; // Zeal is_autoattacking
+  s.target=Entity(state->GetTarget());
+  { // Zeal: ActorInfo->PetID (SHORT +0x1C2, -1 when no pet)
+   void* actorInfo=nullptr;std::int16_t petId=0;
+   if(Read(state->GetLocalPlayer(),0x84,actorInfo)&&actorInfo&&Read(actorInfo,0x1c2,petId)&&petId>0)s.pet=std::uint32_t(petId);
+  }
+  { // Zeal GroupInfo (direct 0x7912B0): EntityList +0x148, 5 members
+   auto* groupInfo=VA(0x7912b0,0x15c);
+   for(int i=0;i<5;++i){void* member=nullptr;
+    if(Read(groupInfo,0x148+i*4,member)&&member)if(auto e=Entity(member);e&&e->id!=s.self.id)s.group.push_back(*e);
    }
   }
-  spawn=next;
- }
+  ReadHudLocalResources(s.mana,s.maxMana,s.endurance,s.maxEndurance);
+  std::vector<PipeRaidMember> roster;auto* raid=VA(0x7914d0,0x3b10); // Zeal RaidInfo direct
+  int raidCount=0;if(raid)Read(raid,0x3acc,raidCount);raidCount=std::clamp(raidCount,0,72);
+  std::string raidLeader;if(raid)raidLeader=Name(raid,0x3ad0);
+  for(int i=0;i<raidCount;++i){
+   std::size_t off=0x48+std::size_t(i)*0xd0; // RaidMember stride 0xD0
+   PipeRaidMember m;m.entity.name=Name(raid,off);if(m.entity.name.empty())continue;
+   char levelText[8]{};if(Read(raid,off+0x40,levelText)){levelText[sizeof(levelText)-1]='\0';m.entity.level=std::atoi(levelText);}
+   std::uint16_t cls16=0;if(Read(raid,off+0xc8,cls16))m.entity.cls=cls16; // ClassValue
+   BYTE groupLeader=0;Read(raid,off+0xcb,groupLeader); // IsGroupLeader
+   std::uint32_t groupNumber=0xffffffffu;Read(raid,off+0xcc,groupNumber); // GroupNumber
+   m.group=groupNumber==0xffffffffu?-1:int(groupNumber);
+   m.rank=m.entity.name==raidLeader&&!raidLeader.empty()?"Raid Leader":groupLeader?"Group Leader":"";
+   roster.push_back(m);
+  }
+  // Resolve pet and raid members by walking only while a consumer needs a snapshot.
+  // One bulk copy per spawn (next/id/name all lie in the first 0x160 bytes)
+  // instead of a full Entity() read for every spawn in the zone.
+  std::unordered_map<std::string_view,int> rosterByName;
+  for(int i=0;i<int(roster.size());++i)rosterByName.emplace(roster[i].entity.name,i);
+  std::vector<PipeEntity> matched(roster.size());
+  std::vector<char> hasMatched(roster.size(),0);
+  static thread_local std::unordered_set<void*> seen;seen.clear();
+  void* spawn=nullptr;if(s.pet || !roster.empty())spawn=Global(0x7f9498); // EntListPtr var -> head
+  while(spawn && seen.size()<8192){
+   if(!seen.insert(spawn).second)break;
+   std::array<BYTE,0x160> bytes{};
+   void* next=nullptr;
+   if(!Read(spawn,0,bytes)){if(!Read(spawn,0x7c,next))break;spawn=next;continue;}
+   if(bytes[0]!=0x03)break; // Zeal StructType validity
+   std::memcpy(&next,bytes.data()+0x7c,sizeof(next)); // Entity.Next
+   std::uint16_t id16=0;std::memcpy(&id16,bytes.data()+0x94,sizeof(id16)); // SpawnId
+   const std::uint32_t id=id16;
+   if(id && s.pet && id==s.pet){if(auto e=Entity(spawn))s.petEntity=*e;}
+   if(id && !rosterByName.empty()){
+    const char* raw=reinterpret_cast<const char*>(bytes.data()+0x01);
+    const char* nul=static_cast<const char*>(std::memchr(raw,'\0',30));
+    if(nul){
+     auto found=rosterByName.find(std::string_view(raw,std::size_t(nul-raw)));
+     if(found!=rosterByName.end() && !hasMatched[found->second]){
+      if(auto e=Entity(spawn)){matched[found->second]=*e;hasMatched[found->second]=1;}
+     }
+    }
+   }
+   spawn=next;
+  }
  for(int i=0;i<int(roster.size());++i){auto& m=roster[i];if(hasMatched[i])m.entity=matched[i];s.raid.push_back(m);}
  for(const auto& [type,data]:BuildPipeMessages(s,options.verbose))Publish(static_cast<PipeType>(type),data);
 }
