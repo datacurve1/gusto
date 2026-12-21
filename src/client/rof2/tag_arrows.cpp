@@ -210,7 +210,19 @@ void TagArrows::RenderQueue() {
   render_state.store_and_modify({D3DRS_ZWRITEENABLE, TRUE});
   render_state.store_and_modify({D3DRS_LIGHTING, FALSE});
 
-  // Note: Not preserving shader, texture, source, or indices to avoid reference counting.
+  // Zeal does not preserve shader/texture/source here (its caller resets
+  // state), but Gusto's canvas batches draw after this flush in the same
+  // pass, so save and restore them (Get* addrefs are released below).
+  DWORD savedShader = 0;
+  IDirect3DBaseTexture8* savedTexture = nullptr;
+  IDirect3DVertexBuffer8* savedStream = nullptr;
+  UINT savedStride = 0;
+  IDirect3DIndexBuffer8* savedIndices = nullptr;
+  UINT savedBase = 0;
+  device.GetVertexShader(&savedShader);
+  device.GetTexture(0, &savedTexture);
+  device.GetStreamSource(0, &savedStream, &savedStride);
+  device.GetIndices(&savedIndices, &savedBase);
   device.SetVertexShader(ArrowVertex::kFvfCode);
   device.SetTexture(0, NULL);  // Ensure no texture is bound
   device.SetStreamSource(0, vertex_buffer, sizeof(ArrowVertex));
@@ -244,8 +256,13 @@ void TagArrows::RenderQueue() {
   }
 
   // Restore D3D state.
-  device.SetStreamSource(0, NULL, 0);  // Unbind vertex buffer.
-  device.SetIndices(NULL, 0);          // Ensure index_buffer is no longer bound.
+  device.SetStreamSource(0, savedStream, savedStride);
+  if (savedStream) savedStream->Release();
+  device.SetIndices(savedIndices, savedBase);
+  if (savedIndices) savedIndices->Release();
+  device.SetVertexShader(savedShader);
+  device.SetTexture(0, savedTexture);
+  if (savedTexture) savedTexture->Release();
   device.SetTransform(D3DTS_WORLD, reinterpret_cast<const D3DMATRIX*>(&originalWorldMatrix));
   render_state.restore_state();
 }
