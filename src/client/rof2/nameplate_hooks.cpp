@@ -653,7 +653,38 @@ namespace gusto::client::rof2
             void* self, void*, void* entity, int show)
         {
             TickTags();
-            return g_originalState ? g_originalState(self,nullptr,entity,show) : 0;
+            const int result = g_originalState ? g_originalState(self,nullptr,entity,show) : 0;
+            // Selected targets render as >>Name<< (Zeal target marker):
+            // rewrite the sprite text through ChangeDagStringSprite.
+            if (!entity || !show || !attackBrackets.load()) return result;
+            const auto* state = GetClientState();
+            if (!state || state->GetTarget() != entity) return result;
+            if (!IsReadableRange(entity, addresses::PlayerClientReferenceSize)) return result;
+            const auto* entityBytes = static_cast<const BYTE*>(entity);
+            void* actorInfo = nullptr;
+            if (!ReadValue(entityBytes + 0x84, actorInfo) || !actorInfo) return result;
+            void* dag = nullptr;
+            if (!ReadValue(static_cast<const BYTE*>(actorInfo) + 0x288, dag) || !dag) return result;
+            void* sprite = nullptr;
+            if (!ReadValue(static_cast<const BYTE*>(dag) + 0x8, sprite) || !sprite) return result;
+            std::uint32_t magic = 0;
+            if (!ReadValue(static_cast<const BYTE*>(sprite), magic) || magic != 0x51) return result;
+            int fontTexture = 0, worldStarted = 0;
+            if (!ReadValue(static_cast<const BYTE*>(self) + 0x2ca4, worldStarted) || !worldStarted) return result;
+            if (!ReadValue(static_cast<const BYTE*>(self) + 0x2e08, fontTexture) || !fontTexture) return result;
+            const char* curText = nullptr;
+            std::uint32_t curLen = 0;
+            if (!ReadValue(static_cast<const BYTE*>(sprite) + 0x18, curText) || !curText) return result;
+            if (!ReadValue(static_cast<const BYTE*>(sprite) + 0x1c, curLen)) return result;
+            std::size_t checkedLen = 0;
+            if (!ReadableStringLength(curText, 480, checkedLen) || checkedLen != curLen) return result;
+            const std::string bracketed = hud::AttackNameplate(std::string(curText, curLen), true);
+            if (bracketed == std::string_view(curText, curLen)) return result;
+            const auto changeAddr = ResolvePreferredVA(g_module, 0x4B0AA8, 1);
+            if (!changeAddr) return result;
+            using ChangeDagFn = int(__thiscall*)(void*, void*, int, const char*);
+            reinterpret_cast<ChangeDagFn>(changeAddr)(self, dag, fontTexture, bracketed.c_str());
+            return result;
         }
 
         // No stack arguments: matches a thiscall with no arguments.
