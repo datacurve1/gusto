@@ -1050,10 +1050,18 @@ QuarmResetFn g_origReset = nullptr;
 bool g_quarmRenderHooked = false;
 
 HRESULT __stdcall QuarmEndScene(IDirect3DDevice8* device) {
+  // DrawHudQuarmFrame ends its own scene, which re-enters this hook:
+  // pass straight through on re-entry instead of recursing (Zeal avoids
+  // this by never ending the scene inside callbacks).
+  static thread_local bool inFrame = false;
+  if (inFrame)
+    return g_origEndScene ? g_origEndScene(device) : D3D_OK;
   HRESULT hr = g_origEndScene ? g_origEndScene(device) : D3D_OK;
   if (device) {
     g_dxDevice = device;
+    inFrame = true;
     DrawHudQuarmFrame(device);
+    inFrame = false;
   }
   return hr;
 }
