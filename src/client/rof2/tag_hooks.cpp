@@ -39,8 +39,8 @@ constexpr addresses::Global EverQuest{0x00e67ccc,
 constexpr addresses::Global LocalPC{0x00dd261c,
                                     addresses::Storage::PointerStorage};
 constexpr addresses::Global Raid{0x00dd2690, addresses::Storage::DirectObject};
-constexpr std::size_t ActorOffset = 0x101c, IdOffset = 0x148, NameOffset = 0xa4,
-                      TypeOffset = 0x125;
+constexpr std::size_t ActorOffset = 0x84, IdOffset = 0x94, NameOffset = 0x01,
+                      TypeOffset = 0xa8; // Quarm Entity offsets (IdOffset is WORD SpawnId)
 constexpr std::size_t DeviceOffset = 0xf08, CallbackOffset = 0xa9c4;
 using GetSpawnFn = void *(__thiscall *)(void *, int);
 using NameStateFn = int(__thiscall *)(void *, bool);
@@ -185,7 +185,11 @@ bool InGame() {
   const auto now = GetTickCount64();
   if (has && now - cachedAt < 16) return cached;
   int state = 0;
-  cached = Read(Global(EverQuest), 0x5c8, state) && state == 5;
+  void* gameClass = nullptr; // Quarm: *(GameClass**)0x809478, game_state at +0x5AC
+  bool haveGameClass = false;
+  if (const auto addr = ResolvePreferredVA(module, 0x809478, sizeof(void*)))
+    haveGameClass = Read(reinterpret_cast<void*>(addr), 0, gameClass) && gameClass;
+  cached = haveGameClass && Read(gameClass, 0x5ac, state) && state == 5;
   has = true;
   cachedAt = now;
   return cached;
@@ -202,24 +206,28 @@ bool Snapshot(void *object, Spawn &out) {
   out = {};
   out.object = object;
   char rawName[64]{};
+  std::uint16_t spawnId = 0;
   if (!Readable(object, addresses::PlayerClientReferenceSize) ||
-      !Read(object, IdOffset, out.id) || !out.id ||
+      !Read(object, IdOffset, spawnId) || !spawnId ||
       !Read(object, TypeOffset, out.type) || out.type > 1 ||
       !Read(object, ActorOffset, out.actor) || !out.actor ||
       !Read(object, NameOffset, rawName) ||
       !std::memchr(rawName, 0, sizeof(rawName)))
     return false;
+  out.id = spawnId;
   out.name = rawName;
-  return !out.name.empty() && Read(object, 0x64, out.y) &&
-         Read(object, 0x68, out.x) && Read(object, 0x6c, out.z) &&
-         Read(object, 0x13c, out.height) && std::isfinite(out.x) &&
+  return !out.name.empty() && Read(object, 0x4c, out.y) &&
+         Read(object, 0x48, out.x) && Read(object, 0x50, out.z) &&
+         Read(object, 0xf0, out.height) && std::isfinite(out.x) &&
          std::isfinite(out.y) && std::isfinite(out.z) &&
          std::isfinite(out.height) && out.height >= 0 && out.height < 1000;
 }
 bool Lookup(std::uint32_t id, Spawn &out) {
-  void *manager = Global(SpawnManager, 0x18);
-  return manager && getSpawn && id <= 0x7fffffffu &&
-         Snapshot(getSpawn(manager, int(id)), out) && out.id == id;
+  if (!id || id >= 5000) return false;
+  const auto table = ResolvePreferredVA(module, 0x78c47c, 5000 * sizeof(void*));
+  void* ent = nullptr;
+  return table && Read(reinterpret_cast<void*>(table), id * sizeof(void*), ent) && ent &&
+         Snapshot(ent, out) && out.id == id;
 }
 std::vector<std::pair<std::uint32_t, TagEntry>> Entries() {
   AcquireSRWLockShared(&lock);
@@ -317,7 +325,8 @@ void __fastcall GateUseSwitchHook(void *object, void *, unsigned user, int key,
                                   int skill, const float *hit) {
   GateBook book;
   unsigned localId = 0;
-  if (user && Read(Global(addresses::LocalPlayer), IdOffset, localId) && user == localId &&
+  std::uint16_t sid = 0;
+  if (user && Read(Global(addresses::LocalPlayer), IdOffset, sid) && sid == localId &&
       Read(object, 0, book.vtable) && Read(object, 5, book.id)) {
     book.object = object;
     book.user = user;
@@ -440,7 +449,8 @@ void __fastcall ChatHook(void *self, void *, const char *message, int color,
 }
 void *__fastcall RemoveSpawnHook(void *self, void *, void *spawn) {
   std::uint32_t id = 0;
-  if (Read(spawn, IdOffset, id) && id) {
+  std::uint16_t sidW = 0;
+  if (Read(spawn, IdOffset, sidW) && sidW) { id = sidW;
     RemoveHudSpawn(id,spawn);
     AcquireSRWLockExclusive(&lock);
     tags.Clear(id);
@@ -676,10 +686,10 @@ void TickInstanceGate() {
     gateWorkPending.store(false, std::memory_order_release);
   ReleaseSRWLockExclusive(&gateLock);
   if (retry.object && originalUseSwitch && GetTickCount64() - retry.clicked <= 15000) {
-    void *vtable = nullptr; BYTE id = 0; unsigned localId = 0;
+    void *vtable = nullptr; BYTE id = 0; unsigned localId = 0; std::uint16_t sidW = 0;
     if (Read(retry.object, 0, vtable) && vtable == retry.vtable &&
         Read(retry.object, 5, id) && id == retry.id &&
-        Read(Global(addresses::LocalPlayer), IdOffset, localId) && localId == retry.user) {
+        Read(Global(addresses::LocalPlayer), IdOffset, sidW) && (localId = sidW) == retry.user) {
       originalUseSwitch(retry.object, retry.user, retry.key, retry.skill, retry.hasHit ? retry.hit : nullptr);
     }
   }
