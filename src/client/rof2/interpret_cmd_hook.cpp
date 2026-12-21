@@ -5,6 +5,7 @@
 #include "gusto/client/rof2/hud_model.hpp"
 #include "gusto/client/rof2/tag_hooks.hpp"
 #include "gusto/client/rof2/hud_overlay.hpp"
+#include "gusto/client/rof2/hook_utils.hpp"
 #include <cmath>
 #include <string>
 #include <windows.h>
@@ -37,7 +38,7 @@ namespace gusto::client::rof2
             void (__thiscall *)(void*, void*, const char*);
 
         using DspChatFunction =
-            void (__thiscall *)(void*, const char*, int, bool, bool);
+            void (__thiscall *)(void*, const char*, int, bool); // Quarm dsp_chat (no percent)
 
         InterpretCmdFunction g_original = nullptr;
         DspChatFunction g_dspChat = nullptr;
@@ -465,7 +466,7 @@ namespace gusto::client::rof2
             TickTags();
             std::string hudReply;
             if (HandleHudCommand(text, hudReply)) {
-                if (!hudReply.empty() && g_dspChat) g_dspChat(self, hudReply.c_str(), UserColorDefault, true, true);
+                if (!hudReply.empty() && g_dspChat) g_dspChat(self, hudReply.c_str(), UserColorDefault, true);
                 return;
             }
             if (_strnicmp(text, "/tag", 4) == 0 &&
@@ -476,7 +477,7 @@ namespace gusto::client::rof2
                     const auto& ctx = *static_cast<Context*>(raw);
                     if (g_original) g_original(ctx.self, ctx.who, command);
                 }, reply);
-                if (!reply.empty() && g_dspChat) g_dspChat(self, reply.c_str(), UserColorDefault, true, true);
+                if (!reply.empty() && g_dspChat) g_dspChat(self, reply.c_str(), UserColorDefault, true);
                 return;
             }
 
@@ -486,7 +487,7 @@ namespace gusto::client::rof2
             {
                 std::string reply;
                 HandleCrosstalkCommand(text, reply);
-                if (!reply.empty() && g_dspChat) g_dspChat(self, reply.c_str(), UserColorDefault, true, true);
+                if (!reply.empty() && g_dspChat) g_dspChat(self, reply.c_str(), UserColorDefault, true);
                 return;
             }
 
@@ -505,16 +506,16 @@ namespace gusto::client::rof2
                 {
                     if (_stricmp(command, "version") == 0)
                     {
-                        dspChat(self, GustoVersion(), UserColorDefault, true, true);
+                        dspChat(self, GustoVersion(), UserColorDefault, true);
                     }
                     else if (_stricmp(command, "mercs") == 0)
                     {
                         const auto reply = GetMercenaryDiagnostic();
-                        dspChat(self, reply.c_str(), UserColorDefault, true, true);
+                        dspChat(self, reply.c_str(), UserColorDefault, true);
                     }
                     else
                     {
-                        dspChat(self, "Usage: /gusto version | mercs", UserColorDefault, true, true);
+                        dspChat(self, "Usage: /gusto version | mercs", UserColorDefault, true);
                     }
 
                     return;
@@ -583,125 +584,27 @@ namespace gusto::client::rof2
         HMODULE module,
         const ValidatedClient& validation)
     {
+        // Quarm: standard detour at fn_interpretcmd 0x54572F (Zeal's
+        // InterpretCommand). Prologue from the TAKP exe:
+        // push ebp; mov ebp,esp; sub esp,0x614 (9 whole bytes).
         if (InterlockedCompareExchange(&g_installed, 0, 0) != 0)
             return true;
-
         if (!validation.IsValidFor(module))
             return false;
-
         g_module = module;
         g_validation = validation;
-
-        const auto dspChatAddress =
-            ResolvePreferredVA(module, DspChatVA, 1);
-
+        const auto dspChatAddress = ResolvePreferredVA(module, 0x537f99, 1);
         if (!dspChatAddress ||
             !IsExecutableMemory(reinterpret_cast<const void*>(dspChatAddress), 1) ||
             !IsExecutableSection(module, dspChatAddress))
             return false;
-
-        const auto dspChat = reinterpret_cast<DspChatFunction>(dspChatAddress);
-
-        const auto targetAddress =
-            ResolvePreferredVA(module, InterpretCmdVA, PatchLength);
-
-        if (!targetAddress ||
-            !IsExecutableMemory(
-                reinterpret_cast<const void*>(targetAddress), PatchLength) ||
-            !IsExecutableSection(module, targetAddress))
+        g_dspChat = reinterpret_cast<DspChatFunction>(dspChatAddress);
+        constexpr BYTE expected[] = {0x55, 0x8b, 0xec, 0x81, 0xec, 0x14, 0x06, 0x00, 0x00};
+        if (!InstallDetour(module, validation, 0x54572f, expected, sizeof(expected),
+                           reinterpret_cast<void*>(&InterpretCmdHook),
+                           reinterpret_cast<void**>(&g_original)))
             return false;
-
-        auto* target = reinterpret_cast<BYTE*>(targetAddress);
-
-        // The loader relocates the absolute operand of the second push.
-        const auto exceptionHandler = ResolvePreferredVA(module, ExceptionHandlerVA, 1);
-        if (!exceptionHandler)
-            return false;
-
-        BYTE expected[PatchLength];
-        std::memcpy(expected, ExpectedBytes, sizeof(expected));
-        const auto operand = static_cast<std::uint32_t>(exceptionHandler);
-        std::memcpy(expected + 3, &operand, sizeof(operand));
-        if (std::memcmp(target, expected, PatchLength) != 0)
-            return false;
-
-        // Build the trampoline before stopping threads or modifying the game.
-        auto* trampoline = static_cast<BYTE*>(
-            VirtualAlloc(nullptr, PatchLength + 5,
-                         MEM_COMMIT | MEM_RESERVE,
-                         PAGE_EXECUTE_READWRITE));
-
-        if (!trampoline)
-            return false;
-
-        std::memcpy(trampoline, target, PatchLength);
-        WriteRelativeJump(
-            trampoline + PatchLength,
-            trampoline + PatchLength,
-            target + PatchLength);
-
-        if (!FlushInstructionCache(
-                GetCurrentProcess(), trampoline, PatchLength + 5))
-        {
-            VirtualFree(trampoline, 0, MEM_RELEASE);
-            return false;
-        }
-
-        g_trampoline = trampoline;
-        g_original = reinterpret_cast<InterpretCmdFunction>(trampoline);
-
-        std::vector<ThreadHandle> threads;
-
-        if (!SuspendAndCheckThreads(targetAddress, threads))
-        {
-            ResumeThreads(threads);
-            g_original = nullptr;
-            g_trampoline = nullptr;
-            VirtualFree(trampoline, 0, MEM_RELEASE);
-            return false;
-        }
-
-        DWORD oldProtection = 0;
-
-        if (!VirtualProtect(
-                target, PatchLength, PAGE_EXECUTE_READWRITE, &oldProtection))
-        {
-            ResumeThreads(threads);
-            g_original = nullptr;
-            g_trampoline = nullptr;
-            VirtualFree(trampoline, 0, MEM_RELEASE);
-            return false;
-        }
-
-        BYTE patch[PatchLength]{};
-        WriteRelativeJump(
-            patch,
-            target,
-            reinterpret_cast<const void*>(&InterpretCmdHook));
-        patch[5] = 0x90;
-        patch[6] = 0x90;
-
-        g_dspChat = dspChat;
-        std::memcpy(target, patch, PatchLength);
-
-        // From this point onward the target may be redirected. Keep the
-        // trampoline alive and report the hook as installed even if a
-        // post-patch housekeeping operation reports an error.
         InterlockedExchange(&g_installed, 1);
-
-        const BOOL flushed = FlushInstructionCache(
-            GetCurrentProcess(), target, PatchLength);
-
-        DWORD ignoredProtection = 0;
-        const BOOL restored = VirtualProtect(
-            target, PatchLength, oldProtection, &ignoredProtection);
-
-        ResumeThreads(threads);
-
-
-
-
-
         return true;
     }
 
@@ -716,14 +619,16 @@ namespace gusto::client::rof2
         // fall back to the resolved interpret entry with the EQ global as
         // self and the local player as who (same call shape as tag_hooks
         // NativeCommand) instead of silently dropping the post.
-        const auto address = ResolvePreferredVA(g_module, 0x51fce0, 1);
+        const auto address = ResolvePreferredVA(g_module, 0x54572f, 1);
         auto resolveGlobal = [](const addresses::Global& global, std::size_t size) {
             return global.storage == addresses::Storage::DirectObject
                 ? ResolveObject(g_module, g_validation, global, size)
                 : ResolvePointer(g_module, g_validation, global, size);
         };
         auto* player = resolveGlobal(addresses::LocalPlayer, addresses::PlayerClientReferenceSize);
-        auto* game = resolveGlobal(addresses::EverQuestInfo, sizeof(void*));
+        void* game = nullptr; // GameClass* var at 0x809478 (InterpretCmd self)
+        if (const auto gameVar = ResolvePreferredVA(g_module, 0x809478, sizeof(void*)))
+            std::memcpy(&game, reinterpret_cast<void*>(gameVar), sizeof(void*));
         if (!address || !player || !game) return false;
         reinterpret_cast<InterpretCmdFunction>(address)(game, player, command);
         return true;

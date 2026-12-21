@@ -54,8 +54,6 @@ extern bool mainChatFiltersApplied;
 extern IDirect3DDevice8* g_dxDevice; // tag_hooks.cpp: latest device from BeginScene
 extern std::string g_mainFilterDiag;
 bool ApplyMainChatFilters(); // defined with the crosstalk glue below
-extern int g_framesSinceReset; // defined at DrawHudQuarmFrame (temporary diagnostic)
-void QuarmStageLog(const char* stage);
 namespace {
 using hud::Point;
 HMODULE game = nullptr;
@@ -1719,17 +1717,10 @@ LRESULT CALLBACK HudWndProc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp) {
   // cached state block (DXVK tolerates both, native drivers do not).
   // Release them before EQ's own handler processes the change. Alt+Enter
   // arrives here first because we are the outermost subclass.
-  if (message == WM_WINDOWPOSCHANGING || message == WM_DESTROY ||
-      (message == WM_SYSKEYDOWN && wp == VK_RETURN)) {
-    g_framesSinceReset = 0; // temporary fullscreen-crash diagnostic
-    QuarmStageLog("wndproc-release");
-    ReleaseCachedStateBlock();
-    QuarmStageLog("wnd-after-stateblock");
-    if (canvas.Device() && canvas.Device() != g_dxDevice) canvas.DropTextures(); else canvas.Release();
-    QuarmStageLog("wnd-after-canvas");
-    ReleaseRingTextures();
-    QuarmStageLog("wnd-after-rings");
-  }
+  // Quarm: deliberately no pre-reset releases here (RoF2 releases the atlas,
+  // state block and ring textures on WINDOWPOSCHANGING/Alt+Enter). On this
+  // DXVK wrapper those releases during the mode change crash the client;
+  // held MANAGED resources survive Reset fine.
   if (message == WM_NCDESTROY) {
     auto previous = previousWndProc;
     window = nullptr;
@@ -5266,17 +5257,10 @@ void DrawHudWorldBars(IDirect3DDevice8* device){
 // passes; DrawTagModels is skipped until the stage-4 nameplate rework.
 void DrawHudWorldBars(IDirect3DDevice8* device);
 void DrawHudOverlay(IDirect3DDevice8 *device, void *render);
-int g_framesSinceReset = 1000; // temporary fullscreen-crash diagnostic
-void QuarmStageLog(const char* stage) {
-  if (g_framesSinceReset > 3) return;
-  std::ofstream out(SpellGameDirectory() / L"gusto-quarm-debug.log", std::ios::app);
-  if (out) out << "stage " << stage << " framesSinceReset=" << g_framesSinceReset << "\n";
-}
-bool g_quarmSceneOpen = false; // frame leaves the scene open for Present; Reset must close it first
-void DrawHudQuarmFrame(IDirect3DDevice8* device) {
-  QuarmStageLog("frame-enter");
+void DrawHudQuarmWorldPass(IDirect3DDevice8* device) {
+  // Inside the game's scene (from the BeginScene hook): depth-tested
+  // world elements draw against the scene depth buffer.
   if (!device || !InGame()) return;
-  // Called from the BeginScene hook: the game has just begun the scene.
   DWORD saved = CaptureDeviceStateBlock(device);
   if (!saved) return;
   D3DVIEWPORT8 view{};
@@ -5285,27 +5269,42 @@ void DrawHudQuarmFrame(IDirect3DDevice8* device) {
     return;
   }
   g_viewProjValid = ReadViewProj(device, g_viewProj);
-  QuarmStageLog("after-capture-init");
   canvas.circleSegments = Tuning().circleSegments;
   canvas.Begin();
-  { // life effects first (world pass), camera from CameraInfo (+0x08)
+  { // life effects first, camera from CameraInfo (+0x08)
     Point camera{};
     void* camInfo = nullptr;
     if (const auto varAddr = VA(0x63b928, sizeof(void*)))
       Read(reinterpret_cast<void*>(varAddr), 0, camInfo);
     if (camInfo) Read(camInfo, 0x08, camera);
     DrawLifeEffects(device, g_viewProj, camera, GetTickCount64(), saved);
-  QuarmStageLog("after-life");
   }
   DrawHudWorldBars(device);
-  QuarmStageLog("after-world");
+  DrawChatBubbles(device, view);
   canvas.Flush();
+  device->ApplyStateBlock(saved);
+
+}
+void DrawHudQuarmOverlayPass(IDirect3DDevice8* device) {
+  // After the game's EndScene (from the EndScene hook): own Begin/End
+  // bracketing. The closing EndScene re-enters the hook, whose guard
+  // passes it straight to the original.
+  if (!device || !InGame()) return;
+  if (FAILED(device->BeginScene())) return;
+  DWORD saved = CaptureDeviceStateBlock(device);
+  if (!saved) { device->EndScene(); return; }
+  D3DVIEWPORT8 view{};
+  if (FAILED(device->GetViewport(&view)) || !canvas.Init(device)) {
+    device->ApplyStateBlock(saved);
+    device->EndScene();
+    return;
+  }
+  canvas.circleSegments = Tuning().circleSegments;
+  canvas.Begin();
   DrawHudOverlay(device, device);
   canvas.Flush();
   device->ApplyStateBlock(saved);
-  QuarmStageLog("after-apply");
-  // No EndScene here: we draw inside the game's scene (BeginScene hook).
-  if (g_framesSinceReset < 1000) ++g_framesSinceReset;
+  device->EndScene();
 }
 void HudOnDeviceReset() {
   ReleaseRingTextures(); // DEFAULT-pool ring textures cannot survive Reset
@@ -6649,8 +6648,7 @@ void DrawHudOverlay(IDirect3DDevice8 *device, void *render) {
     DrawEffects(render, viewport, GetTickCount64());
   else
     effects.clear();
-  DrawChatBubbles(render, viewport);
-  DrawBubbleItemTip(viewport);
+  DrawBubbleItemTip(viewport); // bubbles themselves draw in the world pass
   DrawAssistBar(render,viewport,player);
   DrawRaidBars(viewport);
   DrawTriggers(viewport);

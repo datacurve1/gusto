@@ -63,7 +63,7 @@ namespace gusto::client::rof2
         // Every RoF2 detour below is dormant until its Quarm stage
         // (chat/nameplates in stage 4; mercenary/AA/bank/server-select
         // are RoF2-only and dropped in stage 5). See docs/quarm-port.md.
-        //InstallInstanceGateHooks(module, g_validation);
+        InstallInstanceGateHooks(module, g_validation); // Quarm: DspChat detour (stage 4)
         //InstallAaTabs(module, g_validation);
         //InstallBankExpansion(module, g_validation);
         //InstallMercenaryUiExpansion(module, g_validation);
@@ -75,7 +75,7 @@ namespace gusto::client::rof2
         InstallTagHooks(module, g_validation);
         InstallHudHooks(module, g_validation);
 
-        //InstallInterpretCmdHook(module, g_validation);
+        InstallInterpretCmdHook(module, g_validation); // Quarm: InterpretCmd detour (stage 4)
         //install_slow_turn_keys(module, g_validation);
         //InstallNameplateHooks(module, g_validation);
 
