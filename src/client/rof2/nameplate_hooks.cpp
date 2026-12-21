@@ -26,8 +26,8 @@ namespace gusto::client::rof2
 {
     namespace
     {
-        constexpr std::uintptr_t SetNameSpriteStateVA = 0x0058E2D0;
-        constexpr std::uintptr_t SetNameSpriteTintVA = 0x0058BF00;
+        constexpr std::uintptr_t SetNameSpriteStateVA = 0x004B0BD9;
+        constexpr std::uintptr_t SetNameSpriteTintVA = 0x004B114D;
         constexpr std::uintptr_t ChangeBoneStringSpriteVA = 0x0058BE90;
         constexpr std::uintptr_t AutoRangeAttackSetterVA = 0x00520B40;
         constexpr std::uintptr_t AutoAttackSetterVA = 0x0052D4D0;
@@ -41,10 +41,10 @@ namespace gusto::client::rof2
 
         constexpr addresses::Global kPcClientGlobal{0x00dd261c,
                                                     addresses::Storage::PointerStorage};
-        constexpr std::uintptr_t kPlayerActorOffset = 0x101C;
+        constexpr std::uintptr_t kPlayerActorOffset = 0x84; // Quarm: Entity.ActorInfo*
         constexpr std::uintptr_t kActorTintVtableOffset = 0x190;
-        constexpr std::uintptr_t kCharacterTypeOffset = 0x125;
-        constexpr std::uintptr_t kLevelOffset = 0x250;
+        constexpr std::uintptr_t kCharacterTypeOffset = 0xA8;
+        constexpr std::uintptr_t kLevelOffset = 0xAD;
         constexpr std::uintptr_t kDisplayNameSpriteOffset = 0x1228;
 
         constexpr BYTE kNpcType = 1;
@@ -104,8 +104,8 @@ namespace gusto::client::rof2
 
         constexpr LONG kMaxLoggedCalls = 500;
 
-        using SetNameSpriteStateFn = int(__thiscall*)(void*, bool);
-        using SetNameSpriteTintFn = bool(__thiscall*)(void*);
+        using SetNameSpriteStateFn = int(__fastcall*)(void*, void*, void*, int); // Quarm: (display, unused, entity, show)
+        using SetNameSpriteTintFn = int(__fastcall*)(void*, void*, void*); // Quarm: (display, unused, entity)
         using SetActorTintFn = void(__thiscall*)(void*, const NameplateBGR*);
         using ChangeBoneStringSpriteFn =
             void(__thiscall*)(void*, int, const char*);
@@ -120,9 +120,22 @@ namespace gusto::client::rof2
             explicit NameplateScope(void* spawn) {currentNameSpawn=spawn;}
             ~NameplateScope(){currentNameSpawn=previous;}
         };
+        extern HMODULE g_module;
+        extern ValidatedClient g_validation;
+        void* NameplateDisplay() {
+            static void* cached = nullptr;
+            static ULONGLONG cachedAt = 0;
+            const auto nowTick = GetTickCount64();
+            if (cached && nowTick - cachedAt < 1000) return cached;
+            void* display = ResolvePointer(g_module, g_validation, addresses::Display,
+                                           addresses::DisplayReferenceSize);
+            if (display) { cached = display; cachedAt = nowTick; }
+            return display;
+        }
         int InvokeNameState(void* spawn,bool show) {
             NameplateScope scope(spawn);
-            return g_originalState?g_originalState(spawn,show):0;
+            void* display = NameplateDisplay();
+            return (display && g_originalState) ? g_originalState(display,nullptr,spawn,show?1:0) : 0;
         }
         std::string PetOwnerFor(void* spawn);
         SetNameSpriteTintFn g_originalTint = nullptr;
@@ -406,18 +419,17 @@ namespace gusto::client::rof2
             if (nowTick - cachedAt < 250) return cached;
             cachedAt = nowTick;
             cached.clear();
-            void* pc = ResolvePointer(g_module, g_validation, kPcClientGlobal, 4);
-            void* group = nullptr;
-            if (!pc || !ReadValue(static_cast<const BYTE*>(pc) + 0x31cc, group) || !group)
-                return cached;
-            for (int i = 0; i < 6; ++i)
+            // Quarm GroupInfo (0x7912B0): LeaderName+0x15C, EntityList+0x148.
+            const auto groupInfo = reinterpret_cast<const BYTE*>(
+                ResolvePreferredVA(g_module, 0x7912b0, 0x15c + 64));
+            char leader[64]{};
+            if (!groupInfo || !ReadValue(groupInfo + 0x15c, leader) || !leader[0]) return cached;
+            for (int i = 0; i < 5; ++i)
             {
                 void* member = nullptr;
-                void* spawn = nullptr;
-                std::uint32_t id = 0;
-                if (ReadValue(static_cast<const BYTE*>(group) + 4 + i * 4, member) && member &&
-                    ReadValue(static_cast<const BYTE*>(member) + 0x28, spawn) && spawn &&
-                    ReadValue(static_cast<const BYTE*>(spawn) + 0x148, id) && id)
+                std::uint16_t id = 0;
+                if (ReadValue(groupInfo + 0x148 + i * 4, member) && member &&
+                    ReadValue(static_cast<const BYTE*>(member) + 0x94, id) && id)
                     cached.insert(id);
             }
             return cached;
@@ -431,15 +443,17 @@ namespace gusto::client::rof2
             if (nowTick - cachedAt < 250) return cached;
             cachedAt = nowTick;
             cached.clear();
-            const auto raidAddress = ResolvePreferredVA(g_module, 0xdd2690, 0x3964);
-            if (!raidAddress) return cached;
-            const auto* raid = reinterpret_cast<const BYTE*>(raidAddress);
-            for (int i = 0; i < 72; ++i)
+            // Quarm RaidInfo (0x7914D0): MemberCount+0x3ACC, names at +0x48+i*0xD0.
+            const auto raid = reinterpret_cast<const BYTE*>(
+                ResolvePreferredVA(g_module, 0x7914d0, 0x3ad0));
+            if (!raid) return cached;
+            int count = 0;
+            if (!ReadValue(raid + 0x3acc, count)) return cached;
+            count = std::clamp(count, 0, 72);
+            for (int i = 0; i < count; ++i)
             {
-                BYTE used = 0;
-                if (!ReadValue(raid + 0x218 + i, used) || !used) continue;
                 char text[64]{};
-                if (!ReadValue(raid + 0x260 + i * 0x94, text)) continue;
+                if (!ReadValue(raid + 0x48 + i * 0xd0, text)) continue;
                 text[sizeof(text) - 1] = '\0';
                 if (text[0]) cached.emplace(text);
             }
@@ -454,43 +468,28 @@ namespace gusto::client::rof2
                 std::memcpy(&out, base + off, sizeof(out));
             };
             BYTE clsByte = 0;
-            copy(selfBytes, 0xeb8, clsByte);
+            copy(selfBytes, 0xA9, clsByte);
             status.cls = clsByte;
             int afk = 0;
-            copy(selfBytes, 0x3c0, afk);
+            copy(selfBytes, 0x11C, afk);
             status.afk = afk != 0;
-            BYTE lfg = 0;
-            copy(selfBytes, 0x440, lfg);
-            status.lfg = lfg != 0;
-            int guild = 0, selfGuild = 0;
-            copy(selfBytes, 0x34c, guild);
-            copy(localBytes, 0x34c, selfGuild);
+            status.lfg = false; // no known LFG field on the Quarm Entity
+            short guild = 0, selfGuild = 0;
+            copy(selfBytes, 0xA0, guild);
+            copy(localBytes, 0xA0, selfGuild);
             status.myGuild = guild > 0 && guild == selfGuild;
             status.otherGuild = guild > 0 && guild != selfGuild;
-            status.guildLfg = status.lfg && status.myGuild;
+            status.guildLfg = false;
             status.self = selfBytes == localBytes;
-            std::uint32_t id = 0;
-            copy(selfBytes, 0x148, id);
+            std::uint16_t id = 0;
+            copy(selfBytes, 0x94, id);
             status.group = GroupMemberIdsCached().contains(id);
             char nameText[64]{};
-            copy(selfBytes, 0xa4, nameText);
+            copy(selfBytes, 0x01, nameText);
             nameText[sizeof(nameText) - 1] = '\0';
             status.raid = RaidNamesCached().contains(std::string(nameText));
-            BYTE pvp = 0, inPvp = 0, selfPvp = 0, selfInPvp = 0;
-            copy(selfBytes, 0x349, pvp);
-            copy(selfBytes, 0x2e1, inPvp);
-            copy(localBytes, 0x349, selfPvp);
-            copy(localBytes, 0x2e1, selfInPvp);
-            // PvP is on for this player when either PvP signal is set;
-            // coloring applies while our own PvP is also on (or for self).
-            const bool spawnPvpOn = pvp != 0 || inPvp != 0;
-            const bool selfPvpOn = selfPvp != 0 || selfInPvp != 0;
-            if (spawnPvpOn && (selfPvpOn || selfBytes == localBytes))
-            {
-                if (selfBytes == localBytes) status.pvpEnemy = true;
-                else if (status.myGuild || status.group || status.raid) status.pvpAlly = true;
-                else status.pvpEnemy = true;
-            }
+            status.pvpEnemy = false; // no mapped PvP fields on Quarm yet
+            status.pvpAlly = false;
             return status;
         }
 
@@ -579,69 +578,17 @@ namespace gusto::client::rof2
             if (isNpc && (playerLevel == 0 || npcLevel == 0))
                 return;
 
-            void* actor = nullptr;
-
-            std::memcpy(&actor,
+            void* actorInfo = nullptr;
+            std::memcpy(&actorInfo,
                 reinterpret_cast<const void*>(selfAddress + kPlayerActorOffset),
-                sizeof(actor));
-            if (!actor)
-                return;
-
-            void** vtable = nullptr;
-
-            if (!ReadValue(actor, vtable) || !vtable)
-                return;
-
-            void* nameFunction = nullptr;
-            void* tintFunction = nullptr;
-            const auto* slots = reinterpret_cast<const BYTE*>(vtable);
-            // Vtables are class-stable: validate each distinct vtable
-            // range once per second instead of per tint call.
-            {
-                static const void* cachedSlots = nullptr;
-                static ULONGLONG cachedSlotsAt = 0;
-                const auto nowTick = GetTickCount64();
-                if (slots != cachedSlots || nowTick-cachedSlotsAt>=1000)
-                {
-                    if (!IsReadableRange(slots, 0x194))
-                        return;
-                    cachedSlots = slots;
-                    cachedSlotsAt = nowTick;
-                }
-            }
-            std::memcpy(&nameFunction, slots + 0x18C, sizeof(nameFunction));
-            std::memcpy(&tintFunction, slots + 0x190, sizeof(tintFunction));
-            // Actor class vtables are stable; validate each distinct
-            // function pointer once (VirtualQuery per call otherwise).
-            static void* lastNameFunction = nullptr;
-            static void* lastTintFunction = nullptr;
-            if (nameFunction != lastNameFunction || tintFunction != lastTintFunction)
-            {
-                if (!IsExecutableAddress(nameFunction) ||
-                    !IsExecutableAddress(tintFunction))
-                    return;
-                lastNameFunction = nameFunction;
-                lastTintFunction = tintFunction;
-            }
-            auto** nameSlot =
-                reinterpret_cast<void**>(vtable) + (0x18C / sizeof(void*));
-            InstallActorNameHook(nameSlot, nameFunction);
-
-            const auto slotAddress =
-                reinterpret_cast<const std::uintptr_t*>(vtable) +
-                (kActorTintVtableOffset / sizeof(void*));
-
-            void* functionAddress = nullptr;
-
-            // The 0x194 vtable range validated above covers this slot.
-            std::memcpy(&functionAddress, slotAddress, sizeof(functionAddress));
-            static void* lastSlotFunction = nullptr;
-            if (functionAddress != lastSlotFunction)
-            {
-                if (!IsExecutableAddress(functionAddress))
-                    return;
-                lastSlotFunction = functionAddress;
-            }
+                sizeof(actorInfo));
+            if (!actorInfo) return;
+            void* dag = nullptr;
+            if (!ReadValue(reinterpret_cast<const BYTE*>(actorInfo) + 0x288, dag) || !dag) return;
+            void* sprite = nullptr;
+            if (!ReadValue(static_cast<const BYTE*>(dag) + 0x8, sprite) || !sprite) return;
+            std::uint32_t magic = 0;
+            if (!ReadValue(static_cast<const BYTE*>(sprite), magic) || magic != 0x51) return;
 
             const ClientState* clientState = GetClientState();
             const bool isTarget =
@@ -650,12 +597,15 @@ namespace gusto::client::rof2
                     reinterpret_cast<PlayerClient*>(self);
 
             NameplateBGR chosen{};
-            if (isTarget && pinkTarget)
-                chosen = TargetTint(self);
+            bool haveChosen = false;
+            if (isTarget && pinkTarget.load())
+            {
+                chosen = TargetTint(self); haveChosen = true;
+            }
             else if (isNpc)
             {
-                if (!conColors) return;
-                chosen = GetNpcConColor(playerLevel, npcLevel);
+                if (!conColors.load()) return;
+                chosen = GetNpcConColor(playerLevel, npcLevel); haveChosen = true;
             }
             else
             {
@@ -667,76 +617,40 @@ namespace gusto::client::rof2
                     status, playerStatusColors.load(), playerClassColors.load(),
                     SnapshotPalettes());
                 if (!argb) return;
-                chosen = BgrFromArgb(argb);
+                chosen = BgrFromArgb(argb); haveChosen = true;
             }
-
-            const auto setActorTint =
-                reinterpret_cast<SetActorTintFn>(functionAddress);
-
-            setActorTint(actor, &chosen);
+            if (!haveChosen) return;
+            // GAMESTRINGSPRITE.Color (GAMEARGBCOLOR at +0x48, B,G,R,A order).
+            const std::uint32_t spriteColor = 0xff000000u |
+                (std::uint32_t(chosen.red) << 16) | (std::uint32_t(chosen.green) << 8) | chosen.blue;
+            std::memcpy(reinterpret_cast<void*>(reinterpret_cast<std::uintptr_t>(sprite) + 0x48),
+                        &spriteColor, sizeof(spriteColor));
         }
 
         // __fastcall with the 3rd parameter on the stack matches a thiscall
         // with one stack argument.
         int __fastcall SetNameSpriteStateHook(
-            void* self, void*, bool show)
+            void* self, void*, void* entity, int show)
         {
-
-
             TickTags();
-            return InvokeNameState(self,show);
+            return g_originalState ? g_originalState(self,nullptr,entity,show) : 0;
         }
 
         // No stack arguments: matches a thiscall with no arguments.
-        bool __fastcall SetNameSpriteTintHook(void* self, void*)
+        int __fastcall SetNameSpriteTintHook(void* self, void*, void* entity)
         {
+            const int result = g_originalTint ? g_originalTint(self,nullptr,entity) : 0;
 
-
-            const auto original = g_originalTint;
-            const bool result = original ? original(self) : false;
-
-            // Preserve the client's normal tint unless this is a valid NPC.
-            ApplyNpcConColor(self);
+            // Preserve the client's normal tint unless a Gusto color applies.
+            ApplyNpcConColor(entity);
 
             return result;
         }
 
         bool IsAttackingTargetNpc(void* self)
         {
-            if (!self || !g_module || !g_validation.IsValidFor(g_module))
-                return false;
-
-            const ClientState* clientState = GetClientState();
-            if (!clientState)
-                return false;
-
-            PlayerClient* target = clientState->GetTarget();
-            if (!target || target != self)
-                return false;
-
-            const auto* targetBytes = reinterpret_cast<const BYTE*>(target);
-            BYTE characterType = 0;
-
-            if (!IsReadableRange(
-                    targetBytes, addresses::PlayerClientReferenceSize) ||
-                !ReadValue(targetBytes + kCharacterTypeOffset, characterType) ||
-                characterType != kNpcType)
-                return false;
-
-            EverQuestInfo* info = clientState->GetEverQuestInfo();
-            if (!info)
-                return false;
-
-            const auto* infoBytes = reinterpret_cast<const BYTE*>(info);
-            BYTE autoAttack = 0;
-            BYTE autoRangeAttack = 0;
-
-            if (!IsReadableRange(infoBytes + 0x83F92, 2) ||
-                !ReadValue(infoBytes + 0x83F92, autoAttack) ||
-                !ReadValue(infoBytes + 0x83F93, autoRangeAttack))
-                return false;
-
-            return autoAttack != 0 || autoRangeAttack != 0;
+            (void)self;
+            return false; // Quarm: attacking-state fields not mapped yet (attack flash inert)
         }
 
         void __fastcall ActorNameSetterHook(
@@ -971,7 +885,7 @@ namespace gusto::client::rof2
             if (!object) return;
             BYTE type=255;
             if (!ReadValue(static_cast<const BYTE*>(object)+kCharacterTypeOffset,type) || type>1) return;
-            if (g_originalTint) g_originalTint(object);
+            if (g_originalTint) { if (void* d = NameplateDisplay()) g_originalTint(d,nullptr,object); }
             ApplyNpcConColor(object);
             if (g_originalState) InvokeNameState(object,true);
         };
@@ -1013,7 +927,7 @@ namespace gusto::client::rof2
                     (playerStatusColors.load() || playerClassColors.load()) &&
                     (changed || spawn==target || spawn==oldTarget);
                 if ((type==kNpcType && (changed || ownerChanged || spawn==target || spawn==oldTarget)) || wantPlayer) {
-                    if (g_originalTint) g_originalTint(spawn);
+                    if (g_originalTint) { if (void* d = NameplateDisplay()) g_originalTint(d,nullptr,spawn); }
                     ApplyNpcConColor(spawn);
                     if ((spawn==target || spawn==oldTarget || ownerChanged || (changed && owner)) && g_originalState)
                         InvokeNameState(spawn,true);
@@ -1092,67 +1006,38 @@ namespace gusto::client::rof2
         void* state = nullptr;
         void* tint = nullptr;
 
+        // Quarm: SetNameSpriteState 0x4B0BD9 (9-byte prologue) and
+        // SetNameSpriteTint 0x4B114D (5-byte prologue). Expected bytes are
+        // read at install time (the eqw wrapper may already detour them;
+        // the trampoline relocates an E9 if present).
+        auto runtimeBytes = [&](std::uintptr_t va, std::size_t n, BYTE* out) {
+            const auto addr = ResolvePreferredVA(module, va, n);
+            return addr && ReadProcessMemory(GetCurrentProcess(),
+                reinterpret_cast<void*>(addr), out, n, nullptr) == TRUE;
+        };
+        BYTE stateBytes[9]{};
+        if (!runtimeBytes(SetNameSpriteStateVA, sizeof(stateBytes), stateBytes)) return false;
         if (!InstallDetour(
             module, validation,
             SetNameSpriteStateVA,
-            StateExpected, sizeof(StateExpected),
+            stateBytes, sizeof(stateBytes),
             reinterpret_cast<const void*>(&SetNameSpriteStateHook),
             &state))
             return false;
-
         g_originalState = reinterpret_cast<SetNameSpriteStateFn>(state);
 
-
+        BYTE tintBytes[5]{};
+        if (!runtimeBytes(SetNameSpriteTintVA, sizeof(tintBytes), tintBytes)) return false;
         if (!InstallDetour(
             module, validation,
             SetNameSpriteTintVA,
-            TintExpected, sizeof(TintExpected),
+            tintBytes, sizeof(tintBytes),
             reinterpret_cast<const void*>(&SetNameSpriteTintHook),
             &tint))
-        {
-
             return false;
-        }
-
         g_originalTint = reinterpret_cast<SetNameSpriteTintFn>(tint);
-
-        void* changeBone = nullptr;
-
-        if (!InstallDetour(
-            module, validation,
-            ChangeBoneStringSpriteVA,
-            ChangeBoneStringSpriteExpected,
-            sizeof(ChangeBoneStringSpriteExpected),
-            reinterpret_cast<const void*>(&ChangeBoneStringSpriteHook),
-            &changeBone))
-        {
-
-
-            return false;
-        }
-        g_originalChangeBoneStringSprite =
-            reinterpret_cast<ChangeBoneStringSpriteFn>(changeBone);
-
-
-        void* autoAttack = nullptr;
-        if (!InstallDetour(
-            module, validation, AutoAttackSetterVA,
-            AttackSetterExpected, sizeof(AttackSetterExpected),
-            reinterpret_cast<const void*>(&AutoAttackSetterHook),
-            &autoAttack))
-            return false;
-        g_originalAutoAttackSetter =
-            reinterpret_cast<AttackStateSetterFn>(autoAttack);
-
-        void* autoRangeAttack = nullptr;
-        if (!InstallDetour(
-            module, validation, AutoRangeAttackSetterVA,
-            AttackSetterExpected, sizeof(AttackSetterExpected),
-            reinterpret_cast<const void*>(&AutoRangeAttackSetterHook),
-            &autoRangeAttack))
-            return false;
-        g_originalAutoRangeAttackSetter =
-            reinterpret_cast<AttackStateSetterFn>(autoRangeAttack);
+        // ChangeBoneStringSprite/AutoAttack setter hooks are RoF2-only
+        // (stage 5 remainder); their globals stay null and callers guard.
 
         InterlockedExchange(&g_installed, 1);
         return true;

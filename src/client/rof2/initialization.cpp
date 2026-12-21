@@ -77,7 +77,7 @@ namespace gusto::client::rof2
 
         InstallInterpretCmdHook(module, g_validation); // Quarm: InterpretCmd detour (stage 4)
         //install_slow_turn_keys(module, g_validation);
-        //InstallNameplateHooks(module, g_validation);
+        InstallNameplateHooks(module, g_validation);
 
         static ClientState clientState(module, g_validation);
         g_clientState = &clientState;
