@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <cstdint>
 #include <cstring>
 #include <limits>
@@ -312,28 +313,46 @@ namespace gusto::client::rof2
 
         snapshot.available = true;
 
+        // Quarm Entity layout (Zeal game_structures.h): Name+0x01,
+        // LastName+0x12C, Level+0xAD, Position Vec3+0x48, Heading+0x54.
         snapshot.nameValid =
-            ReadStringField(player, 0x0A4, snapshot.name);
+            ReadStringField(player, 0x01, snapshot.name);
 
-        snapshot.displayedNameValid =
-            ReadStringField(player, 0x0E4, snapshot.displayedName);
+        {
+            char lastName[32]{};
+            if (ReadStringField(player, 0x12C, lastName) && lastName[0]) {
+                // Displayed name = first name + surname (composed here;
+                // the Entity has no single displayed-name field).
+                std::snprintf(snapshot.displayedName, sizeof(snapshot.displayedName),
+                              "%s %s", snapshot.name, lastName);
+                snapshot.displayedNameValid = true;
+            } else {
+                std::memcpy(snapshot.displayedName, snapshot.name, sizeof(snapshot.name));
+                snapshot.displayedNameValid = snapshot.nameValid;
+            }
+        }
 
         snapshot.levelValid =
-            ReadField(player, 0x250, snapshot.level);
+            ReadField(player, 0xAD, snapshot.level);
 
         const bool yValid =
-            ReadFiniteFloat(player, 0x064, snapshot.y);
+            ReadFiniteFloat(player, 0x04C, snapshot.y);
 
         const bool xValid =
-            ReadFiniteFloat(player, 0x068, snapshot.x);
+            ReadFiniteFloat(player, 0x048, snapshot.x);
 
         const bool zValid =
-            ReadFiniteFloat(player, 0x06C, snapshot.z);
+            ReadFiniteFloat(player, 0x050, snapshot.z);
 
         snapshot.positionValid = yValid && xValid && zValid;
 
-        snapshot.headingValid =
-            ReadFiniteFloat(player, 0x080, snapshot.heading);
+        {
+            float headingRad = 0.f;
+            snapshot.headingValid = ReadFiniteFloat(player, 0x054, headingRad);
+            // Titanium Entity heading is radians; Gusto's convention is
+            // 0..512 per turn (verify direction in-game, see quarm-port.md).
+            snapshot.heading = headingRad * (256.0f / 3.14159265f);
+        }
 
         return true;
     }
@@ -360,10 +379,11 @@ namespace gusto::client::rof2
             ReadStringField(zone, 0x040, snapshot.shortName);
 
         snapshot.longNameValid =
-            ReadStringField(zone, 0x0C0, snapshot.longName);
+            ReadStringField(zone, 0x060, snapshot.longName);
 
-        snapshot.zoneIdValid =
-            ReadField(zone, 0x354, snapshot.zoneId);
+        // GAMEZONEINFO has no zone id; the self Entity carries ZoneId (+0x44).
+        if (const auto* self = GetLocalPlayer())
+            snapshot.zoneIdValid = ReadField(self, 0x044, snapshot.zoneId);
 
         return true;
     }

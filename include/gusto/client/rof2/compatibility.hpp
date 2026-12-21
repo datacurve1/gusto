@@ -6,17 +6,15 @@
 
 namespace gusto::client::rof2
 {
-    inline constexpr std::uint32_t ClientDate = 20130510;
-    inline constexpr char ExpectedVersionDate[] = "May 10 2013";
-    inline constexpr char ExpectedVersionTime[] = "23:30:08";
+    // Project Quarm / TAKP Titanium client (see docs/quarm-port.md).
+    inline constexpr std::uint32_t ClientDate = 20021204;
+    inline constexpr std::uint32_t ExpectedTimeDateStamp = 1039031929; // 2002-12-04 19:58:49 UTC
 
     inline constexpr std::uintptr_t PreferredImageBase = 0x00400000;
-    inline constexpr std::uintptr_t VersionDateVA = 0x009DD250;
-    inline constexpr std::uintptr_t VersionTimeVA = 0x009DD25C;
-    inline constexpr std::uint32_t ExpectedImageSize = 0x012C3000;
+    inline constexpr std::uint32_t ExpectedImageSize = 0x00453000;
 
     inline constexpr char ExpectedSha256[] =
-        "2a8702ad9f722704f01355c0750be7d6f164a8b9c9128ba0cf286ea32b405b0e";
+        "41585afe85f419d57d6ff8a43681cbf7b030a227b8ba0c76e8f3a276d2b81012";
 
     enum class ValidationStatus
     {

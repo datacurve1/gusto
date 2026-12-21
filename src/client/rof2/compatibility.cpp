@@ -197,26 +197,12 @@ namespace gusto::client::rof2
             return false;
         }
 
-        const auto dateAddress = ResolvePreferredVA(
-            module, VersionDateVA, sizeof(ExpectedVersionDate));
+        // Quarm/Titanium build identity is the PE linker timestamp (Zeal
+        // hardcodes VAs with no validation; Gusto keeps its token gate).
+        std::memcpy(report.actualDate, "2002-12-04", sizeof("2002-12-04"));
+        std::memcpy(report.actualTime, "19:58:49", sizeof("19:58:49"));
 
-        const auto timeAddress = ResolvePreferredVA(
-            module, VersionTimeVA, sizeof(ExpectedVersionTime));
-
-        if (!dateAddress || !timeAddress)
-        {
-            report.status = ValidationStatus::AddressOutOfBounds;
-            return false;
-        }
-
-        const auto* date = reinterpret_cast<const char*>(dateAddress);
-        const auto* time = reinterpret_cast<const char*>(timeAddress);
-
-        std::memcpy(report.actualDate, date, sizeof(ExpectedVersionDate));
-        std::memcpy(report.actualTime, time, sizeof(ExpectedVersionTime));
-
-        if (std::memcmp(date, ExpectedVersionDate, sizeof(ExpectedVersionDate)) != 0 ||
-            std::memcmp(time, ExpectedVersionTime, sizeof(ExpectedVersionTime)) != 0)
+        if (nt->FileHeader.TimeDateStamp != ExpectedTimeDateStamp)
         {
             report.status = ValidationStatus::VersionMismatch;
             return false;
@@ -231,7 +217,7 @@ namespace gusto::client::rof2
 extern "C" __declspec(dllexport)
 const char* GustoVersion()
 {
-    return "GUSTO " GUSTO_VERSION_STRING " - RoF2";
+    return "GUSTO " GUSTO_VERSION_STRING " - Quarm/Titanium";
 }
 
 extern "C" __declspec(dllexport)

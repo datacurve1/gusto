@@ -27,61 +27,79 @@ namespace gusto::client::rof2::addresses
         }
     };
 
+    // Project Quarm / TAKP Titanium globals from the Quarm Zeal source
+    // (CoastalRedwood/Zeal, Zeal/game_addresses.h). See docs/quarm-port.md.
+    // There is no EverQuestInfo mega-struct on this client; EverQuestInfo
+    // aliases the GAMEZONEINFO base so existing resolve calls stay in
+    // bounds (features that read EverQuestInfo fields are inert until
+    // mapped — see the port plan).
+
     // Direct object globals.
     inline constexpr Global EverQuestInfo{
-        0x00DDF618, Storage::DirectObject
+        0x00798784, Storage::DirectObject // GAMEZONEINFO base (alias, see above)
     };
 
     inline constexpr Global ZoneInfo{
-        0x00DDF8F0, Storage::DirectObject
+        0x00798784, Storage::DirectObject // GAMEZONEINFO
     };
 
-    // Pointer-storage globals.
+    // Pointer-storage globals (address holds a pointer to the object).
     inline constexpr Global LocalPlayer{
-        0x00DD2630, Storage::PointerStorage
+        0x007F94CC, Storage::PointerStorage // Self (Entity*)
     };
 
     inline constexpr Global ControlledPlayer{
-        0x00DD2644, Storage::PointerStorage
+        0x007F94E0, Storage::PointerStorage // _ControlledPlayer (Entity*)
     };
 
     inline constexpr Global Target{
-        0x00DD2648, Storage::PointerStorage
+        0x007F94EC, Storage::PointerStorage // Target (Entity*)
     };
 
     inline constexpr Global TradeTarget{
-        0x00DD262C, Storage::PointerStorage
+        0x007F94EC, Storage::PointerStorage // no separate trade-target global found yet; alias of Target
     };
 
     inline constexpr Global Display{
-        0x00DD2660, Storage::PointerStorage
+        0x007F9510, Storage::PointerStorage // *(Display**)
     };
 
     inline constexpr Global SidlManager{
-        0x015D3D08, Storage::PointerStorage
+        0x0063D5CC, Storage::PointerStorage // pInstWindows (placeholder; SidlManager unused by Gusto today)
     };
 
     inline constexpr Global WindowManager{
-        0x015D3D00, Storage::PointerStorage
+        0x00809DB4, Storage::PointerStorage // CXWndManager**
     };
 
     inline constexpr Global ChatWindowManager{
-        0x00F71070, Storage::PointerStorage
+        0x0063D5CC, Storage::PointerStorage // placeholder until the Quarm manager layout is mapped (stage 4)
     };
 
-    // Documented relationship:
-    // EverQuestInfo::ZoneInfo is at offset 0x2D8.
-    inline constexpr std::uintptr_t ZoneInfoOffset = 0x2D8;
+    // Additional Quarm globals used by the port (not in the RoF2 table).
+    inline constexpr Global EntityListHead{
+        0x007F9498, Storage::PointerStorage // *(Entity**) — linked-list head (Next at Entity+0x7C)
+    };
 
-    static_assert(
-        ZoneInfo.preferredVA - EverQuestInfo.preferredVA == ZoneInfoOffset,
-        "RoF2 EverQuestInfo/ZoneInfo address relationship changed."
-    );
+    inline constexpr Global EntityIdArray{
+        0x0078C47C, Storage::DirectObject // Entity*[5000] spawn-id LUT (direct base)
+    };
 
-    // Sizes documented by the RoF2 reference source.
-    // These are not independently runtime-validated by GUSTO.
-    inline constexpr std::size_t EverQuestInfoReferenceSize = 0x83F9C;
-    inline constexpr std::size_t ZoneInfoReferenceSize = 0x3B4;
-    inline constexpr std::size_t DisplayReferenceSize = 0x2D6B;
-    inline constexpr std::size_t PlayerClientReferenceSize = 0x1F08;
+    inline constexpr Global GroupInfo{
+        0x007912B0, Storage::DirectObject // GroupInfo (direct base)
+    };
+
+    inline constexpr Global RaidInfo{
+        0x007914D0, Storage::DirectObject // RaidInfo (direct base)
+    };
+
+    inline constexpr Global ActiveCorpse{
+        0x007F9500, Storage::PointerStorage // Active_Corpse (Entity*)
+    };
+
+    // Sizes from the Quarm Zeal struct definitions (game_structures.h).
+    inline constexpr std::size_t EverQuestInfoReferenceSize = 0x240;
+    inline constexpr std::size_t ZoneInfoReferenceSize = 0x240; // GAMEZONEINFO (valid >= 0x23C)
+    inline constexpr std::size_t DisplayReferenceSize = 0x3000; // Display (fields to 0x2CD0+)
+    inline constexpr std::size_t PlayerClientReferenceSize = 0x160; // Entity allocation size
 }
