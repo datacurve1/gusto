@@ -5205,6 +5205,10 @@ void __fastcall CameraHook(void *camera, void *) {
 }
 } // namespace
 
+void __cdecl QuarmProcessMouseHook() {
+  if (OwnNativeMouse()) return; // skip the poll: no camera/mouse processing this frame
+  if (originalProcessMouse) originalProcessMouse();
+}
 bool InstallHudHooks(HMODULE module, const ValidatedClient &validation) {
   if (initialized)
     return true;
@@ -5215,10 +5219,18 @@ bool InstallHudHooks(HMODULE module, const ValidatedClient &validation) {
   InitializePipes(game,token);
   Load();
   LoadSkeletonLaugh();
-  // Quarm stage 3: the RoF2 mouse/input detours (and the native zoom
-  // constant check) are replaced in stage 4 from Zeal's Quarm addresses
-  // (ProcessMouseEvent 0x525DB4 etc.). The WndProc subclass installs
-  // lazily from the frame and needs no VA.
+  // Quarm stage 5d: ProcessMouseEvent detour (Zeal 0x525DB4) so the game
+  // doesn't poll mouse/camera input while Gusto UI owns the mouse. The
+  // RoF2 button/wheel detours stay dormant (WndProc consumption covers
+  // clicks; wheel goes through WM_MOUSEWHEEL).
+  {
+    BYTE actual[5]{};
+    const auto addr = ResolvePreferredVA(module, 0x525db4, sizeof(actual));
+    if (addr && Read(reinterpret_cast<void*>(addr), 0, actual))
+      InstallDetour(game, token, 0x525db4, actual, sizeof(actual),
+                    reinterpret_cast<void*>(&QuarmProcessMouseHook),
+                    reinterpret_cast<void**>(&originalProcessMouse));
+  }
   initialized = true;
   return true;
 }

@@ -612,18 +612,6 @@ namespace gusto::client::rof2
         const bool detourOk = InstallDetour(module, validation, 0x54572f, expected, sizeof(expected),
                            reinterpret_cast<void*>(&InterpretCmdHook),
                            reinterpret_cast<void**>(&g_original));
-        { // temporary install diagnostic
-            BYTE actual[9]{};
-            if (const auto addr = ResolvePreferredVA(module, 0x54572f, sizeof(actual)))
-                ReadProcessMemory(GetCurrentProcess(), reinterpret_cast<void*>(addr), actual, sizeof(actual), nullptr);
-            wchar_t buf[32768]{};
-            if (GetModuleFileNameW(module, buf, 32768)) {
-                std::ofstream out(std::filesystem::path(buf).parent_path() / L"gusto-quarm-debug.log", std::ios::app);
-                if (out) out << "interpret detour=" << (detourOk?1:0) << " bytes=";
-                if (out) for (BYTE b : actual) out << " " << std::hex << int(b) << std::dec;
-                if (out) out << "\n";
-            }
-        }
         if (!detourOk)
             return false;
         InterlockedExchange(&g_installed, 1);
