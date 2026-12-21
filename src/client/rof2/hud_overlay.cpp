@@ -264,6 +264,7 @@ float savedFov = 45;
 bool ownedFov = false;
 Point smoothPos{}, smoothAngles{};
 ULONGLONG cameraTick = 0;
+float g_barCamExtra = 0; // camera-distance bar-range extension (status diag)
 std::uint32_t localId = 0, petId = 0;
 constexpr addresses::Global EverQuest{0xe67ccc,
                                       addresses::Storage::PointerStorage};
@@ -2673,30 +2674,35 @@ void DrawOverheadBars(void *render,const D3DVIEWPORT8& view,const PlayerSnapshot
   // Zooming the camera out reveals models beyond barRange from the
   // character; extend the effective range by the camera's distance
   // from the local player so their bars stay attached when zoomed out.
-  // (Both distances are Euclidean magnitudes, so the gameplay/graphics
-  // axis conventions involved need not match.) Cached for 16ms: this
-  // used to re-walk the spawns and re-read the local actor every pass.
+  // Camera position comes from Zeal's CameraInfo (ptr var 0x63B928,
+  // Position +0x08) — the old RoF2 Display+0x118/+0xBC read is garbage
+  // on Quarm and inflated this extension to thousands of units.
+  // Cached for 16ms: this used to re-walk the spawns and re-read the
+  // local actor every pass.
   static ULONGLONG camCachedAt=0;
   static float camExtra=0;
   const auto camNow=GetTickCount64();
   if(camNow-camCachedAt>=16){
     camCachedAt=camNow; camExtra=0;
-    void* display=Global(addresses::Display);
-    void* camObj=nullptr;Point camPos{};
-    if(display&&Read(display,0x118,camObj)&&camObj&&Read(camObj,0xbc,camPos)&&
+    void* camInfo=nullptr;Point camPos{};
+    if(const auto var=VA(0x63b928,sizeof(void*)))
+      Read(reinterpret_cast<void*>(var),0,camInfo);
+    if(camInfo&&Read(camInfo,0x08,camPos)&&
        std::isfinite(camPos.x)&&std::isfinite(camPos.y)&&std::isfinite(camPos.z)){
       for(const auto& ls:hudSpawns){
         if(ls.id!=localId||!ls.actor)continue;
         ActorFields localFields;
         if(ReadActorFields(ls.object,localFields)){
+          // Both positions are raw Vec3 memory order (Y,X,Z): magnitude is exact.
           const float d=std::hypot(std::hypot(camPos.x-localFields.position.x,
                                               camPos.y-localFields.position.y),
                                    camPos.z-localFields.position.z);
-          if(std::isfinite(d))camExtra=d;
+          if(std::isfinite(d))camExtra=std::clamp(d,0.f,250.f);
         }
         break;
       }
     }
+    g_barCamExtra=camExtra;
   }
   const float effectiveRange=cfg.barRange+camExtra;
   const hud::PerfTuning tuning=Tuning();
@@ -2721,6 +2727,13 @@ void DrawOverheadBars(void *render,const D3DVIEWPORT8& view,const PlayerSnapshot
     if ((e.id==localId && !cfg.barSelf) ||
         (e.owner ? !cfg.barPets : e.type==0 ? !cfg.barPlayers : !cfg.barNpcs) ||
         (cfg.barsTargetOnly && e.object!=target))
+      continue;
+    // Zeal is_hp_updated: overhead HP bars on NPCs/pets only for the
+    // current target and pets of self/group members (self/group players
+    // are handled by the player toggles above). Without this, every NPC
+    // in range gets a bar.
+    if(e.type!=0 && !(e.object==target ||
+        (e.owner!=0 && (e.owner==localId || grouped.contains(e.owner)))))
       continue;
     const bool isTarget=e.object==target;
     const float range=(isTarget||e.type==0)?effectiveRange:npcRange;
@@ -7627,6 +7640,8 @@ bool HandleHudCommand(std::string_view text, std::string &reply) {
             ", perf=" + std::string(Tuning().lowSpec?"low-spec":"full") +
             ", cores=" + std::to_string(DetectedCores()) +
             ", maxBarStacks=" + std::to_string(Tuning().maxBarStacks) +
+            ", barRange=" + std::to_string(int(cfg.barRange)) +
+            " camExtra=" + std::to_string(int(g_barCamExtra)) +
             ", assistBar=" + std::to_string(cfg.assistBar) +
             ", raidBars=" + std::to_string(cfg.raidBars) +
             ", targetRing=" + std::to_string(cfg.targetRing) +

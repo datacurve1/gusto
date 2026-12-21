@@ -38,7 +38,8 @@ position order and 0..512 heading), map transforms and bundled maps,
 nameplate status/class/con colors and target marker, autoattack byte
 (`0x7F6FFE`) and blink fade, player-corpse identification, pet-owner
 lookup/sweep, FOV via `t3dSetCameraLens` + CameraInfo sync, target-ring
-terrain grounding/height/cone layering.
+terrain grounding/height/cone layering, NPC/pet overhead HP-bar
+eligibility (`is_hp_updated`: target and self/group pets only).
 
 Not yet Zeal-aligned (backlog, in rough priority order):
 
