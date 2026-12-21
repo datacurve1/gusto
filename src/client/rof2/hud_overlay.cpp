@@ -2582,23 +2582,28 @@ struct ActorFields {
   unsigned flags=0, visibleFrame=0;
   Point position{};
 };
-bool ReadActorFields(void* actorInfo,ActorFields& out){
-  // Quarm: e.actor is ActorInfo*; the render actor is its ViewActor_
-  // (+0x0): Position Vec3 at +0x10 (feet), Flags at +0xC (0x40000000 =
-  // invisible). No DPVS frame/alpha fields exist; alpha is derived from
-  // the invisible bit and visibleFrame is a constant sentinel.
-  if(!actorInfo)return false;
-  void* viewActor=nullptr;
-  if(!Read(actorInfo,0,viewActor)||!viewActor)return false;
-  std::array<BYTE,0x40> bytes{};
-  if(!Read(viewActor,0,bytes))return false;
+bool ReadActorFields(void* entity,ActorFields& out){
+  // Quarm: entity is an Entity*; position is its feet (Vec3 at +0x48,
+  // matching Zeal's ring/head computations). Visibility flags come from
+  // ActorInfo->ViewActor_ (+0x0) Flags+0xC (0x40000000 = invisible).
+  if(!entity)return false;
+  std::array<BYTE,0x160> bytes{};
+  if(!Read(entity,0,bytes))return false;
   auto field=[&]<class T>(std::size_t offset,T& value){std::memcpy(&value,bytes.data()+offset,sizeof(value));};
-  field(0xc,out.flags);
-  field(0x10,out.position);
-  out.definition=viewActor;
-  out.alpha=(out.flags&0x40000000u)?0.f:1.f;
-  out.visibleFrame=1;
-  return std::isfinite(out.position.x)&&std::isfinite(out.position.y)&&std::isfinite(out.position.z);
+  field(0x48,out.position);
+  if(!std::isfinite(out.position.x)||!std::isfinite(out.position.y)||!std::isfinite(out.position.z))return false;
+  out.definition=nullptr; out.alpha=1.f; out.visibleFrame=1; out.flags=0;
+  void* actorInfo=nullptr;
+  field(0x84,actorInfo);
+  if(actorInfo){
+    void* viewActor=nullptr;
+    if(Read(actorInfo,0,viewActor)&&viewActor){
+      out.definition=viewActor;
+      std::uint32_t flags=0;
+      if(Read(viewActor,0xc,flags)){ out.flags=flags; if(flags&0x40000000u)out.alpha=0.f; }
+    }
+  }
+  return true;
 }
 struct NpcVisibilityContext {unsigned frame=0,invisibleMask=0;bool ready=false;};
 NpcVisibilityContext ReadNpcVisibility(){
@@ -2683,7 +2688,7 @@ void DrawOverheadBars(void *render,const D3DVIEWPORT8& view,const PlayerSnapshot
       for(const auto& ls:hudSpawns){
         if(ls.id!=localId||!ls.actor)continue;
         ActorFields localFields;
-        if(ReadActorFields(ls.actor,localFields)){
+        if(ReadActorFields(ls.object,localFields)){
           const float d=std::hypot(std::hypot(camPos.x-localFields.position.x,
                                               camPos.y-localFields.position.y),
                                    camPos.z-localFields.position.z);
@@ -2753,7 +2758,7 @@ void DrawOverheadBars(void *render,const D3DVIEWPORT8& view,const PlayerSnapshot
     std::uint32_t actual=0;
     { std::uint16_t actualW=0; if(!Read(e.object,0x94,actualW)||actualW!=e.id)return; }
     ActorFields actorFields;
-    if(!ReadActorFields(e.actor,actorFields))return;
+    if(!ReadActorFields(e.object,actorFields))return;
     if(e.type!=0 && !NpcModelVisible(e,actorFields,visibility))return;
     float x=0,y=0,depth=0;
     if(!ScreenHeadPoint(actorFields.position,e.height,vp,view,x,y,&depth))return;
@@ -2826,7 +2831,7 @@ void DrawTagTexts(void* render,const D3DVIEWPORT8& view){
     const auto it=texts.find(e.actor);
     if(it==texts.end())continue;
     ActorFields actorFields;
-    if(!ReadActorFields(e.actor,actorFields))continue;
+    if(!ReadActorFields(e.object,actorFields))continue;
     float x=0,y=0,depth=0;
     if(!ScreenHeadPoint(actorFields.position,e.height,vp,view,x,y,&depth))continue;
     // Depth-test tag text like NPC bars so it is occluded by meshes and
@@ -3568,14 +3573,23 @@ std::string LowerAscii(std::string_view s){
 const std::vector<std::string>& RingTextureNames(){
   if(ringTexturesScanned)return ringTextureNames;
   ringTexturesScanned=true;
-  const auto dir=SpellGameDirectory()/L"targetrings";
-  std::error_code ec;
-  if(!std::filesystem::is_directory(dir,ec))return ringTextureNames;
-  for(const auto& entry:std::filesystem::directory_iterator(dir,ec)){
-    if(ec)break;
-    if(!entry.is_regular_file(ec))continue;
-    if(LowerAscii(entry.path().extension().string())!=".tga")continue;
-    ringTextureNames.push_back(entry.path().stem().string());
+  // Quarm installs keep Zeal's textures under uifiles/zeal/targetrings;
+  // accept both that and the classic <game>/targetrings folder.
+  const std::filesystem::path dirs[]={
+    SpellGameDirectory()/L"targetrings",
+    SpellGameDirectory()/L"uifiles"/L"zeal"/L"targetrings"};
+  std::unordered_set<std::string> seen;
+  for(const auto& dir:dirs){
+    std::error_code ec;
+    if(!std::filesystem::is_directory(dir,ec))continue;
+    for(const auto& entry:std::filesystem::directory_iterator(dir,ec)){
+      if(ec)break;
+      if(!entry.is_regular_file(ec))continue;
+      if(LowerAscii(entry.path().extension().string())!=".tga")continue;
+      std::string stem=entry.path().stem().string();
+      if(!seen.insert(LowerAscii(stem)).second)continue;
+      ringTextureNames.push_back(stem);
+    }
   }
   std::sort(ringTextureNames.begin(),ringTextureNames.end());
   return ringTextureNames;
@@ -3645,7 +3659,12 @@ RingTexEntry* LoadRingTexture(const std::string& name){
   }
   RingTexEntry entry;
   const std::wstring wideName(name.begin(),name.end());
-  const auto path=SpellGameDirectory()/L"targetrings"/(wideName+L".tga");
+  auto path=SpellGameDirectory()/L"targetrings"/(wideName+L".tga");
+  { std::error_code pec;
+    if(!std::filesystem::is_regular_file(path,pec)){
+      const auto alt=SpellGameDirectory()/L"uifiles"/L"zeal"/L"targetrings"/(wideName+L".tga");
+      if(std::filesystem::is_regular_file(alt,pec))path=alt;
+    } }
   // Deterministic upload: decode the TGA ourselves (verified byte-correct
   // against all 18 pack files), pad to power-of-two by edge replication in
   // a system-memory texture, then UpdateSurface into a DEFAULT autogen
@@ -3734,7 +3753,7 @@ void DrawTargetRing(void* render,const D3DVIEWPORT8& view,const PlayerSnapshot& 
   D3DMATRIX vp{};
   vp=g_viewProj; if(!g_viewProjValid)return;
   ActorFields actorFields;
-  if(!ReadActorFields(found->actor,actorFields)){setRingDiag("actor read fail");return;}
+  if(!ReadActorFields(found->object,actorFields)){setRingDiag("actor read fail");return;}
   const float outer=cfg.targetRingOuter;
   if(!std::isfinite(outer)||outer<.5f||outer>80)return;
   const float inner=hud::TargetRingInnerRadius(outer,cfg.targetRingInner);
@@ -4437,7 +4456,7 @@ void DrawChatBubbles(void* render, const D3DVIEWPORT8& view) {
     if (spawn->type==0 ? !cfg.chatBubblesPlayers : !cfg.chatBubblesNpcs) continue;
     float x = 0, y = 0;
     ActorFields actorFields;
-    if (!ReadActorFields(spawn->actor, actorFields)) continue;
+    if (!ReadActorFields(spawn->object, actorFields)) continue;
     float headDepth = 0;
     if (!ScreenHeadPoint(actorFields.position, spawn->height, vp, view, x, y, &headDepth)) continue;
     const float bs = s * cfg.bubbleScale;

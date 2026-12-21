@@ -473,13 +473,17 @@ namespace gusto::client::rof2
             int afk = 0;
             copy(selfBytes, 0x11C, afk);
             status.afk = afk != 0;
-            status.lfg = false; // no known LFG field on the Quarm Entity
+            BYTE ldByte = 0;
+            copy(selfBytes, 0x108, ldByte);
+            status.ld = ldByte != 0;
+            std::uint32_t anon = 0;
+            copy(selfBytes, 0x114, anon);
+            status.roleplay = anon == 2;
             short guild = 0, selfGuild = 0;
             copy(selfBytes, 0xA0, guild);
             copy(localBytes, 0xA0, selfGuild);
             status.myGuild = guild > 0 && guild == selfGuild;
             status.otherGuild = guild > 0 && guild != selfGuild;
-            status.guildLfg = false;
             status.self = selfBytes == localBytes;
             std::uint16_t id = 0;
             copy(selfBytes, 0x94, id);
@@ -488,8 +492,24 @@ namespace gusto::client::rof2
             copy(selfBytes, 0x01, nameText);
             nameText[sizeof(nameText) - 1] = '\0';
             status.raid = RaidNamesCached().contains(std::string(nameText));
-            status.pvpEnemy = false; // no mapped PvP fields on Quarm yet
-            status.pvpAlly = false;
+            // LFG via ActorInfo.IsLookingForGroup (+0x438, Zeal ActorInfo).
+            void* actorInfo = nullptr;
+            copy(selfBytes, 0x84, actorInfo);
+            std::uint32_t lfg = 0;
+            if (actorInfo) copy(static_cast<const BYTE*>(actorInfo), 0x438, lfg);
+            status.lfg = lfg != 0;
+            status.guildLfg = status.lfg && status.myGuild;
+            // PvP per Zeal get_player_color_index: IsPlayerKill flag
+            // (+0xB0); self is always the PVP color, guild/group/raid
+            // members are allies, everyone else is an enemy.
+            BYTE pvpFlag = 0;
+            copy(selfBytes, 0xB0, pvpFlag);
+            if (pvpFlag)
+            {
+                if (status.self) status.pvpEnemy = true;
+                else if (status.myGuild || status.group || status.raid) status.pvpAlly = true;
+                else status.pvpEnemy = true;
+            }
             return status;
         }
 
