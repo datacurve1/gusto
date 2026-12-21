@@ -4,6 +4,7 @@
 // THIRD_PARTY_NOTICES.md.
 #include "gusto/client/rof2/hud_overlay.hpp"
 #include "gusto/client/rof2/chat_input.hpp"
+#include "gusto/client/rof2/crosstalk.hpp"
 #include "gusto/client/rof2/interpret_cmd_hook.hpp"
 #include "gusto/client/rof2/addresses.hpp"
 #include "gusto/client/rof2/globals.hpp"
@@ -44,6 +45,14 @@ namespace gusto::client::rof2 {
 void EnsureAdvSoundsLoaded(); // defined after AdvEndsWithSoundExt below
 void EnsureAdvEmoteNames(); // defined after AdvEndsWithSoundExt below
 std::string AdvResolveSoundToken(const std::string& body); // chat sound token -> pack filename (or "")
+bool AdvEndsWithSoundExt(std::string_view s); // defined below (after DrawChatBubbles)
+bool AdvIsSndPrefixToken(const std::string& s, std::string* fileOut); // defined below (default arg there)
+bool AdvIsUrlToken(const std::string& s); // defined below
+extern bool g_xtWorkerActive; // crosstalk worker state, defined with the crosstalk glue below
+extern std::string g_xtWorkerKey;
+extern bool mainChatFiltersApplied;
+extern std::string g_mainFilterDiag;
+bool ApplyMainChatFilters(); // defined with the crosstalk glue below
 namespace {
 using hud::Point;
 HMODULE game = nullptr;
@@ -66,6 +75,7 @@ struct Guard {
   Guard() : cs_(Lock()) { EnterCriticalSection(cs_); }
   ~Guard() { LeaveCriticalSection(cs_); }
 };
+inline constexpr const char* kDefaultCrosstalkRelay = "75.183.12.73:46599"; // home relay (srv01 via router forward)
 struct Settings {
   bool minimap = true, rotate = false, autoZ = true, group = true,
        raid = true, labels = true, floating = true;
@@ -87,7 +97,8 @@ struct Settings {
   int targetRingStyle=0; std::string targetRingTexture;
   float targetRingOuter=10, targetRingInner=.5f, targetRingTransparency=.7f, targetRingFlash=1;
   bool targetRingCone=true, targetRingTargetColor=false, targetRingIndicator=true,
-       targetRingDisableSelf=true, targetRingMatchHeading=false;
+       targetRingDisableSelf=true;
+  bool targetRingSpin=false; // false (default): ring turns with the target's heading; true: free slow spin
   int chatTimestamps=0; bool tellSound=false;
   std::string tellSoundName="Ding!", inviteSoundName="Ding!";
   bool inviteSound=false;
@@ -96,6 +107,7 @@ struct Settings {
   bool chatBubblesPlayers=false, chatBubblesNpcs=false; // say bubbles, split by speaker type
   float bubbleScale=1; // bubble size multiplier
   float emoticonScale=4; // :name: bubble image size relative to the text line (400% max by default)
+  float bubbleDistance=200; // chat bubbles appear for speakers within this many units (20-300)
   std::uint32_t bubbleColor=0xffffff, bubbleFontColor=0x141414;
   bool triggers=false; float triggerX=100,triggerY=200;
   bool autoConsent=false; // Zeal: grant /consent on "Consent me" tells from group/raid/guild
@@ -105,6 +117,12 @@ struct Settings {
   std::uint32_t advChatFilters=0x7f; // bits: Say Tell Guild GroupRaid Public Emote Other
   float advChatOpacity=1.f; // adv window background/frame opacity (text stays opaque)
   float advChatEmoticonScale=6.f; // adv-window emoticon size (600% default; chat bubbles use emoticonScale)
+  bool advChatCharcoal=false; // dark adv-chat window, UI skin dropped (off by default)
+  bool mainChatFiltersOff=false; // native Main Chat channels moved to Other Chat (Gusto Chat only)
+  std::array<int,57> mainChatOrig{}; bool mainChatOrigValid=false; // saved ChannelMap to restore
+  bool crosstalk=false; // cross-server relay chat enabled (off by default)
+  std::string crosstalkRelay = kDefaultCrosstalkRelay; // relay host:port (default home relay; autoconnects first run)
+  std::string crosstalkServer; // manual server shortname override; empty = auto-detect
   bool expRateShow=false; // exp points/hour under the minimap clock
   int floatSizeIdx=1; // index into hud::FloatTextScales (Zeal /fcd size)
   bool buffTimers=true; // buff panel (own buffs; separated from minimap)
@@ -352,7 +370,7 @@ void Save() {
   put(L"TargetRingFlash",cfg.targetRingFlash);
   put(L"TargetRingCone",cfg.targetRingCone); put(L"TargetRingTargetColor",cfg.targetRingTargetColor);
   put(L"TargetRingIndicator",cfg.targetRingIndicator); put(L"TargetRingDisableSelf",cfg.targetRingDisableSelf);
-  put(L"TargetRingMatchHeading",cfg.targetRingMatchHeading);
+  put(L"TargetRingSpin",cfg.targetRingSpin);
   put(L"ChatTimestamps",cfg.chatTimestamps); put(L"TellSound",cfg.tellSound);
   put(L"InviteSound",cfg.inviteSound);
   put(L"ChatAbbrev",cfg.abbrevChat); put(L"ClassChatColors",cfg.classChatColors);
@@ -360,12 +378,21 @@ void Save() {
   put(L"ChatBubblesPlayers",cfg.chatBubblesPlayers); put(L"ChatBubblesNpcs",cfg.chatBubblesNpcs);
   put(L"BubbleScale",cfg.bubbleScale);
   put(L"EmoticonScale",cfg.emoticonScale);
+  put(L"BubbleDistance",int(cfg.bubbleDistance));
   put(L"BubbleColor",cfg.bubbleColor&0xffffffu); put(L"BubbleFontColor",cfg.bubbleFontColor&0xffffffu);
   put(L"Triggers",cfg.triggers); put(L"TriggerX",cfg.triggerX); put(L"TriggerY",cfg.triggerY);
   put(L"AutoConsent",cfg.autoConsent); put(L"AutoConsentAll",cfg.autoConsentAll); put(L"ExpRateShow",cfg.expRateShow);
   put(L"AdvChat",cfg.advChat); put(L"AdvChatX",int(cfg.advChatX)); put(L"AdvChatY",int(cfg.advChatY));
   put(L"AdvChatW",int(cfg.advChatW)); put(L"AdvChatH",int(cfg.advChatH)); put(L"AdvChatFilters",int(cfg.advChatFilters));
   put(L"AdvChatOpacity",cfg.advChatOpacity); put(L"AdvChatEmoticonScale",cfg.advChatEmoticonScale);
+  put(L"AdvChatCharcoal",cfg.advChatCharcoal);
+  put(L"MainChatFiltersOff",cfg.mainChatFiltersOff);
+  put(L"MainChatOrigValid",cfg.mainChatOrigValid);
+  for (int i = 0; i < 57; ++i) {
+    const std::wstring key = L"MainChatMap" + std::to_wstring(i);
+    put(key.c_str(), cfg.mainChatOrig[std::size_t(i)]);
+  }
+  put(L"Crosstalk",cfg.crosstalk);
   put(L"FloatSize",cfg.floatSizeIdx);
   put(L"BuffTimers",cfg.buffTimers); put(L"TickBar",cfg.tickBar);
   put(L"BuffX",cfg.buffX); put(L"BuffY",cfg.buffY);
@@ -385,6 +412,8 @@ void Save() {
   putText(L"RaidClassNever",hud::JoinClassFlags(cfg.raidOptions.classNever));
   putText(L"TriggerFile",cfg.triggerFile);
   putText(L"TargetRingTexture",cfg.targetRingTexture);
+  putText(L"CrosstalkRelay",cfg.crosstalkRelay);
+  putText(L"CrosstalkServer",cfg.crosstalkServer);
   putText(L"TellSoundFile",cfg.tellSoundName);
   putText(L"InviteSoundFile",cfg.inviteSoundName);
   auto names=GetNameplateOptions();
@@ -500,7 +529,7 @@ void Load() {
   cfg.targetRingTargetColor=get(L"TargetRingTargetColor",0)!=0;
   cfg.targetRingIndicator=get(L"TargetRingIndicator",1)!=0;
   cfg.targetRingDisableSelf=get(L"TargetRingDisableSelf",1)!=0;
-  cfg.targetRingMatchHeading=get(L"TargetRingMatchHeading",0)!=0;
+  cfg.targetRingSpin=get(L"TargetRingSpin",0)!=0; // default off: ring turns with the target's heading
   {
     wchar_t texBuf[256]{};
     if(GetPrivateProfileStringW(L"GustoHUD",L"TargetRingTexture",L"",texBuf,256,settingsPath.c_str())){
@@ -514,6 +543,7 @@ void Load() {
   cfg.chatBubblesPlayers=get(L"ChatBubblesPlayers",get(L"ChatBubbles",0))!=0;
   cfg.bubbleScale=number(L"BubbleScale",1,.5f,2.5f);
   cfg.emoticonScale=number(L"EmoticonScale",4.f,.25f,4.f);
+  cfg.bubbleDistance=number(L"BubbleDistance",200.f,20.f,300.f);
   cfg.bubbleColor=0xff000000u|(std::uint32_t(get(L"BubbleColor",0xffffff))&0xffffffu);
   cfg.bubbleFontColor=0xff000000u|(std::uint32_t(get(L"BubbleFontColor",0x141414))&0xffffffu);
   cfg.chatBubblesNpcs=get(L"ChatBubblesNpcs",get(L"ChatBubbles",0))!=0;
@@ -541,6 +571,32 @@ void Load() {
   cfg.advChatFilters=std::uint32_t(get(L"AdvChatFilters",0x7f))&0x7fu;
   cfg.advChatOpacity=number(L"AdvChatOpacity",1.f,.2f,1.f);
   cfg.advChatEmoticonScale=number(L"AdvChatEmoticonScale",6.f,.25f,10.f);
+  cfg.advChatCharcoal=get(L"AdvChatCharcoal",0)!=0;
+  cfg.mainChatFiltersOff=get(L"MainChatFiltersOff",0)!=0;
+  cfg.mainChatOrigValid=get(L"MainChatOrigValid",0)!=0;
+  for (int i = 0; i < 57; ++i) {
+    const std::wstring key = L"MainChatMap" + std::to_wstring(i);
+    cfg.mainChatOrig[std::size_t(i)] = get(key.c_str(), 0);
+  }
+  cfg.crosstalk=get(L"Crosstalk",0)!=0;
+  {
+    wchar_t xtBuf[256]{};
+    auto loadXtText = [&](const wchar_t* key, std::string& field) {
+      field.clear();
+      if (GetPrivateProfileStringW(L"GustoHUD", key, L"", xtBuf, 256, settingsPath.c_str())) {
+        for (wchar_t c : xtBuf) { if (!c) break; field.push_back(c < 128 ? char(c) : ' '); }
+      }
+    };
+    loadXtText(L"CrosstalkRelay", cfg.crosstalkRelay);
+    loadXtText(L"CrosstalkServer", cfg.crosstalkServer);
+    if (cfg.crosstalkRelay.empty()) {
+      // First run (or relay never configured): autoconnect to the default
+      // relay. Save() then persists the filled-in relay, so turning
+      // Crosstalk off afterwards sticks.
+      cfg.crosstalkRelay = kDefaultCrosstalkRelay;
+      cfg.crosstalk = true;
+    }
+  }
   cfg.expRateShow=get(L"ExpRateShow",0)!=0;
   cfg.floatSizeIdx=std::clamp(get(L"FloatSize",1),0,4);
   cfg.buffTimers=get(L"BuffTimers",1)!=0;
@@ -1096,8 +1152,14 @@ struct BubbleLinkHit {
   std::string display;
   bool stml = false;
   bool dialog = false;
+  bool url = false; // web link: body is the URL, click opens the browser
 };
 std::vector<BubbleLinkHit> bubbleLinkHits;
+struct BubbleSoundHit {
+  Button rect{};
+  std::string file; // gusto-sounds pack filename to play on click
+};
+std::vector<BubbleSoundHit> bubbleSoundHits;
 struct BubbleItemTipState {
   bool open = false;
   float x = 0, y = 0;
@@ -1116,7 +1178,8 @@ std::vector<BubbleScrollHit> bubbleScrollHits;
 std::vector<std::vector<hud::ChatBubbleSegment>> WrapBubbleSegments(
     const std::vector<hud::ChatBubbleSegment>& segs, float s, int font);
 enum AdvChan { AdvSay=0, AdvTell, AdvGuild, AdvGroupRaid, AdvPublic, AdvEmote, AdvOther };
-struct AdvChatLine { std::string text; int channel = AdvOther; };
+struct AdvChatLine { std::string text; int channel = AdvOther; std::uint32_t color = 0; // player-defined ARGB, or 0 = per-tab default
+  std::string xtName; bool xtRemote = false; }; // Crosstalk: "SRV:Name" first token; remote names draw orange
 std::vector<AdvChatLine> advChatLines;
 int advChatScroll = 0; // lines scrolled up from the bottom (0 = follow)
 bool advChatStick = true; // follow newest messages unless user scrolled up
@@ -1210,6 +1273,18 @@ void PlayAdvSound(const std::string& url) {
   }
   ShellExecuteW(nullptr, L"open", wideOf(url).c_str(), nullptr, nullptr, SW_SHOWNORMAL);
 }
+// Open a web link in the default browser: strip surrounding punctuation the
+// chat token may carry, and give bare domains a scheme.
+void OpenAdvUrl(const std::string& raw) {
+  std::string url = raw;
+  while (!url.empty() && std::strchr(".,;:!?)]}\"'", url.back())) url.pop_back();
+  while (!url.empty() && (url.front() == '"' || url.front() == '\'' || url.front() == '(' ||
+                          url.front() == '[' || url.front() == '<'))
+    url.erase(url.begin());
+  if (url.empty()) return;
+  if (url.find("://") == std::string::npos) url = "http://" + url;
+  ShellExecuteW(nullptr, L"open", std::wstring(url.begin(), url.end()).c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+}
 void AdvSendChatInput() {
   std::string text = advChatInput;
   while (!text.empty() && (text.front() == ' ' || text.front() == '\t')) text.erase(text.begin());
@@ -1218,7 +1293,23 @@ void AdvSendChatInput() {
   if (advChatHistory.empty() || advChatHistory.back() != text) advChatHistory.push_back(text);
   advChatHistIdx = -1;
   const std::string cmd = (text[0] == '/') ? text : "/say " + text;
-  SubmitHudCommand(cmd.c_str());
+  // SubmitHudCommand calls the original InterpretCmd directly, bypassing the
+  // detour, so Gusto-only commands (/ct, /gusto, ...) must be handled here.
+  bool handled = false;
+  std::string hudReply;
+  {
+    std::string low = hud::LowerAscii(cmd);
+    if (low.rfind("/ct", 0) == 0 && (low.size() == 3 || low[3] == ' ' || low[3] == '\t')) {
+      HandleCrosstalkCommand(cmd.c_str(), hudReply);
+      handled = true;
+    }
+  }
+  if (!handled && HandleHudCommand(cmd, hudReply)) handled = true;
+  if (handled) {
+    if (!hudReply.empty()) InjectLocalChatLine(hudReply.c_str(), 273);
+  } else {
+    SubmitHudCommand(cmd.c_str());
+  }
   if (cmd.rfind("/tell ", 0) == 0 || cmd.rfind("/t ", 0) == 0 || cmd.rfind("/te ", 0) == 0) {
     std::istringstream iss(cmd);
     std::string slash, name;
@@ -1253,6 +1344,9 @@ bool OwnedPoint(float x, float y) {
     if (Inside(x, y, b))
       return true;
   for (const auto& h : bubbleLinkHits)
+    if (Inside(x, y, h.rect))
+      return true;
+  for (const auto& h : bubbleSoundHits)
     if (Inside(x, y, h.rect))
       return true;
   for (const auto& h : bubbleScrollHits)
@@ -1444,6 +1538,7 @@ void Action(int a) {
   case 152: cfg.raidOptions.showAll=!cfg.raidOptions.showAll; break;
   case 153: cfg.raidOptions.byGroup=!cfg.raidOptions.byGroup; break;
   case 154: cfg.targetRing=!cfg.targetRing; break;
+  case 155: cfg.targetRingSpin=!cfg.targetRingSpin; break;
   case 163: cfg.targetRingStyle=(cfg.targetRingStyle+4)%5;cfg.targetRingTexture.clear();break;
   case 164: cfg.targetRingStyle=(cfg.targetRingStyle+1)%5;cfg.targetRingTexture.clear();break;
   case 165: cfg.targetRingOuter=std::max(1.f,cfg.targetRingOuter-1);break;
@@ -1496,6 +1591,15 @@ void Action(int a) {
   case 225: cfg.bubbleFontColor=0xff000000u|bubbleFontColorChoices[(BubbleFontColorIndex(cfg.bubbleFontColor)+1)%6]; break;
   case 226: cfg.emoticonScale=std::clamp(cfg.emoticonScale-.25f,.25f,4.f); break;
   case 227: cfg.emoticonScale=std::clamp(cfg.emoticonScale+.25f,.25f,4.f); break;
+  case 218: cfg.bubbleDistance=std::clamp(cfg.bubbleDistance-10.f,20.f,300.f); break;
+  case 219: cfg.bubbleDistance=std::clamp(cfg.bubbleDistance+10.f,20.f,300.f); break;
+  case 228: cfg.advChatCharcoal=!cfg.advChatCharcoal; break;
+  case 229: {
+    cfg.mainChatFiltersOff=!cfg.mainChatFiltersOff;
+    if (ApplyMainChatFilters()) mainChatFiltersApplied = cfg.mainChatFiltersOff;
+    break;
+  }
+  case 230: cfg.crosstalk=!cfg.crosstalk; if(!cfg.crosstalk){CrosstalkStop();g_xtWorkerActive=false;g_xtWorkerKey.clear();} break;
   case 41: cfg.healing=!cfg.healing; break;
   case 42: cfg.players=!cfg.players; break;
   case 43: cfg.pets=!cfg.pets; break;
@@ -1688,19 +1792,18 @@ LRESULT CALLBACK HudWndProc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp) {
       for (const auto& hit : advHits) {
         if (!Inside(x, y, hit.rect)) continue;
         if (hit.kind == 1) {
-          std::string linkLine;
-          if (hit.stml) linkLine = "<a href=\"" + hit.body + "\">" + hit.display + "</a>";
-          else linkLine = std::string(1, '\x12') + hit.body + hit.display + '\x12';
-          InjectLocalChatLine(linkLine.c_str(), 258);
+          if (hit.stml && AdvIsUrlToken(hit.body)) {
+            OpenAdvUrl(hit.body); // STML web link: open in the browser, not as an item link
+          } else {
+            std::string linkLine;
+            if (hit.stml) linkLine = "<a href=\"" + hit.body + "\">" + hit.display + "</a>";
+            else linkLine = std::string(1, '\x12') + hit.body + hit.display + '\x12';
+            InjectLocalChatLine(linkLine.c_str(), 258);
+          }
         } else if (hit.kind == 2) {
           SubmitHudCommand(("/say " + hit.body).c_str());
         } else if (hit.kind == 3) {
-          std::string url = hit.body;
-          while (!url.empty() && (url.back() == '.' || url.back() == ',' || url.back() == ';' ||
-                 url.back() == ':' || url.back() == '!' || url.back() == '?' ||
-                 url.back() == ')' || url.back() == ']' || url.back() == '}'))
-            url.pop_back();
-          if (url.rfind("www.", 0) == 0) url = "http://" + url;
+          OpenAdvUrl(hit.body); // plain URL token: open in the default browser
         } else if (hit.kind == 4) {
           std::string snd = hit.body;
           if (snd.rfind("http", 0) == 0 || snd.rfind("www.", 0) == 0) {
@@ -1717,9 +1820,22 @@ LRESULT CALLBACK HudWndProc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp) {
         button = true;
         break;
       }
+      for (const auto& hit : bubbleSoundHits) {
+        if (Inside(x, y, hit.rect)) {
+          const std::string snd = (SpellGameDirectory() / L"gusto-sounds" /
+                                   std::wstring(hit.file.begin(), hit.file.end())).string();
+          PlayAdvSound(snd);
+          lastBubbleDiag = "bub:sound " + hit.file;
+          button = true;
+          break;
+        }
+      }
       for (const auto& hit : bubbleLinkHits) {
         if (Inside(x, y, hit.rect)) {
-          if (hit.dialog) {
+          if (hit.url) {
+            OpenAdvUrl(hit.body);
+            lastBubbleDiag = "bub:url " + hit.body;
+          } else if (hit.dialog) {
             SubmitHudCommand(("/say " + hit.body).c_str());
             lastBubbleDiag = "bub:dialog " + hit.body;
           } else {
@@ -3177,12 +3293,16 @@ void DrawMenu(const D3DVIEWPORT9 &view) {
     row("Player chat bubbles",cfg.chatBubblesPlayers,216);
     row("NPC chat bubbles",cfg.chatBubblesNpcs,217);
     adjust("Bubble size: "+std::to_string(int(cfg.bubbleScale*100))+"%",220,221);
+    adjust("Bubble distance: "+std::to_string(int(cfg.bubbleDistance))+" units",218,219);
     adjust(std::string("Bubble color: ")+bubbleColorNames[BubbleColorIndex(cfg.bubbleColor)],222,223);
     adjust(std::string("Bubble font color: ")+bubbleFontColorNames[BubbleFontColorIndex(cfg.bubbleFontColor)],224,225);
     adjust("Emoticon size: "+std::to_string(int(cfg.emoticonScale*100))+"%",226,227);
     row("Chat triggers",cfg.triggers,159);
     row("Auto-consent tells",cfg.autoConsent,176);
     row("Advanced chat window",cfg.advChat,300);
+    row("Dark chat window (no UI skin)",cfg.advChatCharcoal,228);
+    row("Main chat filters off (Gusto only)",cfg.mainChatFiltersOff,229);
+    row("Crosstalk relay chat (/ct)",cfg.crosstalk,230);
     adjust("Adv chat opacity: "+std::to_string(int(cfg.advChatOpacity*100.f))+"%",322,323);
     adjust("Adv chat emoticons: "+std::to_string(int(cfg.advChatEmoticonScale*100.f))+"%",324,325);
     header("Sounds");
@@ -3223,6 +3343,8 @@ void DrawMenu(const D3DVIEWPORT9 &view) {
     adjust("Ring size: "+std::to_string(int(cfg.targetRingOuter)),165,166);
     adjust("Ring inner %: "+std::to_string(int(cfg.targetRingInner*100+.5f)),167,168);
     adjust(std::string("Ring texture: ")+(cfg.targetRingTexture.empty()?"(procedural)":cfg.targetRingTexture),169,170);
+    row("Spin target ring",cfg.targetRingSpin,155);
+    canvas.Text(x+14*s,y+12*s,"Off: turns with target. TANK=front, STAB=back.",TextColor,0,s); y+=26*s;
   } else if (menuPage==4) {
     row("Camera enhancements",cfg.camera,13);
     adjust("FOV (Zeal units): "+std::to_string(int(cfg.fov)),14,15);
@@ -3648,7 +3770,12 @@ void DrawTargetRing(void* render,const D3DVIEWPORT9& view,const PlayerSnapshot& 
   }
   const float headingRad=found->heading*2*hud::Pi/512.f;
   const float timeRad=float(GetTickCount64()%6000)/6000.f*2*hud::Pi;
-  const float rotation=cfg.targetRingMatchHeading?headingRad:timeRad;
+  // TankStab alignment: the texture seam (TANK marker) sits at angle=rotation
+  // and the STAB marker half a turn later, so heading-locked rotation with a
+  // zero offset puts TANK at the target's front and STAB at its back. Spin
+  // mode (toggle on) free-spins instead; heading-lock is the default.
+  constexpr float kRingHeadingOffset=0.f;
+  const float rotation=cfg.targetRingSpin?timeRad:headingRad+kRingHeadingOffset;
   setRingDiag(ringTex?"ok textured":"ok procedural");
   canvas.Depth(true,0);
   auto quad=[&](float r1,float r2,float a1,float a2,float z,std::uint32_t col,
@@ -4100,7 +4227,43 @@ float BubbleFontHeightPx(int font, float scale) {
 float BubbleEmoticonHeight(int font, float scale) {
   return BubbleFontHeightPx(font, scale) * 1.15f * cfg.emoticonScale;
 }
+// Sound bites in bubbles mirror the adv-chat window: snd:<name> and :name:
+// (when no emoticon image has that name) render as a lone play button, a
+// bare <file>.mp3 in the pack renders as button + filename. fileOut gets
+// the resolved pack filename; bareFile marks the button+text form.
+bool BubbleSoundFile(const hud::ChatBubbleSegment& sg, std::string* fileOut = nullptr,
+                     bool* bareFile = nullptr) {
+  if (bareFile) *bareFile = false;
+  if (sg.link || sg.dialog) return false;
+  std::string file;
+  if (sg.emoticon) {
+    if (FindBubbleEmoticon(sg.body)) return false; // emoticon image wins, like adv chat
+    if (AdvIsSndPrefixToken("snd:" + sg.body, &file)) { if (fileOut) *fileOut = file; return true; }
+    return false;
+  }
+  if (AdvIsSndPrefixToken(sg.text, &file)) { if (fileOut) *fileOut = file; return true; }
+  if (AdvEndsWithSoundExt(sg.text)) {
+    EnsureAdvSoundsLoaded();
+    std::string t = sg.text;
+    while (!t.empty() && std::strchr(".,;:!?)]}\"'", t.back())) t.pop_back();
+    const std::string low = hud::LowerAscii(t);
+    for (const auto& f : advSoundFiles)
+      if (hud::LowerAscii(f) == low) { if (fileOut) *fileOut = f; if (bareFile) *bareFile = true; return true; }
+  }
+  return false;
+}
+float BubbleSoundButtonSize(int font, float scale) {
+  return BubbleEmoticonHeight(font, scale); // inherits bubble emoticon height (Emoticon size setting)
+}
 float BubbleTokenWidth(const hud::ChatBubbleSegment& sg, int font, float scale) {
+  {
+    std::string sndFile;
+    bool bare = false;
+    if (BubbleSoundFile(sg, &sndFile, &bare)) {
+      const float btn = BubbleSoundButtonSize(font, scale);
+      return bare ? btn + 4 * scale + canvas.Width(sg.text, font, scale) : btn;
+    }
+  }
   if (sg.emoticon) {
     if (const BubbleEmoticon* e = FindBubbleEmoticon(sg.body)) {
       const float eh = BubbleEmoticonHeight(font, scale);
@@ -4172,7 +4335,7 @@ std::vector<std::vector<hud::ChatBubbleSegment>> WrapBubbleSegments(
     if (!cur.empty()) { lines.push_back(cur); cur.clear(); curW = 0; }
   };
   for (auto& tk : toks) {
-    while (!tk.emoticon && !tk.text.empty() && canvas.Width(tk.text, font, s) > maxW) {
+    while (!tk.emoticon && !BubbleSoundFile(tk) && !tk.text.empty() && canvas.Width(tk.text, font, s) > maxW) {
       const float avail = maxW - (cur.empty() ? 0 : curW + spaceW);
       std::size_t k = 1;
       while (k < tk.text.size() && canvas.Width(tk.text.substr(0, k + 1), font, s) <= avail) ++k;
@@ -4246,6 +4409,7 @@ void DrawBubbleItemTip(const D3DVIEWPORT9& view) {
 }
 void DrawChatBubbles(void* render, const D3DVIEWPORT9& view) {
   bubbleLinkHits.clear();
+  bubbleSoundHits.clear();
   bubbleScrollHits.clear();
   static ULONGLONG lastBubbleTick = 0;
   const auto now = GetTickCount64();
@@ -4296,9 +4460,12 @@ void DrawChatBubbles(void* render, const D3DVIEWPORT9& view) {
     float bh = 14.f * bs;
     for (int li = b.scroll; li < b.scroll + visCount; ++li) {
       float lh = pitch;
-      for (const auto& tok : allLines[li])
+      for (const auto& tok : allLines[li]) {
         if (tok.emoticon && FindBubbleEmoticon(tok.body))
           lh = std::max(lh, BubbleEmoticonHeight(bf, bs));
+        if (BubbleSoundFile(tok))
+          lh = std::max(lh, BubbleSoundButtonSize(bf, bs)); // play button is emoticon-sized; keep it inside the card
+      }
       visHeights.push_back(lh);
       bh += lh;
     }
@@ -4363,7 +4530,34 @@ void DrawChatBubbles(void* render, const D3DVIEWPORT9& view) {
       for (const auto& tok : ln) {
         const float tw = BubbleTokenWidth(tok, bf, bs);
         bool drewImage = false;
-        if (tok.emoticon) {
+        std::string sndFile;
+        bool sndBare = false;
+        const bool isSound = BubbleSoundFile(tok, &sndFile, &sndBare);
+        if (isSound) { // play button for a posted sound bite; click plays it
+          const float btn = BubbleSoundButtonSize(bf, bs);
+          const float by = ly + std::max(0.f, (lh - btn) / 2.f);
+          { // the same play button Gusto Chat draws: dark fill, green edge, white triangle
+            const std::uint32_t edge = (a255 << 24) | 0x7cff7cu;
+            canvas.Rect(tx, by, btn, btn, (a255 << 24) | 0x22344au);
+            canvas.Rect(tx, by, btn, 1, edge);
+            canvas.Rect(tx, by + btn - 1, btn, 1, edge);
+            canvas.Rect(tx, by, 1, btn, edge);
+            canvas.Rect(tx + btn - 1, by, 1, btn, edge);
+            const float t1x = tx + btn * 0.35f, t2x = tx + btn * 0.72f;
+            const float t1y = by + btn * 0.28f, tmy = by + btn * 0.5f, t2y = by + btn * 0.72f;
+            const std::uint32_t tri = (a255 << 24) | 0xffffffu;
+            canvas.Line(t1x, t1y, t2x, tmy, tri, std::max(1.f, bs));
+            canvas.Line(t2x, tmy, t1x, t2y, tri, std::max(1.f, bs));
+            canvas.Line(t1x, t2y, t1x, t1y, tri, std::max(1.f, bs));
+          }
+          if (sndBare) {
+            const float ty = ly + std::max(0.f, (lh - fontH) / 2.f);
+            canvas.Text(tx + btn + 4 * bs, ty, tok.text, (a255 << 24) | 0x7cff7cu, bf, bs, false, false);
+          }
+          bubbleSoundHits.push_back({{tx, by, tw, btn}, sndFile});
+          drewImage = true;
+        }
+        if (tok.emoticon && !drewImage) {
           const auto eit = bubbleEmoticons.find(tok.body);
           if (eit != bubbleEmoticons.end()) {
             BubbleEmoticon& emo = eit->second;
@@ -4387,16 +4581,21 @@ void DrawChatBubbles(void* render, const D3DVIEWPORT9& view) {
             }
           }
         }
+        const bool isUrl = !drewImage && !tok.link && !tok.dialog && !tok.emoticon && AdvIsUrlToken(tok.text);
         if (!drewImage) {
           const std::uint32_t tc = tok.dialog ? ((a255 << 24) | 0xffa64du)
-                                   : tok.link ? ((a255 << 24) | 0x82b4ffu)
+                                   : (tok.link || isUrl) ? ((a255 << 24) | 0x82b4ffu)
                                               : ((a255 << 24) | (cfg.bubbleFontColor & 0xffffffu));
           const float ty = ly + std::max(0.f, (lh - fontH) / 2.f);
           canvas.Text(tx, ty, tok.emoticon ? (":" + tok.text + ":") : tok.text, tc, bf, bs, false, false);
+          if (isUrl) canvas.Rect(tx, ty + fontH, tw, std::max(1.f, bs), tc); // underline, like Gusto Chat links
         }
         if (tok.link || tok.dialog) {
           const float ty = ly + std::max(0.f, (lh - fontH) / 2.f);
           bubbleLinkHits.push_back({{tx, ty - 2 * bs, tw, fontH + 4 * bs}, tok.body, tok.text, tok.stml, tok.dialog});
+        } else if (isUrl) {
+          const float ty = ly + std::max(0.f, (lh - fontH) / 2.f);
+          bubbleLinkHits.push_back({{tx, ty - 2 * bs, tw, fontH + 4 * bs}, tok.text, tok.text, false, false, true});
         }
         tx += tw + spaceW;
       }
@@ -4763,7 +4962,8 @@ std::string TargetRingCommand(const std::vector<std::string>& args){
       " cone="+(cfg.targetRingCone?"on":"off")+
       " color="+(cfg.targetRingTargetColor?"target":"con")+
       " indicator="+(cfg.targetRingIndicator?"on":"off")+
-      " matchheading="+(cfg.targetRingMatchHeading?"on":"off")+
+      " spin="+(cfg.targetRingSpin?"on":"off")+
+      " headinglock="+(cfg.targetRingSpin?"off":"on")+
       " disableself="+(cfg.targetRingDisableSelf?"on":"off");
   };
   if(args.empty()||args[0]=="status")return describe();
@@ -4781,7 +4981,13 @@ std::string TargetRingCommand(const std::vector<std::string>& args){
   if(args[0]=="indicator")return boolOpt("indicator",cfg.targetRingIndicator,"attack indicator");
   if(args[0]=="cone")return boolOpt("cone",cfg.targetRingCone,"cone");
   if(args[0]=="targetcolor")return boolOpt("targetcolor",cfg.targetRingTargetColor,"target color");
-  if(args[0]=="matchheading")return boolOpt("matchheading",cfg.targetRingMatchHeading,"match heading");
+  if(args[0]=="spin")return boolOpt("spin",cfg.targetRingSpin,"spin (off = turns with target heading)");
+  if(args[0]=="matchheading"){
+    bool desired=!cfg.targetRingSpin; // current heading-lock state
+    if(args.size()>=2&&ParseBoolArg(args[1],desired,value))desired=value; else desired=!desired;
+    cfg.targetRingSpin=!desired; Save();
+    return std::string("Target ring match heading ")+(desired?"on":"off");
+  }
   if(args[0]=="disableself")return boolOpt("disableself",cfg.targetRingDisableSelf,"disable for self");
   if(args[0]=="style"&&args.size()>=2){
     const int style=hud::ParseTargetRingStyle(args[1]);
@@ -4834,7 +5040,7 @@ std::string TargetRingCommand(const std::vector<std::string>& args){
       return "Ring inner "+std::to_string(int(cfg.targetRingInner*100+.5f))+"%";
     }
   }
-  return "Usage: targetring [on|off|toggle|status|indicator|style classic|dashed|arrows|dots|double|texture <name>|textures|size 1-40|inner <pct>|transparency 0-1|cone|targetcolor|matchheading|disableself|flash <speed>]";
+  return "Usage: targetring [on|off|toggle|status|indicator|style classic|dashed|arrows|dots|double|texture <name>|textures|size 1-40|inner <pct>|transparency 0-1|cone|targetcolor|spin|matchheading|disableself|flash <speed>]";
 }
 void __cdecl ProcessMouseHook() {
   const bool blocked=OwnNativeMouse();
@@ -5108,17 +5314,250 @@ int ClassifyAdvChannel(std::string_view raw) {
   if (!hud::ParseTellSender(raw).empty() || has(" tells you") || has(" told you") ||
       has(" says to you") || low.rfind("you tell", 0) == 0)
     return AdvTell;
-  if (has("out of character") || has("auction") || has(" shouts") || has("shout:"))
-    return AdvPublic;
+  if (has("out of character") || has("auction") || has(" shout,") || has(" shouts,") || has("shout:"))
+    return AdvPublic; // /shout: others print "X shouts, '...'", your own echo "You shout, '...'"
   if (has("to guild") || has("[guild]") || has("guild:"))
     return AdvGuild;
   if (has("to group") || has("to raid") || has("group:") || has("raid:"))
     return AdvGroupRaid;
   std::string spk, msg;
   if (hud::ParseSayChatLine(raw, spk, msg)) return AdvSay;
-  if (has(" laughs") || has(" smiles") || has(" bows") || has(" waves") || has(" does "))
-    return AdvEmote;
-  return AdvOther;
+  return AdvOther; // emotes land here too; the Emote slot is now the Crosstalk tab
+}
+// Tab assignment by DspChat color code (base code, or echo code for your own
+// lines) is exact where text patterns are not: e.g. guild/group phrasings
+// like "tells the guild" / "says to your party" defeated the string rules.
+bool AdvChannelForColorCode(int code, int& channel) {
+  switch (code) {
+    case 256: case 307: channel = AdvSay; return true;       // Say / Say echo
+    case 257: case 308: channel = AdvTell; return true;      // Tell / Tell echo
+    case 258: case 309: case 327: channel = AdvGroupRaid; return true; // Group, Group echo, Raid say
+    case 259: case 310: channel = AdvGuild; return true;     // Guild / Guild echo
+    case 260: case 261: case 262:                            // OOC, Auction, Shout
+    case 311: case 312: case 313: channel = AdvPublic; return true;    // their echoes
+    // 263/314 (Emote) deliberately unmapped: emotes fall through to Other.
+    default: return false;
+  }
+}
+// Player-defined chat colors: the DspChat color code selects a [TextColors]
+// User_N entry in eqclient.ini (User_1 = code 256 Say, User_2 = 257 Tell,
+// User_3 = 258 Group, User_4 = 259 Guild, User_5 = 260 OOC, User_6 = 261
+// Auction, User_7 = 262 Shout, User_8 = 263 Emote, ...; n = code - 255).
+// The Options menu rewrites eqclient.ini, so reload when its mtime changes.
+std::array<std::uint32_t, 99> advUserColors{};
+std::array<bool, 99> advUserColorPresent{};
+bool advColorsTried = false;
+ULONGLONG advColorsLastCheck = 0;
+std::filesystem::file_time_type advColorsMtime{};
+bool advColorsHasMtime = false;
+void EnsureAdvChatColorsLoaded() {
+  const ULONGLONG now = GetTickCount64();
+  if (advColorsTried && now - advColorsLastCheck < 2000) return;
+  advColorsLastCheck = now;
+  const auto path = SpellGameDirectory() / L"eqclient.ini";
+  std::error_code ec;
+  const auto mtime = std::filesystem::last_write_time(path, ec);
+  if (advColorsTried && !ec && advColorsHasMtime && mtime == advColorsMtime) return;
+  advColorsTried = true;
+  if (!ec) { advColorsMtime = mtime; advColorsHasMtime = true; }
+  for (int n = 1; n <= 99; ++n) {
+    auto readPart = [&](const wchar_t* part) -> int {
+      // No swprintf: Wine's msvcrt swprintf truncates the key ("User_7_R").
+      const std::wstring key = L"User_" + std::to_wstring(n) + L"_" + part;
+      return GetPrivateProfileIntW(L"TextColors", key.c_str(), -1, path.c_str());
+    };
+    const int r = readPart(L"Red"), g = readPart(L"Green"), b = readPart(L"Blue");
+    std::size_t i = std::size_t(n - 1);
+    if (r >= 0 && g >= 0 && b >= 0) {
+      advUserColors[i] = ((std::uint32_t(r) & 0xff) << 16) | ((std::uint32_t(g) & 0xff) << 8) |
+                         (std::uint32_t(b) & 0xff);
+      advUserColorPresent[i] = true;
+    } else {
+      advUserColors[i] = 0;
+      advUserColorPresent[i] = false;
+    }
+  }
+}
+std::uint32_t AdvPlayerChatColor(int chatColor) { // 0 = no defined color, caller falls back
+  if (chatColor < 256) return 0; // basic palette codes keep the per-tab colors
+  const int idx = chatColor - 256;
+  if (idx < 0 || idx >= int(advUserColors.size())) return 0;
+  EnsureAdvChatColorsLoaded();
+  if (!advUserColorPresent[std::size_t(idx)]) return 0;
+  return 0xff000000u | advUserColors[std::size_t(idx)];
+}
+// Crosstalk (cross-server relay chat): "/ct <message>" sends to the relay
+// (tools/crosstalk_relay.py); received lines land in the Crosstalk tab
+// (AdvEmote slot) as "<server>:<player> <text>", remote senders in orange.
+std::string CrosstalkOwnName() {
+  PlayerSnapshot player;
+  const auto* state = GetClientState();
+  if (state && state->GetPlayerSnapshot(player) && player.nameValid) {
+    std::string name = player.name;
+    const std::size_t sp = name.find(' ');
+    if (sp != std::string::npos) name.resize(sp);
+    if (!name.empty()) return name;
+  }
+  for (const auto& e : hudSpawns) {
+    if (e.id != localId) continue;
+    std::string name = MercBaseName(e.name);
+    const std::size_t sp = name.find(' ');
+    if (sp != std::string::npos) name.resize(sp);
+    return name;
+  }
+  return "";
+}
+std::string CrosstalkToken(std::string_view s) { // single wire token: spaces become '_'
+  std::string t;
+  for (char c : s) {
+    if (c == ' ' || c == '\t' || c == '\r' || c == '\n') {
+      if (!t.empty() && t.back() != '_') t += '_';
+      continue;
+    }
+    if (static_cast<unsigned char>(c) < 32) continue;
+    t += c;
+  }
+  while (!t.empty() && t.back() == '_') t.pop_back();
+  return t;
+}
+std::string CrosstalkNormSrv(std::string s) { // compare server names ignoring '_' vs space
+  s = hud::LowerAscii(s);
+  for (char& c : s) if (c == '_') c = ' ';
+  return s;
+}
+std::string CrosstalkServerShortName() {
+  if (!cfg.crosstalkServer.empty()) return cfg.crosstalkServer;
+  static std::string cachedFor;
+  static std::string cachedServer;
+  const std::string player = CrosstalkOwnName();
+  if (player.empty()) return cachedServer;
+  if (cachedFor == player) return cachedServer;
+  cachedFor = player;
+  cachedServer.clear();
+  std::error_code ec;
+  for (const auto& entry : std::filesystem::directory_iterator(SpellGameDirectory(), ec)) {
+    if (ec) break;
+    const std::string file = entry.path().filename().string();
+    if (file.size() < 8 || file.compare(0, 3, "UI_") != 0) continue;
+    const std::size_t us = file.find('_', 3);
+    const std::size_t dot = file.rfind(".ini");
+    if (us == std::string::npos || dot == std::string::npos || dot <= us + 1) continue;
+    if (hud::LowerAscii(file.substr(3, us - 3)) != hud::LowerAscii(player)) continue;
+    cachedServer = file.substr(us + 1, dot - us - 1);
+    break;
+  }
+  return cachedServer;
+}
+void PushAdvChatLine(std::string text, int channel, std::uint32_t color,
+                     std::string xtName = "", bool xtRemote = false) {
+  advChatLines.push_back({std::move(text), channel, color, std::move(xtName), xtRemote});
+  if (advChatStick) advChatScroll = 0; else advChatScroll++;
+  if (advChatLines.size() > 1000) advChatLines.erase(advChatLines.begin(), advChatLines.begin() + (advChatLines.size() - 1000));
+}
+void PushCrosstalkLine(const std::string& srv, const std::string& name, const std::string& text) {
+  std::string srvDisplay = srv;
+  for (char& c : srvDisplay) if (c == ' ' || c == '\t') c = '_'; // match the wire form (Project_Lazarus)
+  const std::string displayName = srvDisplay.empty() ? name : srvDisplay + ":" + name;
+  const std::string own = CrosstalkServerShortName();
+  const bool remote = !srv.empty() && CrosstalkNormSrv(srv) != CrosstalkNormSrv(own);
+  PushAdvChatLine(displayName + " " + text, AdvEmote, AdvPlayerChatColor(263), displayName, remote);
+}
+bool g_xtWorkerActive = false;
+std::string g_xtWorkerKey;
+bool mainChatFiltersApplied = false;
+std::string g_mainFilterDiag = "not applied";
+// Move Main-owned channels (ChannelMap value 0) to window 1, or restore the
+// routing saved in hud.ini. The client persists the live map to the UI ini.
+bool ApplyMainChatFilters() {
+  int current[57]{};
+  if (!ReadMainChannelMap(current)) { g_mainFilterDiag = "main filters: chat manager unavailable"; return false; }
+  if (cfg.mainChatFiltersOff) {
+    bool anyMain = false;
+    for (int v : current) if (v == 0) anyMain = true;
+    if (anyMain && !cfg.mainChatOrigValid) {
+      for (int i = 0; i < 57; ++i) cfg.mainChatOrig[std::size_t(i)] = current[i];
+      cfg.mainChatOrigValid = true;
+      Save();
+    }
+    int movedTo[57]{};
+    int moved = 0;
+    for (int i = 0; i < 57; ++i) {
+      movedTo[i] = current[i];
+      if (movedTo[i] == 0) { movedTo[i] = 1; ++moved; }
+    }
+    if (!WriteMainChannelMap(movedTo)) { g_mainFilterDiag = "main filters: write failed"; return false; }
+    g_mainFilterDiag = "main filters off: moved " + std::to_string(moved) + " channels to Other Chat";
+    return true;
+  }
+  if (!cfg.mainChatOrigValid) { g_mainFilterDiag = "main filters: no saved original routing"; return false; }
+  if (!WriteMainChannelMap(cfg.mainChatOrig.data())) { g_mainFilterDiag = "main filters: write failed"; return false; }
+  g_mainFilterDiag = "main filters restored";
+  return true;
+}
+void EnsureCrosstalkWorker() {
+  if (!cfg.crosstalk || cfg.crosstalkRelay.empty()) {
+    if (g_xtWorkerActive) { CrosstalkStop(); g_xtWorkerActive = false; g_xtWorkerKey.clear(); }
+    return;
+  }
+  const std::string name = CrosstalkOwnName();
+  if (name.empty()) return;
+  const std::string srv = CrosstalkServerShortName();
+  const std::string key = cfg.crosstalkRelay + "|" + name + "|" + srv;
+  if (g_xtWorkerActive && g_xtWorkerKey == key) return;
+  const std::string hello = "XT1 HELLO " + (srv.empty() ? std::string("-") : CrosstalkToken(srv)) +
+                            " " + CrosstalkToken(name);
+  CrosstalkStart(cfg.crosstalkRelay, hello);
+  g_xtWorkerActive = true;
+  g_xtWorkerKey = key;
+}
+void DrainCrosstalk() {
+  EnsureCrosstalkWorker();
+  std::string line;
+  while (CrosstalkPopReceived(line)) {
+    if (line.rfind("XT1 MSG ", 0) != 0) continue;
+    std::istringstream iss(line.substr(8));
+    std::string srv, name;
+    iss >> srv >> name;
+    std::string text;
+    std::getline(iss, text);
+    const std::size_t lead = text.find_first_not_of(" \t");
+    if (lead != std::string::npos) text.erase(0, lead);
+    if (name.empty() || text.empty()) continue;
+    if (srv == "-") srv.clear();
+    PushCrosstalkLine(srv, name, text);
+  }
+}
+bool HandleCrosstalkCommand(const char* text, std::string& reply) {
+  Guard guard;
+  std::string_view view(text ? text : "");
+  std::string msg;
+  const std::size_t sp = view.find_first_of(" \t");
+  if (sp != std::string_view::npos) msg = std::string(view.substr(view.find_first_not_of(" \t", sp)));
+  while (!msg.empty() && (msg.back() == ' ' || msg.back() == '\t' || msg.back() == '\r' || msg.back() == '\n')) msg.pop_back();
+  if (msg.empty()) {
+    reply = "Usage: /ct <message>  (Crosstalk: /gusto ct on|off|relay <host:port>|server <short>|status)";
+    return true;
+  }
+  for (char& c : msg) if (c == '\r' || c == '\n') c = ' ';
+  if (!cfg.crosstalk) {
+    reply = "Crosstalk is off. Enable it with /gusto ct on (relay: /gusto ct relay <host:port>).";
+    return true;
+  }
+  if (cfg.crosstalkRelay.empty()) {
+    reply = "Crosstalk relay not set. Use /gusto ct relay <host:port> first.";
+    return true;
+  }
+  const std::string name = CrosstalkOwnName();
+  if (name.empty()) {
+    reply = "Crosstalk: not logged in yet.";
+    return true;
+  }
+  EnsureCrosstalkWorker();
+  const std::string srv = CrosstalkServerShortName();
+  CrosstalkSendLine("XT1 MSG " + (srv.empty() ? std::string("-") : CrosstalkToken(srv)) +
+                    " " + CrosstalkToken(name) + " " + msg);
+  PushCrosstalkLine(srv, name, msg); // local echo in the Crosstalk tab
+  return true;
 }
 bool AdvEndsWithSoundExt(std::string_view s) {
   while (!s.empty() && std::strchr(".,;:!?)]}\"'", s.back())) s.remove_suffix(1);
@@ -5271,9 +5710,10 @@ std::vector<std::vector<hud::ChatBubbleSegment>> AdvWrapSegments(
     if (seg.text.empty()) continue;
     // Split plain (non-link/dialog/emoticon) segments into words, preserving seg fields.
     std::vector<hud::ChatBubbleSegment> toks;
-    if (seg.link || seg.dialog || seg.emoticon || seg.text.find(' ') == std::string::npos ||
-        seg.text.find('\t') == std::string::npos) {
-      toks.push_back(seg);
+    const bool hasSep = seg.text.find_first_of(" \t") != std::string::npos;
+    if (seg.link || seg.dialog || seg.emoticon || !hasSep ||
+        seg.text.find_first_not_of(" \t") == std::string::npos) {
+      toks.push_back(seg); // whole token, or a preserved space-only token
     } else {
       std::size_t i = 0;
       while (i < seg.text.size()) {
@@ -5611,6 +6051,10 @@ IDirect3DTexture9* AdvPlayIconTexture(IDirect3DDevice9* device) {
   return tex;
 }
 void DrawAdvChatWindow(const D3DVIEWPORT9& view) {
+  if (cfg.mainChatFiltersOff && !mainChatFiltersApplied) {
+    if (ApplyMainChatFilters()) mainChatFiltersApplied = true;
+  }
+  DrainCrosstalk();
   if (!cfg.advChat) return;
   AdvLoadUiSkin();
   AdvUpdateSuppress(advChatFocus); // keys are suppressed only while typing in the adv box, not on hover
@@ -5639,9 +6083,18 @@ void DrawAdvChatWindow(const D3DVIEWPORT9& view) {
     const std::uint32_t a = std::uint32_t(float((argb >> 24) & 0xff) * advOp);
     return (a << 24) | (argb & 0x00ffffffu);
   };
-  // Background + frame from WDT_Def2 (fallback: flat rects)
+  // Background + frame from WDT_Def2 (fallback: flat rects). Dark mode
+  // (AdvChatCharcoal) drops the UI skin entirely: flat dark gray/black body
+  // and frame (title banner, borders and chips go flat too, below).
   bool framed = false;
-  if (advUiReady) {
+  if (cfg.advChatCharcoal) {
+    canvas.Rect(x, y, w, h, applyOp(0xff191b1eu)); // dark gray/black
+    framed = true;
+    canvas.Rect(x, y, w, 1, applyOp(0xff3a3f45u));
+    canvas.Rect(x, y + h - 1, w, 1, applyOp(0xff3a3f45u));
+    canvas.Rect(x, y, 1, h, applyOp(0xff3a3f45u));
+    canvas.Rect(x + w - 1, y, 1, h, applyOp(0xff3a3f45u));
+  } else if (advUiReady) {
     const AdvUiTex* bg = LoadAdvUiTexture(advBgDarkFile);
     framed = bg && AdvDrawTexRectI(bg, x, y, w, h, applyOp(0xffffffffu), 0, 0, 1, 1); // 100% opacity = fully opaque
     if (framed) AdvDrawBorder(advBorderDef, x, y, w, h, applyOp(0xffffffffu));
@@ -5663,7 +6116,7 @@ void DrawAdvChatWindow(const D3DVIEWPORT9& view) {
   advCloseRect = {capRX - btnS - 2, btnY, btnS, btnS, 301};
   advMinRect = {capLX + capLw + 2, btnY, btnS, btnS, 303};
   advClearRect = {advCloseRect.x - 24 * s, btnY + 12 * s, 20 * s, btnS, 302};
-  if (advUiReady) {
+  if (advUiReady && !cfg.advChatCharcoal) { // dark mode: no gold banner/UI buttons, flat fallback below
     // Gold title banner: points at the extreme ends, buttons just inside them (like Main Chat).
     // Caps drawn as full cells (default half-texel inset only): their sprite alpha
     // fades to ~0 at cell edges, which layers out past the point like native windows.
@@ -5697,7 +6150,7 @@ void DrawAdvChatWindow(const D3DVIEWPORT9& view) {
     return;
   }
   // Filter chips (rock-textured tabs)
-  static const char* chipNames[7] = {"Say", "Tell", "Guild", "Group", "Public", "Emote", "Other"};
+  static const char* chipNames[7] = {"Say", "Tell", "Guild", "Group", "Public", "Crosstalk", "Other"}; // slot 5 was Emote
   float chipX = x + 8 * s;
   const float chipY = y + titleH + 3 * s;
   float chipRowY = chipY;
@@ -5708,10 +6161,10 @@ void DrawAdvChatWindow(const D3DVIEWPORT9& view) {
     const float cw = canvas.Width(chipNames[c], 0, s) + 12 * s;
     if (chipX + cw > x + w - 4 && chipX > x + 8 * s) advChipNewRow();
     const bool on = (cfg.advChatFilters >> c) & 1u;
-    if (rockTex && rockTex->tex)
+    if (rockTex && rockTex->tex && !cfg.advChatCharcoal)
       AdvDrawTexRectI(rockTex, chipX, chipRowY, cw, chipH, applyOp(on ? 0xffffffffu : 0xff5a6575u), 0, 0, 1, 1);
     else
-      canvas.Rect(chipX, chipRowY, cw, chipH, applyOp(on ? 0xff46586bu : 0xff161e28u));
+      canvas.Rect(chipX, chipRowY, cw, chipH, applyOp(cfg.advChatCharcoal ? (on ? 0xff2e3237u : 0xff1e2124u) : (on ? 0xff46586bu : 0xff161e28u)));
     canvas.Rect(chipX, chipRowY, cw, 1, on ? 0xff9fb4c9u : 0xff3d4a59u);
     canvas.Rect(chipX, chipY + chipH - 1, cw, 1, 0xff3d4a59u);
     canvas.Text(chipX + 6 * s, chipRowY + 3 * s, chipNames[c], on ? 0xffffffffu : 0xff8a94a6u, 0, s, false, false);
@@ -5722,10 +6175,10 @@ void DrawAdvChatWindow(const D3DVIEWPORT9& view) {
   { // Soundboard toggle chip page 1 (click = insert snd:name + preview)
     const float cw2 = canvas.Width("Sounds", 0, s) + 12 * s;
     if (chipX + cw2 > x + w - 4 && chipX > x + 8 * s) advChipNewRow();
-    if (rockTex && rockTex->tex)
+    if (rockTex && rockTex->tex && !cfg.advChatCharcoal)
       AdvDrawTexRectI(rockTex, chipX, chipRowY, cw2, chipH, applyOp(sndOn1 ? 0xffffffffu : 0xff5a6575u), 0, 0, 1, 1);
     else
-      canvas.Rect(chipX, chipRowY, cw2, chipH, applyOp(sndOn1 ? 0xff46586bu : 0xff161e28u));
+      canvas.Rect(chipX, chipRowY, cw2, chipH, applyOp(cfg.advChatCharcoal ? (sndOn1 ? 0xff2e3237u : 0xff1e2124u) : (sndOn1 ? 0xff46586bu : 0xff161e28u)));
     canvas.Rect(chipX, chipRowY, cw2, 1, sndOn1 ? 0xff9fb4c9u : 0xff3d4a59u);
     canvas.Rect(chipX, chipY + chipH - 1, cw2, 1, 0xff3d4a59u);
     canvas.Text(chipX + 6 * s, chipRowY + 3 * s, "Sounds", sndOn1 ? 0xffffffffu : 0xff8a94a6u, 0, s, false, false);
@@ -5736,10 +6189,10 @@ void DrawAdvChatWindow(const D3DVIEWPORT9& view) {
     const float cw3 = canvas.Width("Emotes", 0, s) + 12 * s;
     if (chipX + cw3 > x + w - 4 && chipX > x + 8 * s) advChipNewRow();
     const float ex = chipX;
-    if (rockTex && rockTex->tex)
+    if (rockTex && rockTex->tex && !cfg.advChatCharcoal)
       AdvDrawTexRectI(rockTex, ex, chipRowY, cw3, chipH, applyOp(advEmoteOpen ? 0xffffffffu : 0xff5a6575u), 0, 0, 1, 1);
     else
-      canvas.Rect(ex, chipRowY, cw3, chipH, applyOp(advEmoteOpen ? 0xff46586bu : 0xff161e28u));
+      canvas.Rect(ex, chipRowY, cw3, chipH, applyOp(cfg.advChatCharcoal ? (advEmoteOpen ? 0xff2e3237u : 0xff1e2124u) : (advEmoteOpen ? 0xff46586bu : 0xff161e28u)));
     canvas.Rect(ex, chipRowY, cw3, 1, advEmoteOpen ? 0xff9fb4c9u : 0xff3d4a59u);
     canvas.Rect(ex, chipY + chipH - 1, cw3, 1, 0xff3d4a59u);
     canvas.Text(ex + 6 * s, chipRowY + 3 * s, "Emotes", advEmoteOpen ? 0xffffffffu : 0xff8a94a6u, 0, s, false, false);
@@ -5754,7 +6207,7 @@ void DrawAdvChatWindow(const D3DVIEWPORT9& view) {
   const float outW = std::max(40.f, w - float(advOutLeft) - float(advOutRight) - 4);
   const float outBottom = inputY - 6 * s;
   const float outH = std::max(20.f, outBottom - outY);
-  if (advUiReady) AdvDrawBorder(advBorderInner, outX, outY, outW, outH, applyOp(0xffffffffu));
+  if (advUiReady && !cfg.advChatCharcoal) AdvDrawBorder(advBorderInner, outX, outY, outW, outH, applyOp(0xffffffffu));
   else {
     canvas.Rect(outX, outY, outW, 1, applyOp(0xff3d4a59u));
     canvas.Rect(outX, outY + outH - 1, outW, 1, applyOp(0xff3d4a59u));
@@ -5777,7 +6230,7 @@ void DrawAdvChatWindow(const D3DVIEWPORT9& view) {
       default: return 0xffd8deeau;
     }
   };
-  struct DrawnLine { std::vector<std::vector<hud::ChatBubbleSegment>> wrapped; float height = 0; int channel = AdvOther; };
+  struct DrawnLine { std::vector<std::vector<hud::ChatBubbleSegment>> wrapped; float height = 0; int channel = AdvOther; std::uint32_t color = 0; std::string xtName; bool xtRemote = false; };
   {
     int totalFiltered0 = 0;
     for (const auto& l : advChatLines)
@@ -5797,6 +6250,9 @@ void DrawAdvChatWindow(const D3DVIEWPORT9& view) {
     if (skipped < advChatScroll) { ++skipped; continue; }
     DrawnLine dl;
     dl.channel = line.channel;
+    dl.color = line.color;
+    dl.xtName = line.xtName;
+    dl.xtRemote = line.xtRemote;
     dl.wrapped = AdvWrapSegments(AdvExpandSegments(line.text), logW, s);
     for (const auto& wl : dl.wrapped) {
       float lh = fontH;
@@ -5887,7 +6343,8 @@ void DrawAdvChatWindow(const D3DVIEWPORT9& view) {
       canvas.Text(outX + 6 * s, outY + fontH + 10 * s, "(no emoticons loaded)", 0xff8a94a6u, 0, s, false, false);
   } else
   for (const auto& dl : vis) {
-    const std::uint32_t baseCol = chanColor(dl.channel);
+    const std::uint32_t baseCol = dl.color ? dl.color : chanColor(dl.channel); // player-defined color wins when present
+    bool xtNamePending = dl.xtRemote && !dl.xtName.empty(); // first matching token (remote Crosstalk sender) draws orange
     for (const auto& wl : dl.wrapped) {
       float lh = fontH;
       for (const auto& tok : wl)
@@ -5929,6 +6386,7 @@ void DrawAdvChatWindow(const D3DVIEWPORT9& view) {
           else if (tok.link) { tc = 0xffff7dffu; kind = 1; }
           else if (AdvIsSoundToken(tokenBody) || (tok.emoticon && AdvIsSndPrefixToken("snd:" + tokenBody))) { tc = 0xff7cff7cu; kind = 4; }
           else if (AdvIsUrlToken(tokenBody)) { tc = 0xff6ec3ffu; kind = 3; }
+          if (xtNamePending && tok.text == dl.xtName) { tc = 0xffffa64du; kind = 0; xtNamePending = false; } // remote Crosstalk name in orange, not clickable
           const float ty = ly + std::max(0.f, (lh - fontH) / 2.f);
           float textX = tx;
           if (kind == 4) { // clickable play button, sized like adv-window emoticons
@@ -6040,7 +6498,7 @@ void DrawAdvChatWindow(const D3DVIEWPORT9& view) {
   advInputRect = {inX, inputY, inW, inH, 0};
   // Input box fill stays transparent like CW_ChatInput (Style_Transparent).
   // Input fill transparent (CW_ChatInput Style_Transparent).
-  if (advUiReady) AdvDrawBorder(advBorderInner, inX, inputY, inW, inH, applyOp(0xffffffffu));
+  if (advUiReady && !cfg.advChatCharcoal) AdvDrawBorder(advBorderInner, inX, inputY, inW, inH, applyOp(0xffffffffu));
   else {
     canvas.Rect(inX, inputY, inW, 1, applyOp(0xff3d4a59u));
     canvas.Rect(inX, inputY + inH - 1, inW, 1, applyOp(0xff3d4a59u));
@@ -6270,7 +6728,10 @@ void HudChatText(const char* text, int chatColor) {
   Guard guard;
   {
     std::string stamped = HudTimestampedText(HudClassTagText(text).c_str());
-    advChatLines.push_back({stamped, ClassifyAdvChannel(std::string_view(text))});
+    int advChannel = 0;
+    if (!AdvChannelForColorCode(chatColor, advChannel)) // known codes win over text patterns
+      advChannel = ClassifyAdvChannel(std::string_view(text));
+    advChatLines.push_back({stamped, advChannel, AdvPlayerChatColor(chatColor)});
     if (advChatStick) advChatScroll = 0; else advChatScroll++; // follow bottom only when already at bottom; keep scrolled-up place otherwise
     if (advChatLines.size() > 1000) advChatLines.erase(advChatLines.begin(), advChatLines.begin() + (advChatLines.size() - 1000));
   }
@@ -6304,7 +6765,7 @@ void HudChatText(const char* text, int chatColor) {
           return k;
         };
         const std::string want=bubbleKey(saySpeaker);
-        const HudSpawn* best=nullptr; float bestD2=400.f; // within 20 units
+        const HudSpawn* best=nullptr; const float bestD2Limit=cfg.bubbleDistance*cfg.bubbleDistance; float bestD2=bestD2Limit; // within bubbleDistance units (default 200)
         const HudSpawn* nearest=nullptr; float nearestD2=1e30f;
         for(const auto& e:hudSpawns){
           if(bubbleKey(e.name)!=want)continue;
@@ -6367,7 +6828,7 @@ void HudChatText(const char* text, int chatColor) {
           espD2 = hud::DistanceSq(e.position, local2->position);
           espChatName = chatName;
         }
-        if (esp && espD2 <= 400.f) {
+        if (esp && espD2 <= cfg.bubbleDistance*cfg.bubbleDistance) {
           std::string_view emsg = eline.substr(espLen + 1);
           while (!emsg.empty() && emsg.front() == ' ') emsg.remove_prefix(1);
           std::string firstWord = hud::LowerAscii(emsg.substr(0, emsg.find(' ')));
@@ -6830,6 +7291,37 @@ bool HandleHudCommand(std::string_view text, std::string &reply) {
       reply="Usage: /gusto classchatcolors [on|off|toggle|status]";
       return true;
     }
+    if(root&&(sub=="ct"||sub=="xt")){ // /gusto ct (xt kept as alias)
+      Guard guard;auto args=rest(2);
+      auto xtStatus=[&]{
+        const std::string srv=cfg.crosstalkServer.empty()?CrosstalkServerShortName():cfg.crosstalkServer;
+        return std::string("Crosstalk ")+(cfg.crosstalk?"on":"off")+
+          " relay="+(cfg.crosstalkRelay.empty()?std::string("(not set)") : cfg.crosstalkRelay)+
+          " worker="+(g_xtWorkerActive?"running":"stopped")+
+          " server="+(srv.empty()?std::string("(auto-detect failed; /gusto ct server <short>)"):(cfg.crosstalkServer.empty()?srv+" (auto)":srv+" (set)"))+
+          " | " + g_mainFilterDiag;
+      };
+      if(args.empty()||args[0]=="status"){reply=xtStatus();return true;}
+      if(args[0]=="on"||args[0]=="off"||args[0]=="toggle"){
+        bool value=cfg.crosstalk;
+        if(args[0]=="toggle")value=!value;
+        else if(!ParseBoolArg(args[0],cfg.crosstalk,value)){reply="Usage: /gusto ct [on|off|toggle|relay <host:port>|server <short|auto>|status]";return true;}
+        cfg.crosstalk=value;Save();
+        if(!value){CrosstalkStop();g_xtWorkerActive=false;g_xtWorkerKey.clear();}
+        reply=xtStatus();return true;
+      }
+      if(args[0]=="relay"&&args.size()>=2){
+        cfg.crosstalkRelay=args[1];Save();
+        if(cfg.crosstalk){CrosstalkStop();g_xtWorkerActive=false;g_xtWorkerKey.clear();}
+        reply=xtStatus();return true;
+      }
+      if(args[0]=="server"&&args.size()>=2){
+        cfg.crosstalkServer=(args[1]=="auto"||args[1]=="detect")?"":args[1];Save();
+        reply=xtStatus();return true;
+      }
+      reply="Usage: /gusto ct [on|off|toggle|relay <host:port>|server <short|auto>|status]";
+      return true;
+    }
     if(root&&sub=="chatwindow"){
       Guard guard;bool value=false;auto args=rest(2);
       if(args.empty()||args[0]=="status"){reply=std::string("Advanced chat window ")+(cfg.advChat?"on":"off");return true;}
@@ -7073,6 +7565,11 @@ bool HandleHudCommand(std::string_view text, std::string &reply) {
             "/" + std::to_string(triggerEvents.size()) +
             ", abbrevChat=" + std::to_string(cfg.abbrevChat) +
             ", classTags=" + std::to_string(cfg.classChatColors) +
+            ", mainFiltersOff=" + std::to_string(cfg.mainChatFiltersOff) +
+            " (" + g_mainFilterDiag + ")" +
+            ", crosstalk=" + std::to_string(cfg.crosstalk) +
+            " relay=" + (cfg.crosstalkRelay.empty() ? std::string("(not set)") : cfg.crosstalkRelay) +
+            " server=" + (CrosstalkServerShortName().empty() ? std::string("(unknown)") : CrosstalkServerShortName()) +
             ", autoConsent=" + std::to_string(cfg.autoConsent) +
             ", " + ExpStatusText() +
             ", buffs=" + std::to_string(localBuffs.size()) +

@@ -634,6 +634,30 @@ bool RestoreOtherChatWindow() {
   return true;
 }
 
+bool ReadMainChannelMap(int outMap[57]) {
+  constexpr size_t kChannelMapOffset = 0x8c; // CChatWindowManager::ChannelMap (57 ints)
+  void* manager = ResolvePointer(g_module, g_validation,
+      addresses::ChatWindowManager, kChatWindowCount * sizeof(void*));
+  if (!manager) return false;
+  void* second = nullptr;
+  if (!Read(manager, sizeof(void*), second) || !second) return false;
+  for (int i = 0; i < 57; ++i)
+    if (!Read(manager, kChannelMapOffset + i * sizeof(int), outMap[i])) return false;
+  return true;
+}
+
+bool WriteMainChannelMap(const int map[57]) {
+  constexpr size_t kChannelMapOffset = 0x8c;
+  void* manager = ResolvePointer(g_module, g_validation,
+      addresses::ChatWindowManager, kChatWindowCount * sizeof(void*));
+  if (!manager) return false;
+  void* second = nullptr;
+  if (!Read(manager, sizeof(void*), second) || !second) return false;
+  for (int i = 0; i < 57; ++i)
+    if (!Write(manager, kChannelMapOffset + i * sizeof(int), map[i])) return false;
+  return true;
+}
+
 bool NativeChatFocusReadback(void*& focused, void*& input, BYTE& editable) {
   focused = nullptr;
   input = nullptr;

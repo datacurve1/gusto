@@ -481,6 +481,16 @@ namespace gusto::client::rof2
             }
 
             if (text &&
+                _strnicmp(text, "/ct", 3) == 0 && // Crosstalk send; /xt is a native command
+                (text[3] == '\0' || text[3] == ' ' || text[3] == '\t'))
+            {
+                std::string reply;
+                HandleCrosstalkCommand(text, reply);
+                if (!reply.empty() && g_dspChat) g_dspChat(self, reply.c_str(), UserColorDefault, true, true);
+                return;
+            }
+
+            if (text &&
                 _strnicmp(text, "/gusto", 6) == 0 &&
                 (text[6] == '\0' || text[6] == ' ' || text[6] == '\t'))
             {

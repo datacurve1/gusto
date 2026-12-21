@@ -23,5 +23,8 @@ void RecordOutgoingTell(const std::string& name);
 std::vector<std::string> HudTellCandidates(const std::string& prefix);
 void RemoveHudSpawn(std::uint32_t id,void* object=nullptr);
 bool HandleHudCommand(std::string_view text, std::string &reply);
+// "/ct ..." crosstalk send (called from the InterpretCmd detour); always
+// handled, reply carries usage/errors for the detour to print locally.
+bool HandleCrosstalkCommand(const char* text, std::string& reply);
 void ShutdownHudOverlay();
 } // namespace gusto::client::rof2

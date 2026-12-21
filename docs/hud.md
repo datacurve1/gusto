@@ -178,8 +178,11 @@ pink target color with `targetcolor`. While you are auto-attacking, the
 ring pulses toward black (attack indicator, `/targetring flash <speed>`)
 instead of switching color. Optional cone walls raise the band edge.
 Styles: `classic` (solid annulus + cone), `dashed`, `arrows`, `dots`,
-`double` — arrows/dashed/dots rotate slowly (full turn per 6 s) or match
-the target's heading with `matchheading`. You can also drop Zeal-style
+`double` — by default the ring turns with the target's heading, so a
+texture like TankStab lines its TANK marker up with the target's front and
+STAB with its back; the **Spin target ring** toggle (Nameplates page) or
+`/targetring spin` switches to the slow free spin (full turn per 6 s)
+instead (`matchheading` is the inverse alias). You can also drop Zeal-style
 `.tga` ring textures (uncompressed or RLE, 32bpp) into a `targetrings`
 folder beside `eqgame.exe` and select one with `/targetring texture
 <name>`, `/targetring textures`, or the Nameplates page's **Ring
@@ -190,7 +193,7 @@ texture V flipped to match Zeal's wrap direction.
 Like Zeal, the ring hides on yourself by default (`disableself` to
 change). Commands: `/targetring [on|off|toggle|indicator|style …|texture
 …|textures|size 1-40|inner <pct>|transparency 0-1|cone|targetcolor|
-matchheading|disableself|flash <speed>]`; a bare number sets the inner
+spin|matchheading|disableself|flash <speed>]`; a bare number sets the inner
 percentage as in Zeal. The Nameplates page has style/size/inner controls.
 
 Outgoing chat expands Zeal percent tokens in say/tell/group/raid/guild/
