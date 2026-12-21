@@ -144,6 +144,7 @@ struct Settings {
   float x = -1, y = 40, scale = 1, smoothing = .12f, fov = 45, maxZoom = 100;
   float sensX=.1f,sensY=.1f,sens3X=.1f,sens3Y=.1f; bool useOldSens=false; // Zeal MouseSensitivity
   bool camLock=true; // Zeal CamLock
+  bool selfClickThru=false,playerClickThru=false,leftClickCon=false,dampenLev=false; // Zeal camera_mods
 } cfg;
 hud::MinimapGesture mapGesture;
 bool menu = false, fullMap = false, dragging = false, dragMoved = false,
@@ -266,6 +267,7 @@ float savedFov = 45;
 bool ownedFov = false;
 Point smoothPos{}, smoothAngles{};
 ULONGLONG cameraTick = 0;
+void ZealSynchronizeLev();
 float g_barCamExtra = 0; // camera-distance bar-range extension (status diag)
 std::uint32_t localId = 0, petId = 0;
 constexpr addresses::Global EverQuest{0xe67ccc,
@@ -466,7 +468,7 @@ void Save() {
   put(L"Y", cfg.y);
   put(L"Scale", cfg.scale);
   put(L"Smoothing", cfg.smoothing);
-  put(L"Fov", cfg.fov); put(L"SensX",cfg.sensX); put(L"SensY",cfg.sensY); put(L"Sens3X",cfg.sens3X); put(L"Sens3Y",cfg.sens3Y); put(L"OldSens",cfg.useOldSens); put(L"CamLock",cfg.camLock);
+  put(L"Fov", cfg.fov); put(L"SensX",cfg.sensX); put(L"SensY",cfg.sensY); put(L"Sens3X",cfg.sens3X); put(L"Sens3Y",cfg.sens3Y); put(L"OldSens",cfg.useOldSens); put(L"CamLock",cfg.camLock); put(L"SelfClickThru",cfg.selfClickThru); put(L"PlayerClickThru",cfg.playerClickThru); put(L"LeftClickCon",cfg.leftClickCon); put(L"DampenLev",cfg.dampenLev);
   put(L"MaxZoom", cfg.maxZoom);
   section.push_back(L'\0');
   if (!WritePrivateProfileSectionW(L"GustoHUD",section.c_str(),settingsPath.c_str()))
@@ -700,7 +702,8 @@ void Load() {
   cfg.maxZoom = number(L"MaxZoom", 100, 5, 200);
   cfg.sensX=number(L"SensX",.1f,0,2); cfg.sensY=number(L"SensY",.1f,0,2);
   cfg.sens3X=number(L"Sens3X",.1f,0,2); cfg.sens3Y=number(L"Sens3Y",.1f,0,2);
-  cfg.useOldSens=get(L"OldSens",0)!=0; cfg.camLock=get(L"CamLock",1)!=0;
+  cfg.useOldSens=get(L"OldSens",0)!=0; cfg.camLock=get(L"CamLock",1)!=0; cfg.selfClickThru=get(L"SelfClickThru",0)!=0; cfg.playerClickThru=get(L"PlayerClickThru",0)!=0;
+  cfg.leftClickCon=get(L"LeftClickCon",0)!=0; cfg.dampenLev=get(L"DampenLev",0)!=0;
 }
 void UpdateZoom() {
   // Quarm/Zeal has no RoF2 max-zoom constant to patch: Zeal clamps zoom
@@ -1526,6 +1529,10 @@ void Action(int a) {
   case 243: cfg.sensY=std::clamp(cfg.sensY+.05f,0.f,2.f); break;
   case 244: cfg.useOldSens=!cfg.useOldSens; break;
   case 245: cfg.camLock=!cfg.camLock; break;
+  case 246: cfg.selfClickThru=!cfg.selfClickThru; break;
+  case 247: cfg.playerClickThru=!cfg.playerClickThru; break;
+  case 248: cfg.leftClickCon=!cfg.leftClickCon; break;
+  case 249: cfg.dampenLev=!cfg.dampenLev; ZealSynchronizeLev(); break;
   case 18:
     cfg.above = std::min(1000, cfg.above + 10);
     break;
@@ -3395,6 +3402,10 @@ void DrawMenu(const D3DVIEWPORT8 &view) {
     adjust("Mouse sens Y: "+std::to_string(int(cfg.sensY*100)),242,243);
     row("Old sensitivity scaling",cfg.useOldSens,244);
     row("Camera lock (chase)",cfg.camLock,245);
+    row("Self click-through",cfg.selfClickThru,246);
+    row("Player click-through",cfg.playerClickThru,247);
+    row("Left-click consider",cfg.leftClickCon,248);
+    row("Dampen levitation",cfg.dampenLev,249);
     int mode=0; Read(reinterpret_cast<void*>(VA(0xd1fd9c)),0,mode);
     adjust("Native camera mode: "+std::to_string(mode),71,72);
   } else if(menuPage==5) {
@@ -5470,11 +5481,35 @@ bool ZealHandleMouseWheel(int delta){
   else if(delta&&view==2)ZealUpdateDesiredZoom(delta>0?-5.f:5.f);
   return true;
 }
+void ZealSetMountLev(void* mount,bool dampen){
+  if(!mount)return;
+  std::uint16_t race=0;
+  if(!Read(mount,0xaa,race)||race!=216)return; // Horse race
+  void* ai=nullptr;if(!Read(mount,0x84,ai)||!ai)return;
+  const std::uint16_t sz=dampen?0x02:0x10;
+  const float mod=dampen?0.01f:0.1f;
+  SIZE_T w=0;
+  WriteProcessMemory(GetCurrentProcess(),static_cast<BYTE*>(ai)+0x84,&sz,2,&w);
+  WriteProcessMemory(GetCurrentProcess(),static_cast<BYTE*>(ai)+0x8C,&mod,4,&w);
+}
+void ZealSynchronizeLev(){
+  void* self=Global(addresses::LocalPlayer);if(!self)return;
+  void* ai=nullptr;if(!Read(self,0x84,ai)||!ai)return;
+  const bool dampen=cfg.dampenLev;
+  const std::uint16_t sz=dampen?0x02:0x10;
+  const float mod=dampen?0.01f:0.1f;
+  SIZE_T w=0;
+  WriteProcessMemory(GetCurrentProcess(),static_cast<BYTE*>(ai)+0x84,&sz,2,&w);
+  WriteProcessMemory(GetCurrentProcess(),static_cast<BYTE*>(ai)+0x8C,&mod,4,&w);
+  void* mount=nullptr;Read(ai,0x194,mount);
+  ZealSetMountLev(mount,dampen);
+}
 void ZealCallbackZone(){
   void* controlled=Global(addresses::ControlledPlayer);
   if(controlled){float h=0;if(Read(controlled,0x54,h))zealCamYaw=h;zealCamPitch=0;}
   if(zealDesiredZoom>0){zealDesiredZoom=std::clamp(zealDesiredZoom,5.f,ZealMaxZoom());zealCamZoom=zealDesiredZoom;}
   camChaseMode=false;
+  ZealSynchronizeLev();
 }
 void ZealProcessTimeTick(){
   if(camResetPending){camResetPending=false;ZealCallbackZone();}
@@ -5607,6 +5642,78 @@ MouseWheelFn originalMouseWheel=nullptr;
 int __fastcall MouseWheelHook(void* mgr,int unused,int delta){
   if(ZealHandleMouseWheel(delta))return 0;
   return originalMouseWheel?originalMouseWheel(mgr,unused,delta):0;
+}
+using GetClickedActorFn=int(__fastcall*)(int,int,int,int,int);
+GetClickedActorFn originalGetClickedActor=nullptr;
+void ZealMinimizeRadius(void* entity,std::vector<std::pair<void*,float>>& radii){
+  void* ai=nullptr;if(!entity||!Read(entity,0x84,ai)||!ai)return;
+  void* va=nullptr;if(!Read(ai,0,va)||!va)return;
+  float* radius=reinterpret_cast<float*>(static_cast<BYTE*>(va)+0x38); // ViewActor.BoundingRadius
+  float orig=0;std::memcpy(&orig,radius,sizeof(orig));
+  radii.push_back({radius,orig});
+  StoreFloat(radius,0.001f);
+  void* mount=nullptr;Read(ai,0x194,mount);
+  if(!mount)return;
+  void* mai=nullptr;if(!Read(mount,0x84,mai)||!mai)return;
+  void* mva=nullptr;if(!Read(mai,0,mva)||!mva)return;
+  float* mr=reinterpret_cast<float*>(static_cast<BYTE*>(mva)+0x38);
+  float morig=0;std::memcpy(&morig,mr,sizeof(morig));
+  radii.push_back({mr,morig});
+  StoreFloat(mr,0.001f);
+}
+int __fastcall GetClickedActorHook(int display,int unused,int mx,int my,int getOnActor){
+  bool selfCt=false,playerCt=false;
+  { Guard guard; selfCt=!getOnActor&&cfg.selfClickThru; playerCt=!getOnActor&&cfg.playerClickThru; }
+  std::vector<std::pair<void*,float>> radii;
+  void* self=Global(addresses::LocalPlayer);
+  if(selfCt&&self)ZealMinimizeRadius(self,radii);
+  if(playerCt){
+    void* ent=Global(SpawnManager);
+    std::unordered_set<void*> seen;
+    while(ent&&seen.size()<4096&&seen.insert(ent).second){
+      BYTE magic=0,type=255;void* next=nullptr;
+      if(!Read(ent,0,magic)||magic!=0x03)break;
+      Read(ent,0xa8,type);
+      if(ent!=self&&type==0)ZealMinimizeRadius(ent,radii);
+      if(!Read(ent,0x7c,next))break;
+      ent=next;
+    }
+  }
+  const int rval=originalGetClickedActor?originalGetClickedActor(display,unused,mx,my,getOnActor):0;
+  for(auto& [ptr,orig]:radii)StoreFloat(ptr,orig);
+  return rval;
+}
+void ZealDoConsider(void* entity){
+  using DoConsiderFn=void(__cdecl*)(void*,const char*);
+  static DoConsiderFn fn=nullptr;static bool tried=false;
+  if(!tried){tried=true;fn=reinterpret_cast<DoConsiderFn>(VA(0x4f6364,5));}
+  if(fn)fn(entity," ");
+}
+using LeftClickedFn=void(__fastcall*)(int,int,void*);
+LeftClickedFn originalLeftClicked=nullptr;
+void __fastcall LeftClickedHook(int game,int unused,void* player){
+  if(originalLeftClicked)originalLeftClicked(game,unused,player);
+  bool enabled=false;
+  { Guard guard; enabled=cfg.leftClickCon; }
+  if(!enabled||!InGame())return;
+  const auto* state=GetClientState();
+  void* target=state?state->GetTarget():nullptr;
+  void* self=Global(addresses::LocalPlayer);
+  if(!target||target==self)return;
+  BYTE type=255;
+  if(Read(target,0xa8,type)&&type==1)ZealDoConsider(target);
+}
+using MountEQPlayerFn=void(__fastcall*)(void*,int,void*);
+MountEQPlayerFn originalMountEQPlayer=nullptr;
+void __fastcall MountEQPlayerHook(void* thisPtr,int unused,void* horse){
+  if(originalMountEQPlayer)originalMountEQPlayer(thisPtr,unused,horse);
+  void* self=Global(addresses::LocalPlayer);
+  void* ai=nullptr;if(!self||!Read(self,0x84,ai)||!ai)return;
+  void* mount=nullptr;Read(ai,0x194,mount);
+  if(self!=thisPtr||horse!=mount)return;
+  bool dampen=false;
+  { Guard guard; dampen=cfg.dampenLev; }
+  ZealSetMountLev(mount,dampen);
 }
 void __fastcall CameraHook(void *camera, void *) {
   // With camera enhancements off (and no owned FOV to restore) the hook
@@ -5822,6 +5929,24 @@ bool InstallHudHooks(HMODULE module, const ValidatedClient &validation) {
       InstallDetour(game, token, 0x55b2e0, actual6, sizeof(actual6),
                     reinterpret_cast<void*>(&MouseWheelHook),
                     reinterpret_cast<void**>(&originalMouseWheel));
+    BYTE actualClick[6]{};
+    const auto addr5 = ResolvePreferredVA(module, 0x4b008a, sizeof(actualClick));
+    if (addr5 && Read(reinterpret_cast<void*>(addr5), 0, actualClick))
+      InstallDetour(game, token, 0x4b008a, actualClick, sizeof(actualClick),
+                    reinterpret_cast<void*>(&GetClickedActorHook),
+                    reinterpret_cast<void**>(&originalGetClickedActor));
+    BYTE actual5[5]{};
+    const auto addr6 = ResolvePreferredVA(module, 0x53271e, sizeof(actual5));
+    if (addr6 && Read(reinterpret_cast<void*>(addr6), 0, actual5))
+      InstallDetour(game, token, 0x53271e, actual5, sizeof(actual5),
+                    reinterpret_cast<void*>(&LeftClickedHook),
+                    reinterpret_cast<void**>(&originalLeftClicked));
+    BYTE actualMount[7]{};
+    const auto addr7 = ResolvePreferredVA(module, 0x51fd83, sizeof(actualMount));
+    if (addr7 && Read(reinterpret_cast<void*>(addr7), 0, actualMount))
+      InstallDetour(game, token, 0x51fd83, actualMount, sizeof(actualMount),
+                    reinterpret_cast<void*>(&MountEQPlayerHook),
+                    reinterpret_cast<void**>(&originalMountEQPlayer));
   }
   { // Zeal SendMessage hook (0x54E51A): outgoing assist interception
     BYTE actual[5]{};
@@ -8356,6 +8481,16 @@ bool HandleHudCommand(std::string_view text, std::string &reply) {
       toggle(cfg.useOldSens, value);
     else if (sub == "camlock")
       toggle(cfg.camLock, value);
+    else if (sub == "selfclickthru")
+      toggle(cfg.selfClickThru, value);
+    else if (sub == "playerclickthru")
+      toggle(cfg.playerClickThru, value);
+    else if (sub == "leftclickcon")
+      toggle(cfg.leftClickCon, value);
+    else if (sub == "dampenlev") {
+      toggle(cfg.dampenLev, value);
+      ZealSynchronizeLev();
+    }
     else if (sub == "mode" && parse(value, f) && f >= 0 && f <= 4 &&
              std::floor(f) == f) {
       auto p = VA(0xd1fd9c);
