@@ -9,14 +9,18 @@ namespace gusto::client::rof2 {
 bool InstallHudHooks(HMODULE module, const ValidatedClient &validation);
 void TickHudHooks();
 void ReadHudLocalResources(int& mana,int& maxMana,int& endurance,int& maxEndurance);
-// Quarm frame entry (called from the EndScene detour after the original
-// EndScene): BeginScene, capture state, world+overlay passes, EndScene.
-void DrawHudQuarmFrame(IDirect3DDevice8 *device);
+// Quarm frame entries: world pass inside the game's scene (BeginScene
+// hook), overlay pass in its own Begin/EndScene (EndScene hook).
+void DrawHudQuarmWorldPass(IDirect3DDevice8 *device);
+void DrawHudQuarmOverlayPass(IDirect3DDevice8 *device);
 void HudOnDeviceReset(); // release DEFAULT-pool textures before Reset
 void ResetHudState();
 // Chat display pipeline (called from the DspChat detour in tag_hooks):
 // tracks tells/triggers/sounds and prefixes Zeal-style timestamps.
 void HudChatText(const char* text, int chatColor);
+// Per-tab native suppression (mainChatFiltersOff): true when this line's
+// Gusto Chat tab is enabled, so ChatHook skips the native display.
+bool HudShouldSuppressNativeChat(int chatColor, const char* text);
 std::optional<std::string> HudAbbreviateChat(const char* text, bool logLine);
 std::string HudClassTagText(const char* text);
 std::string HudTimestampedText(const char* text);

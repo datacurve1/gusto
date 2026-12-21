@@ -120,7 +120,7 @@ struct Settings {
   float advChatOpacity=1.f; // adv window background/frame opacity (text stays opaque)
   float advChatEmoticonScale=6.f; // adv-window emoticon size (600% default; chat bubbles use emoticonScale)
   bool advChatCharcoal=false; // dark adv-chat window, UI skin dropped (off by default)
-  bool mainChatFiltersOff=false; // native Main Chat channels moved to Other Chat (Gusto Chat only)
+  bool mainChatFiltersOff=true; // per-tab: lines in enabled Gusto tabs are suppressed from native Main Chat
   std::array<int,57> mainChatOrig{}; bool mainChatOrigValid=false; // saved ChannelMap to restore
   bool crosstalk=false; // cross-server relay chat enabled (off by default)
   std::string crosstalkRelay = kDefaultCrosstalkRelay; // relay host:port (default home relay; autoconnects first run)
@@ -579,7 +579,7 @@ void Load() {
   cfg.advChatOpacity=number(L"AdvChatOpacity",1.f,.2f,1.f);
   cfg.advChatEmoticonScale=number(L"AdvChatEmoticonScale",6.f,.25f,10.f);
   cfg.advChatCharcoal=get(L"AdvChatCharcoal",0)!=0;
-  cfg.mainChatFiltersOff=get(L"MainChatFiltersOff",0)!=0;
+  cfg.mainChatFiltersOff=get(L"MainChatFiltersOff",1)!=0; // default on (per-tab filtering)
   cfg.mainChatOrigValid=get(L"MainChatOrigValid",0)!=0;
   for (int i = 0; i < 57; ++i) {
     const std::wstring key = L"MainChatMap" + std::to_wstring(i);
@@ -1611,11 +1611,7 @@ void Action(int a) {
   case 218: cfg.bubbleDistance=std::clamp(cfg.bubbleDistance-10.f,20.f,300.f); break;
   case 219: cfg.bubbleDistance=std::clamp(cfg.bubbleDistance+10.f,20.f,300.f); break;
   case 228: cfg.advChatCharcoal=!cfg.advChatCharcoal; break;
-  case 229: {
-    cfg.mainChatFiltersOff=!cfg.mainChatFiltersOff;
-    if (ApplyMainChatFilters()) mainChatFiltersApplied = cfg.mainChatFiltersOff;
-    break;
-  }
+  case 229: cfg.mainChatFiltersOff=!cfg.mainChatFiltersOff; break; // per-tab suppression in ChatHook
   case 230: cfg.crosstalk=!cfg.crosstalk; if(!cfg.crosstalk){CrosstalkStop();g_xtWorkerActive=false;g_xtWorkerKey.clear();} break;
   case 41: cfg.healing=!cfg.healing; break;
   case 42: cfg.players=!cfg.players; break;
@@ -3305,7 +3301,7 @@ void DrawMenu(const D3DVIEWPORT8 &view) {
     row("Auto-consent tells",cfg.autoConsent,176);
     row("Advanced chat window",cfg.advChat,300);
     row("Dark chat window (no UI skin)",cfg.advChatCharcoal,228);
-    row("Main chat filters off (Gusto only)",cfg.mainChatFiltersOff,229);
+    row("Gusto Chat filters native Main Chat",cfg.mainChatFiltersOff,229);
     row("Crosstalk relay chat (/ct)",cfg.crosstalk,230);
     adjust("Adv chat opacity: "+std::to_string(int(cfg.advChatOpacity*100.f))+"%",322,323);
     adjust("Adv chat emoticons: "+std::to_string(int(cfg.advChatEmoticonScale*100.f))+"%",324,325);
@@ -5475,35 +5471,7 @@ void PushCrosstalkLine(const std::string& srv, const std::string& name, const st
 bool g_xtWorkerActive = false;
 std::string g_xtWorkerKey;
 bool mainChatFiltersApplied = false;
-std::string g_mainFilterDiag = "not applied";
-// Move Main-owned channels (ChannelMap value 0) to window 1, or restore the
-// routing saved in hud.ini. The client persists the live map to the UI ini.
-bool ApplyMainChatFilters() {
-  int current[57]{};
-  if (!ReadMainChannelMap(current)) { g_mainFilterDiag = "main filters: chat manager unavailable"; return false; }
-  if (cfg.mainChatFiltersOff) {
-    bool anyMain = false;
-    for (int v : current) if (v == 0) anyMain = true;
-    if (anyMain && !cfg.mainChatOrigValid) {
-      for (int i = 0; i < 57; ++i) cfg.mainChatOrig[std::size_t(i)] = current[i];
-      cfg.mainChatOrigValid = true;
-      Save();
-    }
-    int movedTo[57]{};
-    int moved = 0;
-    for (int i = 0; i < 57; ++i) {
-      movedTo[i] = current[i];
-      if (movedTo[i] == 0) { movedTo[i] = 1; ++moved; }
-    }
-    if (!WriteMainChannelMap(movedTo)) { g_mainFilterDiag = "main filters: write failed"; return false; }
-    g_mainFilterDiag = "main filters off: moved " + std::to_string(moved) + " channels to Other Chat";
-    return true;
-  }
-  if (!cfg.mainChatOrigValid) { g_mainFilterDiag = "main filters: no saved original routing"; return false; }
-  if (!WriteMainChannelMap(cfg.mainChatOrig.data())) { g_mainFilterDiag = "main filters: write failed"; return false; }
-  g_mainFilterDiag = "main filters restored";
-  return true;
-}
+std::string g_mainFilterDiag = "per-tab suppression in ChatHook";
 void EnsureCrosstalkWorker() {
   if (!cfg.crosstalk || cfg.crosstalkRelay.empty()) {
     if (g_xtWorkerActive) { CrosstalkStop(); g_xtWorkerActive = false; g_xtWorkerKey.clear(); }
@@ -6061,9 +6029,6 @@ IDirect3DTexture8* AdvPlayIconTexture(IDirect3DDevice8* device) {
   return tex;
 }
 void DrawAdvChatWindow(const D3DVIEWPORT8& view) {
-  if (cfg.mainChatFiltersOff && !mainChatFiltersApplied) {
-    if (ApplyMainChatFilters()) mainChatFiltersApplied = true;
-  }
   DrainCrosstalk();
   if (!cfg.advChat) return;
   AdvLoadUiSkin();
@@ -6728,6 +6693,13 @@ void ShutdownHudOverlay() {
 }
 std::string NormName(std::string_view s);
 bool ConsentEligible(const std::string& name);
+bool HudShouldSuppressNativeChat(int chatColor, const char* text) {
+  if (!cfg.mainChatFiltersOff || !cfg.advChat || !text) return false;
+  int tab = 0;
+  if (chatColor == 263 || chatColor == 314) tab = AdvOther; // /em displays in Other
+  else if (!AdvChannelForColorCode(chatColor, tab)) tab = ClassifyAdvChannel(text);
+  return ((cfg.advChatFilters >> tab) & 1u) != 0;
+}
 void HudChatText(const char* text, int chatColor) {
   if(!text)return;
   Guard guard;

@@ -1,5 +1,6 @@
 #include "gusto/client/rof2/tag_hooks.hpp"
 #include "gusto/client/rof2/hud_overlay.hpp"
+#include "gusto/client/rof2/chat_input.hpp"
 #include "gusto/client/rof2/named_pipe.hpp"
 #include "gusto/client/rof2/life_fx.hpp"
 #include "gusto/client/rof2/addresses.hpp"
@@ -438,8 +439,10 @@ void __fastcall ChatHook(void *self, void *, const char *message, int color,
     // back to displaying the untouched line.
     stamped = displayText;
   }
-  if (originalChat)
+  if (originalChat && !HudShouldSuppressNativeChat(color, displayText))
     originalChat(self, stamped.c_str(), color, log);
+  // else: line's Gusto Chat tab is enabled and filtering is on — the line
+  // shows only in Gusto Chat, not in the native Main Chat window.
 }
 void *__fastcall RemoveSpawnHook(void *self, void *, void *spawn) {
   std::uint32_t id = 0;
@@ -1129,6 +1132,29 @@ void QuarmRenderPoll() {
   renderStage = "quarm render hook timeout";
 }
 
+// While the Gusto chat input is focused, swallow game keybind commands
+// (ExecuteCmd 0x54050C, Zeal's executecmd_hk point) so typing in the adv
+// box doesn't drive the character. The native-focus route alone doesn't
+// suppress on this client (keys leaked in testing).
+using QuarmExecuteCmdFn = void(__cdecl*)(unsigned int, int, int);
+QuarmExecuteCmdFn g_origExecuteCmd = nullptr;
+void __cdecl QuarmExecuteCmd(unsigned int cmd, int isdown, int unk2) {
+  if (g_advChatSuppressKeys) return;
+  if (g_origExecuteCmd) g_origExecuteCmd(cmd, isdown, unk2);
+}
+void InstallQuarmExecuteCmdHook() {
+  // Runtime-read the first 5 bytes at the entry (the eqw wrapper may
+  // already detour it with an E9; CopyEntryInstructions relocates it).
+  BYTE actual[5]{};
+  const auto addr = ResolvePreferredVA(module, 0x54050c, sizeof(actual));
+  bool ok = false;
+  if (addr && ReadProcessMemory(GetCurrentProcess(), reinterpret_cast<void*>(addr), actual, sizeof(actual), nullptr))
+    ok = InstallDetour(module, validation, 0x54050c, actual, sizeof(actual),
+                       reinterpret_cast<void*>(&QuarmExecuteCmd),
+                       reinterpret_cast<void**>(&g_origExecuteCmd));
+  { char msg[64]{}; std::snprintf(msg, sizeof(msg), "executecmd detour=%d", ok?1:0); QuarmDebugLog(msg); }
+}
+
 bool InstallTagHooks(HMODULE clientModule,
                      const ValidatedClient &clientValidation) {
   if (ready)
@@ -1138,10 +1164,11 @@ bool InstallTagHooks(HMODULE clientModule,
   module = clientModule;
   validation = clientValidation;
   ready = true;
-  // Stage 3: only the render hooks are installed. The RoF2 chat/nameplate/
-  // instance-gate detours in this file stay dormant until their Quarm
-  // stages (see docs/quarm-port.md).
+  // Stage 3/4b: render hooks + ExecuteCmd suppression. The RoF2
+  // chat/nameplate/instance-gate detours in this file stay dormant until
+  // their Quarm stages (see docs/quarm-port.md).
   std::thread(QuarmRenderPoll).detach();
+  InstallQuarmExecuteCmdHook();
   return true;
 }
 } // namespace gusto::client::rof2

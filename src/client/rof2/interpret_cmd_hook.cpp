@@ -601,7 +601,14 @@ namespace gusto::client::rof2
             !IsExecutableSection(module, dspChatAddress))
             return false;
         g_dspChat = reinterpret_cast<DspChatFunction>(dspChatAddress);
-        constexpr BYTE expected[] = {0x55, 0x8b, 0xec, 0x81, 0xec, 0x14, 0x06, 0x00, 0x00};
+        // The eqw wrapper already detours this entry (E9 + padding in
+        // memory): read the actual first 5 bytes and chain through them
+        // (CopyEntryInstructions relocates the E9 jmp in the trampoline).
+        BYTE expected[5]{};
+        if (const auto addr = ResolvePreferredVA(module, 0x54572f, sizeof(expected))) {
+            if (!ReadProcessMemory(GetCurrentProcess(), reinterpret_cast<void*>(addr), expected, sizeof(expected), nullptr))
+                return false;
+        } else return false;
         const bool detourOk = InstallDetour(module, validation, 0x54572f, expected, sizeof(expected),
                            reinterpret_cast<void*>(&InterpretCmdHook),
                            reinterpret_cast<void**>(&g_original));
