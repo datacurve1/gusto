@@ -1727,7 +1727,7 @@ void Action(int a) {
       cfg.layers ^= 1 << (a - 30);
     break;
   }
-  if ((a>=54 && a<=59)||a==187||a==188) SetNameplateOptions(names);
+  if ((a>=54 && a<=59)||a>=187&&a<=188||a==254||a==255) SetNameplateOptions(names);
   if (a>=60 && a<=66) SetTagDisplayOptions(tags);
   Save();
 }

@@ -91,6 +91,7 @@ namespace gusto::client::rof2
         }
 
         bool IsAttackingTargetNpc(void* self);
+        bool BracketsAttacking(void* self);
         std::atomic_bool conColors{true}, pinkTarget{true}, attackBrackets{true}, attackFlash{true};
         std::atomic_bool targetBlink{true}, targetBlinkAttackOnly{false};
         std::atomic<float> blinkSpeed{1.f};
@@ -158,6 +159,19 @@ namespace gusto::client::rof2
         volatile LONG g_actorNameHookState = 0;
 
         bool IsAttackingTargetNpc(void* self);
+        bool BracketsAttacking(void* self)
+        {
+            // Bracket display debounces the raw autoattack byte: it can
+            // drop between swings (and reads can transiently fail), which
+            // blinked >>Name<< in and out. Brackets stick for 1.5s after
+            // the last attacking read on the same target; tint/flash
+            // paths keep using the raw byte (Zeal semantics there).
+            static void* lastTarget=nullptr;
+            static ULONGLONG lastSeen=0;
+            if (!self) return false;
+            if (IsAttackingTargetNpc(self)) { lastTarget=self; lastSeen=GetTickCount64(); return true; }
+            return lastTarget==self && (GetTickCount64()-lastSeen<=1500);
+        }
         void __fastcall ActorNameSetterHook(
             void* actor, void*, int arg1, const char* text, const char* outputText);
         bool InstallActorNameHook(void** slot, void* original);
@@ -673,7 +687,7 @@ namespace gusto::client::rof2
             // selection fought the client's own text regeneration and
             // flickered the brackets in and out.
             if (!entity || !show || !attackBrackets.load()) return result;
-            if (!IsAttackingTargetNpc(entity)) return result;
+            if (!BracketsAttacking(entity)) return result;
             if (!IsReadableRange(entity, addresses::PlayerClientReferenceSize)) return result;
             const auto* entityBytes = static_cast<const BYTE*>(entity);
             void* actorInfo = nullptr;
@@ -756,7 +770,7 @@ namespace gusto::client::rof2
                         ReadValue(static_cast<const BYTE*>(currentNameSpawn)+kCharacterTypeOffset,contextType) && contextType==1)
                         body=hud::PetNameplate(body,PetOwnerFor(currentNameSpawn));
                     body=hud::StripMercSuffix(body);
-                    formatted=hud::AttackNameplate(body,attackBrackets && matches && IsAttackingTargetNpc(target));
+                    formatted=hud::AttackNameplate(body,attackBrackets && matches && BracketsAttacking(target));
                     replacement=formatted.c_str();
                 }
             }
@@ -899,7 +913,7 @@ namespace gusto::client::rof2
             std::string result(text,length);
             if (ReadValue(static_cast<const BYTE*>(self)+kCharacterTypeOffset,type) && type==1)
                 result=hud::PetNameplate(result,PetOwnerFor(self));
-            result=hud::AttackNameplate(result,attackBrackets && IsAttackingTargetNpc(self));
+            result=hud::AttackNameplate(result,attackBrackets && BracketsAttacking(self));
             original(self,bone,result.c_str());
         }
 
@@ -949,18 +963,22 @@ namespace gusto::client::rof2
         // reads the live state when it runs).
         static ULONGLONG attackCheckAt=0;
         static bool cachedAttacking=false;
+        static bool cachedBracketAttack=false;
+        static bool oldBracketAttack=false;
         const auto attackNow=GetTickCount64();
         if (attackNow-attackCheckAt>=50) {
             cachedAttacking=IsAttackingTargetNpc(target);
+            cachedBracketAttack=BracketsAttacking(target);
             attackCheckAt=attackNow;
         }
         const bool attacking=cachedAttacking;
+        const bool bracketAttack=cachedBracketAttack;
         const bool changed=nameOptionsDirty.exchange(false);
         static ULONGLONG petTick=0;
         static std::unordered_map<void*,std::pair<std::uint32_t,std::uint32_t>> owners;
         const auto now=GetTickCount64();
         const bool checkPets=now-petTick>=500;
-        const bool targetChanged=target!=oldTarget || attacking!=oldAttack;
+        const bool targetChanged=target!=oldTarget || attacking!=oldAttack || bracketAttack!=oldBracketAttack;
         // A target/attack change only needs the affected nameplates
         // refreshed, not a walk of the whole spawn list.
         auto refreshOne=[&](void* object){
@@ -1024,7 +1042,7 @@ namespace gusto::client::rof2
             // interval after finishing instead of re-running next frame.
             petTick=GetTickCount64();
         }
-        oldTarget=target; oldAttack=attacking;
+        oldTarget=target; oldAttack=attacking; oldBracketAttack=bracketAttack;
         // Attack-flash tint only changes at the flash rate (<=16/sec);
         // reapplying it at most every 30ms avoids ~15 validated reads
         // every single frame while attacking.
