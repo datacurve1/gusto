@@ -2421,7 +2421,9 @@ const std::unordered_map<int,std::string>& SpellNames() {
   static std::unordered_map<int,std::string> names;
   static bool loaded=false;
   if(loaded)return names;
-  const auto path=SpellGameDirectory()/"spells_us.txt";
+  // RoF2 uses spells_us.txt; Titanium/TAKP ships spells_en.txt (same format).
+  for(const auto* fname:{"spells_us.txt","spells_en.txt"}){
+  const auto path=SpellGameDirectory()/fname;
   std::error_code ec;
   if(!ec&&std::filesystem::file_size(path,ec)<=128*1024*1024){
     std::ifstream input(path);
@@ -2444,7 +2446,8 @@ const std::unordered_map<int,std::string>& SpellNames() {
       return names;
     }
   }
-  // Quarm has no spells_us.txt: resolve names from the client SPELLMGR
+  } // file candidates exhausted
+  // No spells file: resolve names from the client SPELLMGR
   // (Spells[id]->Name at +0xD0, Zeal get_spell_name). Retry until ready.
   void* mgr=nullptr;
   if(const auto ma=VA(0x805cb0,sizeof(void*)))Read(reinterpret_cast<void*>(ma),0,mgr);
