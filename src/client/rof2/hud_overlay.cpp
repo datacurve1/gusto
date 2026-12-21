@@ -91,7 +91,7 @@ struct Settings {
   bool playerBarsOverlay = false;
   // Zeal assist bar (target-of-target), raid bars and target ring.
   bool assistBar=false; int assistMode=0; float assistX=-1,assistY=-1;
-  int assistWindowMs=10000; bool assistAutoRefresh=false; int assistRefreshMs=10000;
+  int assistWindowMs=10000; bool assistAutoRefresh=false; int assistRefreshMs=10000; float autoAaLow=0,autoAaHigh=0; // Zeal /autoaaswitch thresholds
   bool raidBars=false, raidBarsClickable=false;
   hud::RaidBarOptions raidOptions;
   float raidBarX=5, raidBarY=40; int raidBarRows=18;
@@ -374,7 +374,7 @@ void Save() {
   put(L"BarSelf",cfg.barSelf); put(L"BarsTargetOnly",cfg.barsTargetOnly); put(L"BarRange",cfg.barRange);
   put(L"PlayerBarsOverlay",cfg.playerBarsOverlay);
   put(L"AssistBar",cfg.assistBar); put(L"AssistMode",cfg.assistMode);
-  put(L"AssistX",cfg.assistX); put(L"AssistY",cfg.assistY); put(L"AssistWindowMs",cfg.assistWindowMs); put(L"AssistAutoRefresh",cfg.assistAutoRefresh); put(L"AssistRefreshMs",cfg.assistRefreshMs);
+  put(L"AssistX",cfg.assistX); put(L"AssistY",cfg.assistY); put(L"AssistWindowMs",cfg.assistWindowMs); put(L"AssistAutoRefresh",cfg.assistAutoRefresh); put(L"AssistRefreshMs",cfg.assistRefreshMs); put(L"AutoAaLow",cfg.autoAaLow); put(L"AutoAaHigh",cfg.autoAaHigh);
   put(L"RaidBars",cfg.raidBars); put(L"RaidBarsClickable",cfg.raidBarsClickable);
   put(L"RaidByGroup",cfg.raidOptions.byGroup); put(L"RaidShowAll",cfg.raidOptions.showAll);
   put(L"RaidThreshold",cfg.raidOptions.threshold);
@@ -525,7 +525,7 @@ void Load() {
   cfg.assistBar=get(L"AssistBar",0)!=0; cfg.assistMode=std::clamp(get(L"AssistMode",0),0,1);
   cfg.assistX=number(L"AssistX",-1,-1,16000); cfg.assistY=number(L"AssistY",-1,-1,16000);
   cfg.assistWindowMs=std::clamp(get(L"AssistWindowMs",10000),1000,60000);
-  cfg.assistAutoRefresh=get(L"AssistAutoRefresh",0)!=0; {int r=get(L"AssistRefreshMs",10000);cfg.assistRefreshMs=r==0?0:std::clamp(r,1000,60000);}
+  cfg.assistAutoRefresh=get(L"AssistAutoRefresh",0)!=0; cfg.autoAaLow=number(L"AutoAaLow",0,0,100); cfg.autoAaHigh=number(L"AutoAaHigh",0,0,100); {int r=get(L"AssistRefreshMs",10000);cfg.assistRefreshMs=r==0?0:std::clamp(r,1000,60000);}
   cfg.raidBars=get(L"RaidBars",0)!=0; cfg.raidBarsClickable=get(L"RaidBarsClickable",0)!=0;
   cfg.raidOptions.byGroup=get(L"RaidByGroup",0)!=0; cfg.raidOptions.showAll=get(L"RaidShowAll",0)!=0;
   cfg.raidOptions.threshold=std::clamp(get(L"RaidThreshold",100),0,100);
@@ -2510,6 +2510,18 @@ void RefreshHudSpawns(ULONGLONG now) {
           else expTracker.Add(now,rawExp,e.level);
         }
         tickTracker.Sample(now,e.mana,e.manaMax,e.level);
+        { // Zeal check_autoswitch: hysteresis AA share 0/100 at level thresholds
+          if(cfg.autoAaLow>0&&cfg.autoAaHigh>0&&localPc){
+            const int lvl=e.level;
+            if(lvl>=1&&lvl<=65&&rawExp>=0&&rawExp<=330){
+              const std::int64_t totalExp=std::int64_t(lvl)*330+rawExp;
+              int share=-1;
+              if(totalExp<=cfg.autoAaLow*330)share=0;
+              else if(totalExp>=cfg.autoAaHigh*330)share=100;
+              if(share>=0){BYTE cur=0;if(Read(localPc,0x152d,cur)&&cur!=BYTE(share)){BYTE v=BYTE(share);SIZE_T w=0;WriteProcessMemory(GetCurrentProcess(),static_cast<BYTE*>(localPc)+0x152d,&v,1,&w);}}
+            }
+          }
+        }
         if(cfg.buffTimers&&localPc)CaptureBuffs(localPc);
       }
       hud::HealthSample h{reinterpret_cast<std::uintptr_t>(spawn),e.hp,e.hpMax,
@@ -8201,6 +8213,30 @@ bool HandleHudCommand(std::string_view text, std::string &reply) {
       return toks.size()>skip?std::vector<std::string>(toks.begin()+std::ptrdiff_t(skip),toks.end())
                              :std::vector<std::string>{};
     };
+    if(cmd=="/autoaaswitch"||(root&&sub=="autoaaswitch")){
+      Guard guard;
+      const auto args=cmd=="/autoaaswitch"?rest(1):rest(2);
+      float low=0,high=0;
+      if(args.size()==2&&ParseFloatArg(args[0],low)&&ParseFloatArg(args[1],high)){
+        const float minDelta=0.25f;
+        const float maxThr=float(66*330-1)/330.f;
+        std::string notes;
+        if(low<51.f||high<51.f){low=high=0;notes="A threshold below 51 disables /autoaaswitch.";}
+        else if(high>maxThr){high=maxThr;low=std::min(low,high-minDelta);}
+        else if(high<low+minDelta){notes="Enforcing a minimum threshold delta of 0.25 to avoid rez toggling.";low=high-minDelta;}
+        cfg.autoAaLow=low;cfg.autoAaHigh=high;Save();
+        char buf[256];
+        if(low&&high)std::snprintf(buf,sizeof(buf),"/autoaaswitch thresholds: 0%% at %.2f, 100%% at %.2f",low,high);
+        else std::snprintf(buf,sizeof(buf),"/autoaaswitch is disabled");
+        reply=notes.empty()?std::string(buf):notes+"; "+buf;
+      }else if(args.size()==1&&args[0]=="off"){
+        cfg.autoAaLow=cfg.autoAaHigh=0;Save();
+        reply="/autoaaswitch is disabled";
+      }else{
+        reply="Usage: /autoaaswitch <low> <high> where low switches to 0% aa and high to 100% aa; Use /autoaaswitch off to disable";
+      }
+      return true;
+    }
     if(cmd=="/assistbar"||cmd=="/raidbars"||cmd=="/timestamp"||cmd=="/triggers"){
       Guard guard;
       reply=cmd=="/assistbar"?AssistBarCommand(rest(1)):
