@@ -44,8 +44,9 @@ std::vector<std::pair<int,std::string>> BuildPipeMessages(const PipeSnapshot& s,
  Json raid=Json::array(),group=Json::array();
  for(const auto& m:s.raid)raid.push_back(RaidMemberJson(m,verbose,s.zone));
  for(const auto& e:s.group)group.push_back(Member(e,verbose,s.zone));
- // Empty arrays are deliberate: consumers can clear a departed group/raid.
- push(5,raid);push(6,group);
+ // Zeal main_loop: raid/group messages only when in raid/group.
+ if(!s.raid.empty())push(5,raid);
+ if(s.inGroup)push(6,group);
  Json labels=Json::array(),gauges=Json::array();
  auto label=[&](int type,std::string value){labels.push_back(Json{{"type",type},{"value",value},{"meta",Json::object()}});};
  auto number=[&](int type,int value){if(value>=0)label(type,std::to_string(value));};

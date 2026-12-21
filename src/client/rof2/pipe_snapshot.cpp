@@ -89,6 +89,45 @@ std::optional<PipeEntity> Entity(void* ptr){
  return e;
 }
 void Publish(PipeType type,const std::string& data){auto packet=PipeEnvelope(type,data,character);server.Publish(packet);if(options.zealAlias)zealServer.Publish(packet);}
+// Zeal labels/gauges: Zeal's labels_hook wraps the client's own
+// GetLabel (0x436680) / GetGauge (0x43600D) with CXSTR helpers
+// (ctor 0x575F30, CastToCharPtr 0x577E80, FreeRep 0x575DC0). Call the
+// originals directly, exactly as Zeal's fallthrough does for most ids.
+struct ZealCxStr{void* data=nullptr;};
+using ZealGetLabelFn=bool(__cdecl*)(int,ZealCxStr*,bool*,unsigned long*);
+using ZealGetGaugeFn=int(__cdecl*)(int,ZealCxStr*);
+using ZealCxCtorFn=void(__thiscall*)(ZealCxStr*,const char*);
+using ZealCxCastFn=char*(__thiscall*)(const ZealCxStr*);
+using ZealCxFreeFn=void(__thiscall*)(ZealCxStr*,void*);
+std::optional<std::pair<std::string,std::string>> ZealNativeLabelGauges(){
+ static ZealGetLabelFn getLabel=nullptr;static ZealGetGaugeFn getGauge=nullptr;
+ static ZealCxCtorFn ctor=nullptr;static ZealCxCastFn cast=nullptr;static ZealCxFreeFn freeRep=nullptr;
+ static bool tried=false;
+ if(!tried){tried=true;
+  auto ris=[](std::uintptr_t va){return ResolvePreferredVA(module,va,16);};
+  getLabel=reinterpret_cast<ZealGetLabelFn>(ris(0x436680));
+  getGauge=reinterpret_cast<ZealGetGaugeFn>(ris(0x43600d));
+  ctor=reinterpret_cast<ZealCxCtorFn>(ris(0x575f30));
+  cast=reinterpret_cast<ZealCxCastFn>(ris(0x577e80));
+  freeRep=reinterpret_cast<ZealCxFreeFn>(ris(0x575dc0));
+  if(!getLabel||!getGauge||!ctor||!cast||!freeRep){getLabel=nullptr;getGauge=nullptr;}
+ }
+ if(!getLabel||!getGauge)return std::nullopt;
+ using Json=nlohmann::json;
+ Json labels=Json::array(),gauges=Json::array();
+ auto textOf=[&](ZealCxStr& s){if(!s.data)return std::string{};const char* p=cast(&s);return p?Utf8(p):std::string{};};
+ auto done=[&](ZealCxStr& s){if(s.data)freeRep(&s,s.data);};
+ static constexpr int kLabelIds[]={1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36,37,38,39,40,41,42,43,44,45,46,47,48,49,50,51,52,53,54,55,56,57,58,59,60,61,62,63,64,65,66,67,68,69,70,71,72,73,74,80,81,82,124,125,134,135,136,137,138,139,140};
+ for(int id:kLabelIds){ZealCxStr tmp{};ctor(&tmp,"");bool ov=false;unsigned long color=0;
+  const bool val=getLabel(id,&tmp,&ov,&color);
+  if(val&&tmp.data)labels.push_back(Json{{"type",id},{"value",textOf(tmp)},{"meta",Json::object()}});
+  done(tmp);}
+ static constexpr int kGaugeIds[]={1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,23,24,25,26,27,28,29,30,31,32,33};
+ for(int id:kGaugeIds){ZealCxStr tmp{};ctor(&tmp,"");const int v=getGauge(id,&tmp);
+  gauges.push_back(Json{{"type",id},{"text",tmp.data?textOf(tmp):std::string{}},{"value",v}});
+  done(tmp);}
+ return std::pair{labels.dump(-1,' ',false,Json::error_handler_t::replace),gauges.dump(-1,' ',false,Json::error_handler_t::replace)};
+}
 void Snapshot(){
  const auto* state=GetClientState();ZoneSnapshot zone;
  if(!state || !state->GetZoneSnapshot(zone))return;
@@ -100,9 +139,10 @@ void Snapshot(){
    void* actorInfo=nullptr;std::int16_t petId=0;
    if(Read(state->GetLocalPlayer(),0x84,actorInfo)&&actorInfo&&Read(actorInfo,0x1c2,petId)&&petId>0)s.pet=std::uint32_t(petId);
   }
-  { // Zeal GroupInfo (direct 0x7912B0): EntityList +0x148, 5 members
-   auto* groupInfo=VA(0x7912b0,0x15c);
-   for(int i=0;i<5;++i){void* member=nullptr;
+  { // Zeal GroupInfo (direct 0x7912B0): is_in_group = LeaderName[0]; EntityList +0x148
+   auto* groupInfo=VA(0x7912b0,0x15c+64);
+   s.inGroup=groupInfo&&!Name(groupInfo,0x15c).empty();
+   if(s.inGroup)for(int i=0;i<5;++i){void* member=nullptr;
     if(Read(groupInfo,0x148+i*4,member)&&member)if(auto e=Entity(member))s.group.push_back(*e); // Zeal: all slots incl. self
    }
   }
@@ -154,7 +194,14 @@ void Snapshot(){
    spawn=next;
   }
  for(int i=0;i<int(roster.size());++i){auto& m=roster[i];if(hasMatched[i])m.entity=matched[i];s.raid.push_back(m);}
- for(const auto& [type,data]:BuildPipeMessages(s,options.verbose))Publish(static_cast<PipeType>(type),data);
+ { // Zeal main_loop order: raid, group, native labels/gauges, player.
+  auto native=ZealNativeLabelGauges();
+  for(const auto& [type,data]:BuildPipeMessages(s,options.verbose)){
+   if(native&&type==1){Publish(PipeType::Label,native->first);Publish(PipeType::Gauge,native->second);continue;}
+   if(native&&type==2)continue; // replaced by native Zeal labels/gauges above
+   Publish(static_cast<PipeType>(type),data);
+  }
+ }
 }
 }
 bool InitializePipes(HMODULE game,const ValidatedClient& token){if(!token.IsValidFor(game))return false;module=game;validation=token;return true;}

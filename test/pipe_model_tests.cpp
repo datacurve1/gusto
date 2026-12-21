@@ -8,7 +8,7 @@ int main(){
  int count=0;auto check=[&](bool b){if(!b){std::printf("FAIL: pipe model check %d\n",count+1);std::exit(1);}++count;};
  PipeSnapshot s;s.self={"Aggatha",123,1,2,3,64,50,100,60,11,1,0,true};s.zone=202;s.mana=250;s.maxMana=500;s.endurance=800;s.maxEndurance=1000;
  s.target=PipeEntity{"a_skeleton",456,3,4,5,32,80,100,45,1,60,1,true};s.pet=789;
- s.group.push_back({"Friend",987,10,20,30,256,75,100,60,2,1,0,true});s.raid.push_back({s.group[0],1,"Group Leader","60","Warrior"});s.petEntity=PipeEntity{"Pet",111,7,8,9,128,50,100,30,1,5,1,true};
+ s.inGroup=true;s.group.push_back({"Friend",987,10,20,30,256,75,100,60,2,1,0,true});s.raid.push_back({s.group[0],1,"Group Leader","60","Warrior"});s.petEntity=PipeEntity{"Pet",111,7,8,9,128,50,100,30,1,5,1,true};
  auto messages=BuildPipeMessages(s,false);check(messages.size()==5);
  auto find=[&](int type){for(const auto& [t,data]:messages)if(t==type)return Json::parse(data);return Json();};
  auto player=find(3);check(player["zone"]==202 && player["spawn_id"]==123);check(player["target_id"]==456 && player["target_loc"]["x"]==3);check(player["pet_id"]==789 && player["pet_loc"]["x"]==7 && player["pet_heading"]==128);

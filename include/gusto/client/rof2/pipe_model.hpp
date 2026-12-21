@@ -13,7 +13,7 @@ struct PipeEntity {
 };
 struct PipeRaidMember {PipeEntity entity;int group=-1;std::string rank;std::string levelText,classText;}; // Zeal RaidMember text fields
 struct PipeSnapshot {
- PipeEntity self;unsigned zone=0,pet=0;bool autoattack=false;
+ PipeEntity self;unsigned zone=0,pet=0;bool autoattack=false,inGroup=false;
  int mana=-1,maxMana=-1,endurance=-1,maxEndurance=-1;
  std::optional<PipeEntity> target,petEntity;
  std::vector<PipeEntity> group;std::vector<PipeRaidMember> raid;

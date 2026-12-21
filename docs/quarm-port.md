@@ -42,8 +42,9 @@ terrain grounding/height/cone layering, NPC/pet overhead HP-bar
 eligibility (`is_hp_updated`: target and self/group pets only),
 named-pipe snapshot reads (Entity/GroupInfo/RaidInfo/PetID/autoattack),
 pipe message generation ported from Zeal `named_pipe.cpp` main_loop
-(raid/group/player + appearance/target-equipment; Gusto transport with
-identical envelope retained).
+(raid/group/player + appearance/target-equipment; label/gauge arrays
+from the client's native GetLabel/GetGauge exactly as Zeal's labels
+hook fallthrough; Gusto transport with identical envelope retained).
 
 Not yet Zeal-aligned (backlog, in rough priority order):
 
@@ -54,9 +55,10 @@ Not yet Zeal-aligned (backlog, in rough priority order):
 - Tag 3D arrows/icons (Zeal `tag_arrows.cpp`); tag text works.
 - Native chat-box enhancements (Zeal `chat.cpp` input handling:
   tab-completion/clipboard in the native box); Gusto Chat input works.
-- Full EQ label/gauge set via Zeal's GetLabel/GetGauge hook (Gusto pipe
-  labels/gauges currently cover the common subset) and pipe packet
-  writers for death/spell/item/consider (need the packet hook port).
+- Pipe packet writers for death/spell/item/consider (Zeal
+  `write_death`/`write_spell_action`/`write_item`/`write_consider`;
+  need the packet/item hook port) and Zeal's label overrides
+  (target spawn-id/distance label 28, buff meta ticks).
 - Assist-bar inference thresholds (Zeal `assist_target.cpp` packet logic).
 - Floating damage sources (Zeal `floating_damage.cpp` packet-driven).
 - Zeal target-blink *fade* on nameplate tint (Gusto's white attack-flash
