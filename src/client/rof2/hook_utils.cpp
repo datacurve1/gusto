@@ -424,15 +424,21 @@ namespace gusto::client::rof2
         return valid;
     }
 
+    IDirect3DDevice8* g_dxDevice = nullptr; // latest device seen by the BeginScene hook (tag_hooks.cpp)
+
     namespace
     {
         IDirect3DDevice8* g_stateBlockDevice = nullptr;
         DWORD g_stateBlockToken = 0; // D3D8 state blocks are DWORD tokens, not objects
     }
 
+    // (definition below; stale-guard compares against the latest device)
+
     void ReleaseCachedStateBlock()
     {
-        if (g_stateBlockToken && g_stateBlockDevice)
+        // Never call into a superseded device object (freed at mode
+        // change/recration): just forget the token then.
+        if (g_stateBlockToken && g_stateBlockDevice && g_stateBlockDevice == g_dxDevice)
             g_stateBlockDevice->DeleteStateBlock(g_stateBlockToken);
         g_stateBlockToken = 0;
         g_stateBlockDevice = nullptr;

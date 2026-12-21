@@ -51,8 +51,11 @@ bool AdvIsUrlToken(const std::string& s); // defined below
 extern bool g_xtWorkerActive; // crosstalk worker state, defined with the crosstalk glue below
 extern std::string g_xtWorkerKey;
 extern bool mainChatFiltersApplied;
+extern IDirect3DDevice8* g_dxDevice; // tag_hooks.cpp: latest device from BeginScene
 extern std::string g_mainFilterDiag;
 bool ApplyMainChatFilters(); // defined with the crosstalk glue below
+extern int g_framesSinceReset; // defined at DrawHudQuarmFrame (temporary diagnostic)
+void QuarmStageLog(const char* stage);
 namespace {
 using hud::Point;
 HMODULE game = nullptr;
@@ -811,6 +814,16 @@ public:
     spellDataPath.clear();
     spellIconsLoaded = false;
   }
+  void DropTextures() { // device is gone: forget refs without COM calls into it
+    atlas = nullptr;
+    boundRing = nullptr; useRing = false;
+    device = nullptr;
+    vertices.clear();
+    spellIcons.clear();
+    spellSheets.fill(false);
+    spellDataPath.clear();
+    spellIconsLoaded = false;
+  }
   bool Init(IDirect3DDevice8 *d, const std::filesystem::path& directory = {}) {
     // A lost/not-reset device invalidates the atlas; drop it (and let the
     // caller skip drawing) instead of holding it across EQ's Reset.
@@ -821,7 +834,7 @@ public:
     }
     if (device == d && atlas)
       return true;
-    Release();
+    if (device && device != d) DropTextures(); else Release();
     // New device (or first Init): cached ring textures belong to the old
     // device state and can bind as black on native drivers after a reset.
     ReleaseRingTextures();
@@ -1708,9 +1721,14 @@ LRESULT CALLBACK HudWndProc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp) {
   // arrives here first because we are the outermost subclass.
   if (message == WM_WINDOWPOSCHANGING || message == WM_DESTROY ||
       (message == WM_SYSKEYDOWN && wp == VK_RETURN)) {
+    g_framesSinceReset = 0; // temporary fullscreen-crash diagnostic
+    QuarmStageLog("wndproc-release");
     ReleaseCachedStateBlock();
-    canvas.Release();
+    QuarmStageLog("wnd-after-stateblock");
+    if (canvas.Device() && canvas.Device() != g_dxDevice) canvas.DropTextures(); else canvas.Release();
+    QuarmStageLog("wnd-after-canvas");
     ReleaseRingTextures();
+    QuarmStageLog("wnd-after-rings");
   }
   if (message == WM_NCDESTROY) {
     auto previous = previousWndProc;
@@ -3692,7 +3710,7 @@ void CycleRingTexture(int dir){
   if(LoadRingTexture(wanted))cfg.targetRingTexture=wanted;
 }
 void ReleaseRingTextures(){
-  for(auto& [key,entry]:ringTextures)if(entry.tex)entry.tex->Release();
+  for(auto& [key,entry]:ringTextures)if(entry.tex&&entry.device==g_dxDevice)entry.tex->Release(); // dead-device textures are just forgotten
   ringTextures.clear();ringTextureNames.clear();ringTexturesScanned=false;
 }
 // Zeal target ring: flat annulus at the target's feet (outer radius in

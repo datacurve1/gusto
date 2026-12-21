@@ -1044,8 +1044,10 @@ bool InjectLocalChatLine(const char* text, int color) {
 // then DrawHudQuarmFrame (its own BeginScene/EndScene). The patches stay
 // across device recreation (same vtable); the handler adopts whichever
 // device calls it.
-IDirect3DDevice8* g_dxDevice = nullptr;
+extern IDirect3DDevice8* g_dxDevice; // defined in hook_utils.cpp
 extern bool g_quarmSceneOpen; // hud_overlay.cpp: frame left the scene open for Present
+extern int g_framesSinceReset; // hud_overlay.cpp (temporary diagnostic)
+void QuarmDebugLog(const char* stage); // defined below (temporary diagnostic)
 using QuarmEndSceneFn = HRESULT(__stdcall*)(IDirect3DDevice8*);
 QuarmEndSceneFn g_origEndScene = nullptr; // retained for the pre-Reset scene close (unused while BeginScene-hooked)
 void* g_origResetRaw = nullptr; // original Reset fn (called via asm thiscall)
@@ -1054,14 +1056,17 @@ bool g_quarmRenderHooked = false;
 using QuarmBeginSceneFn = HRESULT(__stdcall*)(IDirect3DDevice8*);
 QuarmBeginSceneFn g_origBeginScene = nullptr;
 HRESULT __stdcall QuarmBeginScene(IDirect3DDevice8* device) {
+  if (g_framesSinceReset <= 3) QuarmDebugLog("begin-enter");
   // Draw inside the game's scene (after its BeginScene): no extra
   // Begin/End bracketing of our own, which this wrapper mishandles
   // around Reset/mode changes.
   HRESULT hr = g_origBeginScene ? g_origBeginScene(device) : D3D_OK;
+  if (g_framesSinceReset <= 3) QuarmDebugLog("begin-after-orig");
   if (SUCCEEDED(hr) && device) {
     g_dxDevice = device;
     DrawHudQuarmFrame(device);
   }
+  if (g_framesSinceReset <= 3) QuarmDebugLog("begin-after-frame");
   return hr;
 }
 extern int g_framesSinceReset; // hud_overlay.cpp (temporary diagnostic)
