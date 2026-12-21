@@ -92,14 +92,26 @@ namespace gusto::client::rof2
 
         bool IsAttackingTargetNpc(void* self);
         std::atomic_bool conColors{true}, pinkTarget{true}, attackBrackets{true}, attackFlash{true};
+        std::atomic_bool targetBlink{true}, targetBlinkAttackOnly{false};
+        std::atomic<float> blinkSpeed{1.f};
         std::atomic_bool playerStatusColors{true}, playerClassColors{false};
         std::atomic<float> flashRate{15.5f};
         std::atomic_bool nameOptionsDirty{false}, nativePetOwners{true};
         NameplateBGR TargetTint(void* spawn) {
-            if (attackFlash && IsAttackingTargetNpc(spawn) &&
+            const bool attacking=IsAttackingTargetNpc(spawn);
+            if (attackFlash && attacking &&
                 hud::AttackFlashWhite(GetTickCount64(),flashRate.load()))
                 return ConColorAt(0);
-            return ConColorAt(6);
+            NameplateBGR color=ConColorAt(6);
+            if (targetBlink) { // Zeal target blink fade (shares ring flash speed)
+                const float fade=hud::TargetBlinkFadeFactor(GetTickCount64(),blinkSpeed.load(),targetBlinkAttackOnly.load(),attacking);
+                if (fade<1.f) {
+                    color.blue=BYTE(color.blue*fade);
+                    color.green=BYTE(color.green*fade);
+                    color.red=BYTE(color.red*fade);
+                }
+            }
+            return color;
         }
 
         constexpr LONG kMaxLoggedCalls = 500;
@@ -898,7 +910,8 @@ namespace gusto::client::rof2
     NameplateOptions GetNameplateOptions() {
         return {conColors.load(), pinkTarget.load(), attackBrackets.load(),
                 attackFlash.load(), flashRate.load(),
-                playerStatusColors.load(), playerClassColors.load()};
+                playerStatusColors.load(), playerClassColors.load(),
+                targetBlink.load(), targetBlinkAttackOnly.load(), blinkSpeed.load()};
     }
     void SetNameplateOptions(const NameplateOptions& o) {
         conColors=o.conColors; pinkTarget=o.pinkTarget; attackBrackets=o.brackets;
@@ -906,6 +919,8 @@ namespace gusto::client::rof2
         playerStatusColors=o.playerStatusColors; playerClassColors=o.playerClassColors;
         flashRate=std::isfinite(o.flashChangesPerSecond)
             ? std::clamp(o.flashChangesPerSecond, 1.f, 16.f) : 15.5f;
+        targetBlink=o.targetBlink; targetBlinkAttackOnly=o.targetBlinkAttackOnly;
+        blinkSpeed=std::isfinite(o.blinkSpeed) ? std::clamp(o.blinkSpeed, .1f, 5.f) : 1.f;
         nameOptionsDirty=true;
     }
     hud::NameplatePalettes GetNameplatePalettes() {
@@ -1013,7 +1028,7 @@ namespace gusto::client::rof2
         // Attack-flash tint only changes at the flash rate (<=16/sec);
         // reapplying it at most every 30ms avoids ~15 validated reads
         // every single frame while attacking.
-        if (target && attacking && now-lastAttackApply>=30) {
+        if (target && (attacking||targetBlink.load()) && now-lastAttackApply>=30) { // blink fade needs periodic reapply
             ApplyNpcConColor(target);
             lastAttackApply=now;
         }

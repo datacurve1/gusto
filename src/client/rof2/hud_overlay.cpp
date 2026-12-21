@@ -432,10 +432,11 @@ void Save() {
   putText(L"TellSoundFile",cfg.tellSoundName);
   putText(L"InviteSoundFile",cfg.inviteSoundName);
   auto names=GetNameplateOptions();
+  names.blinkSpeed=cfg.targetRingFlash; SetNameplateOptions(names); // Zeal: blink shares ring flash speed
   put(L"ConColors",names.conColors); put(L"PinkTarget",names.pinkTarget);
   put(L"Brackets",names.brackets); put(L"AttackFlash",names.attackFlash);
   put(L"FlashRate",names.flashChangesPerSecond);
-  put(L"PlayerStatusColors",names.playerStatusColors); put(L"PlayerClassColors",names.playerClassColors);
+  put(L"PlayerStatusColors",names.playerStatusColors); put(L"PlayerClassColors",names.playerClassColors); put(L"TargetBlink",names.targetBlink); put(L"TargetBlinkAttackOnly",names.targetBlinkAttackOnly);
   {
     const auto pal=GetNameplatePalettes();
     const wchar_t* statusKeys[]={L"StatusColorPVP",L"StatusColorPvpAlly",L"StatusColorAFK",L"StatusColorLD",L"StatusColorLFG",L"StatusColorGuildLFG",L"StatusColorGroup",L"StatusColorRaid",L"StatusColorRole",L"StatusColorMyGuild",L"StatusColorOtherGuild",L"StatusColorAdventurer"};
@@ -663,7 +664,8 @@ void Load() {
   }
   SetNameplateOptions({get(L"ConColors",1)!=0,get(L"PinkTarget",1)!=0,
     get(L"Brackets",1)!=0,get(L"AttackFlash",1)!=0,number(L"FlashRate",15.5f,1,16),
-    get(L"PlayerStatusColors",1)!=0,get(L"PlayerClassColors",0)!=0});
+    get(L"PlayerStatusColors",1)!=0,get(L"PlayerClassColors",0)!=0,
+    get(L"TargetBlink",1)!=0,get(L"TargetBlinkAttackOnly",0)!=0,cfg.targetRingFlash});
   {
     auto pal=hud::DefaultNameplatePalettes();
     const wchar_t* statusKeys[]={L"StatusColorPVP",L"StatusColorPvpAlly",L"StatusColorAFK",L"StatusColorLD",L"StatusColorLFG",L"StatusColorGuildLFG",L"StatusColorGroup",L"StatusColorRaid",L"StatusColorRole",L"StatusColorMyGuild",L"StatusColorOtherGuild",L"StatusColorAdventurer"};
@@ -1651,6 +1653,8 @@ void Action(int a) {
   case 55: names.pinkTarget=!names.pinkTarget; break;
   case 56: names.brackets=!names.brackets; break;
   case 57: names.attackFlash=!names.attackFlash; break;
+  case 254: names.targetBlink=!names.targetBlink; break;
+  case 255: names.targetBlinkAttackOnly=!names.targetBlinkAttackOnly; break;
   case 58: names.flashChangesPerSecond=std::max(1.f,names.flashChangesPerSecond-.5f); break;
   case 59: names.flashChangesPerSecond=std::min(16.f,names.flashChangesPerSecond+.5f); break;
   case 187: names.playerStatusColors=!names.playerStatusColors; break;
@@ -3402,6 +3406,8 @@ void DrawMenu(const D3DVIEWPORT8 &view) {
     row("NPC con colors",names.conColors,54); row("Pink NPC target",names.pinkTarget,55);
     row("Auto-attack target brackets",names.brackets,56);
     row("Pink / white auto-attack flash",names.attackFlash,57);
+    row("Target blink fade",names.targetBlink,254);
+    row("Blink only while attacking",names.targetBlinkAttackOnly,255);
     adjust("Color changes / second: "+std::to_string(names.flashChangesPerSecond).substr(0,4),58,59);
     row("Player status colors",names.playerStatusColors,187);
     row("Player class colors",names.playerClassColors,188);

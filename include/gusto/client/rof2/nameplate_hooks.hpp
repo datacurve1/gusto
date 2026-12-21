@@ -11,6 +11,8 @@ namespace gusto::client::rof2
         bool conColors = true, pinkTarget = true, brackets = true, attackFlash = true;
         float flashChangesPerSecond = 15.5f;
         bool playerStatusColors = true, playerClassColors = false;
+        bool targetBlink = true, targetBlinkAttackOnly = false;
+        float blinkSpeed = 1.f; // Zeal: shared with target-ring flash speed
     };
     NameplateOptions GetNameplateOptions();
     void SetNameplateOptions(const NameplateOptions& options);

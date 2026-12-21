@@ -64,8 +64,8 @@ Not yet Zeal-aligned (backlog, in rough priority order):
 - Floating-damage rendering/colors use Gusto's canvas palette (Zeal
   uses sprite fonts + options palette indices 32–40); sources follow
   Zeal (ReportSuccessfulHit damage + HPUpdate heals).
-- Zeal target-blink *fade* on nameplate tint (Gusto's white attack-flash
-  toggle is retained and now gated on Zeal's autoattack byte).
+- Nameplate white attack-flash is Gusto's own toggle layered over
+  Zeal's blink fade (both in Nameplates menu).
 
 ## Key structural differences
 
