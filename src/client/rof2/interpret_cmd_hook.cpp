@@ -697,8 +697,25 @@ namespace gusto::client::rof2
 
     bool SubmitHudCommand(const char* command)
     {
-        if (!command || !g_original || !g_lastSelf) return false;
-        g_original(g_lastSelf, g_lastWho, command);
+        if (!command) return false;
+        if (g_original && g_lastSelf) {
+            g_original(g_lastSelf, g_lastWho, command);
+            return true;
+        }
+        // Before the first hooked command (fresh login) g_lastSelf is null:
+        // fall back to the resolved interpret entry with the EQ global as
+        // self and the local player as who (same call shape as tag_hooks
+        // NativeCommand) instead of silently dropping the post.
+        const auto address = ResolvePreferredVA(g_module, 0x51fce0, 1);
+        auto resolveGlobal = [](const addresses::Global& global, std::size_t size) {
+            return global.storage == addresses::Storage::DirectObject
+                ? ResolveObject(g_module, g_validation, global, size)
+                : ResolvePointer(g_module, g_validation, global, size);
+        };
+        auto* player = resolveGlobal(addresses::LocalPlayer, addresses::PlayerClientReferenceSize);
+        auto* game = resolveGlobal(addresses::EverQuestInfo, sizeof(void*));
+        if (!address || !player || !game) return false;
+        reinterpret_cast<InterpretCmdFunction>(address)(game, player, command);
         return true;
     }
 }

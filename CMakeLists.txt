@@ -81,6 +81,15 @@ add_custom_command(TARGET gusto POST_BUILD
         ${CMAKE_BINARY_DIR}/gusto-emoticons
     COMMENT "Copying chat-bubble emoticon pack to build output")
 
+# Bundle the advanced-chat soundboard pack with build outputs the same way:
+# copy assets/sounds to <build>/gusto-sounds so the whole folder can be
+# dropped beside eqgame.exe (snd:name tokens resolve from there).
+add_custom_command(TARGET gusto POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E copy_directory
+        ${CMAKE_CURRENT_SOURCE_DIR}/assets/sounds
+        ${CMAKE_BINARY_DIR}/gusto-sounds
+    COMMENT "Copying soundboard pack to build output")
+
 add_executable(gusto_safety_tests
     test/gusto_safety_tests.cpp
     src/client/rof2/compatibility.cpp

@@ -484,6 +484,7 @@ bool HandleEditKey(void* manager, uint32_t key, bool down) {
 }
 
 int __fastcall KeyboardHook(void* manager, void*, uint32_t key, bool down) {
+  if (g_advChatSuppressKeys) return 0; // adv chat input focused: swallow (WM_KEYDOWN still feeds the adv box)
   if (HandleEditKey(manager, key, down)) return 0;
   return g_originalKeyboard ? g_originalKeyboard(manager, key, down) : 0;
 }
@@ -496,6 +497,163 @@ void* ResolveFunction(uintptr_t preferredVa, const BYTE* expected, size_t length
 }
 
 } // namespace
+
+bool g_advChatSuppressKeys = false;
+
+bool SetNativeChatInputFocus(bool focus) {
+  static void* savedFocus = nullptr;
+  static bool savedValid = false;
+  static void* savedInput = nullptr;
+  void* manager = ResolvePointer(g_module, g_validation, addresses::WindowManager, 0x178);
+  if (!manager) return false;
+  if (focus) {
+    void* current = nullptr;
+    if (!Read(manager, kFocusWindowOffset, current)) return false;
+    if (IsChatInput(manager, current)) return true;
+    void* chatManager = ResolvePointer(g_module, g_validation,
+        addresses::ChatWindowManager, kChatWindowCount * sizeof(void*));
+    if (!chatManager) return false;
+    void* input = nullptr;
+    // Prefer the second chat window's input so forcing native focus/editable
+    // does not interfere with the main chat window; fall back to the first.
+    const size_t order[] = {1, 0};
+    for (size_t pass = 0; pass < 2 && !input; ++pass)
+      for (size_t i = order[pass]; i < kChatWindowCount; ++i) {
+        if (pass == 1 && i == 1 && kChatWindowCount > 1) continue;
+        void* chatWindow = nullptr;
+        if (Read(chatManager, i * sizeof(void*), chatWindow) && chatWindow &&
+            Read(chatWindow, kChatWindowInputOffset, input) && input)
+          break;
+        input = nullptr;
+      }
+    if (!input) return false;
+    savedFocus = current;
+    savedValid = true;
+    savedInput = input;
+    // The edit box editable flag is what the client checks to suppress
+    // game hotkeys while typing; the focus pointer alone is not enough.
+    Write(input, kEditableOffset, BYTE(1));
+    return Write(manager, kFocusWindowOffset, input);
+  }
+  if (!savedValid) return true;
+  void* restore = savedFocus;
+  void* input = savedInput;
+  savedFocus = nullptr;
+  savedInput = nullptr;
+  savedValid = false;
+  // The client may have moved/reset focus itself (zone change, native chat
+  // click). Only restore when our input still holds focus; writing a stale
+  // saved pointer after the client reset it could resurrect a freed window.
+  void* current = nullptr;
+  if (!input || !Read(manager, kFocusWindowOffset, current) || current != input)
+    return true;
+  if (restore != input) Write(input, kEditableOffset, BYTE(0));
+  return Write(manager, kFocusWindowOffset, restore);
+}
+
+namespace {
+using ChatShowFn = int(__thiscall*)(void*, bool, bool, bool);
+void* g_otherChatWindow = nullptr;
+
+ChatShowFn OtherChatWindowShow(void* window) {
+  void* vtable = nullptr;
+  std::uintptr_t show = 0;
+  if (!Read(window, 0, vtable) || !Read(vtable, 0xd8, show)) return nullptr;
+  const auto base = reinterpret_cast<std::uintptr_t>(g_module);
+  if (show < base || !ResolvePreferredVA(g_module, PreferredImageBase + (show - base), 1)) return nullptr;
+  return reinterpret_cast<ChatShowFn>(show);
+}
+
+std::string ReadLabelAt(void* window, size_t offset) {
+  CxStrRep* rep = nullptr;
+  if (!Read(window, offset, rep) || !rep || !Readable(rep, sizeof(CxStrRep))) return {};
+  uint32_t length = 0, encoding = 0;
+  if (!Read(rep, 8, length) || !Read(rep, 0x0c, encoding) || length == 0 || length > 64 || encoding > 1)
+    return {};
+  const size_t unit = encoding ? sizeof(wchar_t) : sizeof(char);
+  const char* bytes = reinterpret_cast<const char*>(rep) + kCxStrTextOffset;
+  if (!Readable(bytes, (static_cast<size_t>(length) + 1) * unit)) return {};
+  if (encoding)
+    return WideToUtf8(std::wstring_view(reinterpret_cast<const wchar_t*>(bytes), length));
+  return std::string(bytes, length);
+}
+
+std::string TrimLowerLabel(std::string_view s) {
+  std::string out;
+  for (char c : s) {
+    if (c == ' ' && out.empty()) continue;
+    out += (c >= 'A' && c <= 'Z') ? char(c + 32) : c;
+  }
+  while (!out.empty() && out.back() == ' ') out.pop_back();
+  return out;
+}
+} // namespace
+
+bool HideOtherChatWindow() {
+  if (g_otherChatWindow) {
+    BYTE shown = 0;
+    if (Read(g_otherChatWindow, 0x196, shown) && !shown) return true;
+    g_otherChatWindow = nullptr;
+  }
+  void* chatManager = ResolvePointer(g_module, g_validation,
+      addresses::ChatWindowManager, kChatWindowCount * sizeof(void*));
+  if (!chatManager) return false;
+  void* fallback = nullptr;
+  void* found = nullptr;
+  for (size_t i = 0; i < kChatWindowCount && !found; ++i) {
+    void* window = nullptr;
+    if (!Read(chatManager, i * sizeof(void*), window) || !window) continue;
+    if (i == 1) fallback = window;
+    for (size_t off = 0; off < 0x400; off += sizeof(void*)) {
+      const std::string label = TrimLowerLabel(ReadLabelAt(window, off));
+      if (label == "other chat" || label == "otherchat") { found = window; break; }
+    }
+  }
+  void* target = found ? found : fallback;
+  if (!target) return false;
+  BYTE shown = 0;
+  if (!Read(target, 0x196, shown)) return false;
+  if (shown) {
+    auto show = OtherChatWindowShow(target);
+    if (!show) return false;
+    show(target, false, false, true);
+  }
+  g_otherChatWindow = target;
+  return true;
+}
+
+bool RestoreOtherChatWindow() {
+  void* window = g_otherChatWindow;
+  g_otherChatWindow = nullptr;
+  if (!window) return false;
+  BYTE shown = 1;
+  if (!Read(window, 0x196, shown) || shown) return false;
+  auto show = OtherChatWindowShow(window);
+  if (!show) return false;
+  show(window, true, true, true);
+  return true;
+}
+
+bool NativeChatFocusReadback(void*& focused, void*& input, BYTE& editable) {
+  focused = nullptr;
+  input = nullptr;
+  editable = 0;
+  void* manager = ResolvePointer(g_module, g_validation, addresses::WindowManager, 0x178);
+  if (!manager) return false;
+  if (!Read(manager, kFocusWindowOffset, focused)) return false;
+  void* chatManager = ResolvePointer(g_module, g_validation,
+      addresses::ChatWindowManager, kChatWindowCount * sizeof(void*));
+  if (!chatManager) return false;
+  for (size_t i = 0; i < kChatWindowCount; ++i) {
+    void* chatWindow = nullptr;
+    if (Read(chatManager, i * sizeof(void*), chatWindow) && chatWindow &&
+        Read(chatWindow, kChatWindowInputOffset, input) && input)
+      break;
+    input = nullptr;
+  }
+  if (input) Read(input, kEditableOffset, editable);
+  return focused != nullptr;
+}
 
 bool InitializeChatInput(HMODULE module, const ValidatedClient& validation) {
   if (!validation.IsValidFor(module)) return false;

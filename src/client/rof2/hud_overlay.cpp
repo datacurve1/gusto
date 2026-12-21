@@ -3,6 +3,7 @@
 // layout and Midnight palette. MIT reference attributions in
 // THIRD_PARTY_NOTICES.md.
 #include "gusto/client/rof2/hud_overlay.hpp"
+#include "gusto/client/rof2/chat_input.hpp"
 #include "gusto/client/rof2/interpret_cmd_hook.hpp"
 #include "gusto/client/rof2/addresses.hpp"
 #include "gusto/client/rof2/globals.hpp"
@@ -21,6 +22,7 @@
 #include <climits>
 #include <cmath>
 #include <cstdio>
+#include <cstdarg>
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
@@ -33,11 +35,15 @@
 #include <unordered_map>
 #include <unordered_set>
 #include <mmsystem.h>
+#include <shellapi.h>
 #include <windowsx.h>
 #define DIRECTINPUT_VERSION 0x0800
 #include <dinput.h>
 #include <gdiplus.h>
 namespace gusto::client::rof2 {
+void EnsureAdvSoundsLoaded(); // defined after AdvEndsWithSoundExt below
+void EnsureAdvEmoteNames(); // defined after AdvEndsWithSoundExt below
+std::string AdvResolveSoundToken(const std::string& body); // chat sound token -> pack filename (or "")
 namespace {
 using hud::Point;
 HMODULE game = nullptr;
@@ -94,6 +100,11 @@ struct Settings {
   bool triggers=false; float triggerX=100,triggerY=200;
   bool autoConsent=false; // Zeal: grant /consent on "Consent me" tells from group/raid/guild
   bool autoConsentAll=false; // grant to anyone telling "Consent me" (explicit opt-in)
+  bool advChat=true; // advanced chat window (DrawAdvChatWindow), on by default
+  float advChatX=-1,advChatY=-1,advChatW=560,advChatH=280;
+  std::uint32_t advChatFilters=0x7f; // bits: Say Tell Guild GroupRaid Public Emote Other
+  float advChatOpacity=1.f; // adv window background/frame opacity (text stays opaque)
+  float advChatEmoticonScale=6.f; // adv-window emoticon size (600% default; chat bubbles use emoticonScale)
   bool expRateShow=false; // exp points/hour under the minimap clock
   int floatSizeIdx=1; // index into hud::FloatTextScales (Zeal /fcd size)
   bool buffTimers=true; // buff panel (own buffs; separated from minimap)
@@ -352,6 +363,9 @@ void Save() {
   put(L"BubbleColor",cfg.bubbleColor&0xffffffu); put(L"BubbleFontColor",cfg.bubbleFontColor&0xffffffu);
   put(L"Triggers",cfg.triggers); put(L"TriggerX",cfg.triggerX); put(L"TriggerY",cfg.triggerY);
   put(L"AutoConsent",cfg.autoConsent); put(L"AutoConsentAll",cfg.autoConsentAll); put(L"ExpRateShow",cfg.expRateShow);
+  put(L"AdvChat",cfg.advChat); put(L"AdvChatX",int(cfg.advChatX)); put(L"AdvChatY",int(cfg.advChatY));
+  put(L"AdvChatW",int(cfg.advChatW)); put(L"AdvChatH",int(cfg.advChatH)); put(L"AdvChatFilters",int(cfg.advChatFilters));
+  put(L"AdvChatOpacity",cfg.advChatOpacity); put(L"AdvChatEmoticonScale",cfg.advChatEmoticonScale);
   put(L"FloatSize",cfg.floatSizeIdx);
   put(L"BuffTimers",cfg.buffTimers); put(L"TickBar",cfg.tickBar);
   put(L"BuffX",cfg.buffX); put(L"BuffY",cfg.buffY);
@@ -521,6 +535,12 @@ void Load() {
   cfg.triggers=get(L"Triggers",0)!=0;
   cfg.autoConsent=get(L"AutoConsent",0)!=0;
   cfg.autoConsentAll=get(L"AutoConsentAll",0)!=0;
+  cfg.advChat=get(L"AdvChat",1)!=0; // default on
+  cfg.advChatX=float(get(L"AdvChatX",-1)); cfg.advChatY=float(get(L"AdvChatY",-1));
+  cfg.advChatW=std::clamp(float(get(L"AdvChatW",560)),240.f,2000.f); cfg.advChatH=std::clamp(float(get(L"AdvChatH",280)),120.f,1400.f);
+  cfg.advChatFilters=std::uint32_t(get(L"AdvChatFilters",0x7f))&0x7fu;
+  cfg.advChatOpacity=number(L"AdvChatOpacity",1.f,.2f,1.f);
+  cfg.advChatEmoticonScale=number(L"AdvChatEmoticonScale",6.f,.25f,10.f);
   cfg.expRateShow=get(L"ExpRateShow",0)!=0;
   cfg.floatSizeIdx=std::clamp(get(L"FloatSize",1),0,4);
   cfg.buffTimers=get(L"BuffTimers",1)!=0;
@@ -1095,6 +1115,132 @@ struct BubbleScrollHit {
 std::vector<BubbleScrollHit> bubbleScrollHits;
 std::vector<std::vector<hud::ChatBubbleSegment>> WrapBubbleSegments(
     const std::vector<hud::ChatBubbleSegment>& segs, float s, int font);
+enum AdvChan { AdvSay=0, AdvTell, AdvGuild, AdvGroupRaid, AdvPublic, AdvEmote, AdvOther };
+struct AdvChatLine { std::string text; int channel = AdvOther; };
+std::vector<AdvChatLine> advChatLines;
+int advChatScroll = 0; // lines scrolled up from the bottom (0 = follow)
+bool advChatStick = true; // follow newest messages unless user scrolled up
+std::string advChatInput;
+std::size_t advChatCursor = 0;
+bool advChatFocus = false;
+bool advOtherChatHidden = false;
+bool advChatSelAll = false;
+bool advChatCollapsed = false;
+HANDLE advSuppressEvent = nullptr;
+void AdvUpdateSuppress(bool on) {
+  g_advChatSuppressKeys = on; // read by chat_input KeyboardHook (same DLL)
+  if (!advSuppressEvent)
+    advSuppressEvent = CreateEventW(nullptr, TRUE, FALSE, L"GustoAdvChatSuppressInput");
+  if (!advSuppressEvent) return;
+  if (on) SetEvent(advSuppressEvent); else ResetEvent(advSuppressEvent);
+}
+void AdvSetFocus(bool on) {
+  if (on == advChatFocus) { if (on) AdvUpdateSuppress(true); return; }
+  advChatFocus = on;
+  if (on) advChatCursor = advChatInput.size();
+  else advChatSelAll = false;
+  // Force the native chat edit box focused+editable so the client's own
+  // keyboard path also suppresses hotkeys while typing (KeyboardHook
+  // swallow above is the primary block; this covers paths around it).
+  SetNativeChatInputFocus(on);
+  AdvUpdateSuppress(on);
+}
+std::vector<std::string> advSoundFiles; // filenames in gusto-sounds\ (soundboard)
+bool advSoundOpen = false;
+int advSoundPage = 0; // 0 = first half (Sounds chip), 1 = second half (Sounds2 chip)
+bool advSoundsTried = false;
+bool advEmoteOpen = false;
+bool advEmoteTried = false;
+int advPanelScroll = 0; // rows scrolled in the sound/emote panels
+Button advScrollTrack{}, advScrollThumb{};
+bool advScrollDragging = false;
+float advScrollGrabDy = 0, advScrollRangeTop = 0, advScrollRangeH = 0;
+int advScrollMax = 0, advScrollPageRows = 1;
+bool advScrollPanelMode = false; // true while a panel (not the log) is the scroll source
+std::vector<std::string> advEmoteNames;
+IDirect3DTexture9* advPlayIconTex = nullptr;
+IDirect3DDevice9* advPlayIconDevice = nullptr;
+bool advPlayIconTried = false;
+int advPlayIconW = 0, advPlayIconH = 0;
+std::vector<std::uint32_t> advPlayIconPixels;
+// EnsureAdvSoundsLoaded is declared in the enclosing namespace at the top of this file.
+std::vector<std::string> advChatHistory;
+int advChatHistIdx = -1;
+bool advDragging = false, advResizing = false;
+float advDragDX = 0, advDragDY = 0, advResizeStartX = 0, advResizeStartY = 0, advResizeStartW = 0, advResizeStartH = 0;
+Button advChatBounds{-100,-100,0,0,0}, advTitleRect{}, advInputRect{}, advResizeRect{}, advCloseRect{}, advClearRect{}, advMinRect{};
+struct AdvHit {
+  Button rect{};
+  int kind = 0; // 1=item link, 2=dialog, 3=url, 4=sound
+  std::string body;
+  std::string display;
+  bool stml = false;
+};
+std::vector<AdvHit> advHits;
+void PlayAdvSound(const std::string& url);
+void AdvSendChatInput();
+void PlayAdvSound(const std::string& url) {
+  auto wideOf = [](const std::string& s) { return std::wstring(s.begin(), s.end()); };
+  auto quoted = [](const std::string& s) {
+    std::string q = "\"";
+    for (char c : s) if (c != '"') q += c;
+    return q + "\"";
+  };
+  std::string path = url;
+  std::string low;
+  for (char c : path) low += char(std::tolower(static_cast<unsigned char>(c)));
+  const bool isHttp = low.rfind("http://", 0) == 0 || low.rfind("https://", 0) == 0;
+  if (!isHttp && low.rfind("file://", 0) == 0) {
+    path = path.substr(7);
+    if (path.size() > 2 && path[0] == '/' && path[2] == ':') path = path.substr(1);
+    low = path;
+    for (char& c : low) c = char(std::tolower(static_cast<unsigned char>(c)));
+  }
+  if (!isHttp && low.size() >= 4 && low.compare(low.size() - 4, 4, ".wav") == 0) {
+    std::filesystem::path fp(wideOf(path));
+    if (!fp.is_absolute()) fp = SpellGameDirectory() / fp;
+    if (PlaySoundW(fp.c_str(), nullptr, SND_ASYNC | SND_FILENAME)) return;
+  }
+  mciSendStringA("stop gadvchat", nullptr, 0, nullptr);
+  mciSendStringA("close gadvchat", nullptr, 0, nullptr);
+  const std::string openCmd = "open " + quoted(path) + " type mpegvideo alias gadvchat";
+  if (mciSendStringA(openCmd.c_str(), nullptr, 0, nullptr) == 0) {
+    mciSendStringA("play gadvchat", nullptr, 0, nullptr);
+    return;
+  }
+  ShellExecuteW(nullptr, L"open", wideOf(url).c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+}
+void AdvSendChatInput() {
+  std::string text = advChatInput;
+  while (!text.empty() && (text.front() == ' ' || text.front() == '\t')) text.erase(text.begin());
+  while (!text.empty() && (text.back() == ' ' || text.back() == '\t')) text.pop_back();
+  if (text.empty()) { advChatInput.clear(); advChatCursor = 0; return; }
+  if (advChatHistory.empty() || advChatHistory.back() != text) advChatHistory.push_back(text);
+  advChatHistIdx = -1;
+  const std::string cmd = (text[0] == '/') ? text : "/say " + text;
+  SubmitHudCommand(cmd.c_str());
+  if (cmd.rfind("/tell ", 0) == 0 || cmd.rfind("/t ", 0) == 0 || cmd.rfind("/te ", 0) == 0) {
+    std::istringstream iss(cmd);
+    std::string slash, name;
+    iss >> slash >> name;
+    if (!name.empty()) RecordOutgoingTell(name);
+  }
+  advChatInput.clear();
+  advChatCursor = 0;
+  advChatSelAll = false;
+  advChatScroll = 0;
+  advChatStick = true; // own send returns to the bottom and re-engages follow mode
+}
+void AdvInsertIntoChatInput(const std::string& text) { // panel/token click: queue text in the adv bar, focused, awaiting more typing
+  if (advChatSelAll) { advChatInput.clear(); advChatCursor = 0; advChatSelAll = false; }
+  if (advChatCursor > advChatInput.size()) advChatCursor = advChatInput.size();
+  std::string ins = text;
+  if (advChatCursor > 0 && advChatInput[advChatCursor - 1] != ' ' && advChatInput[advChatCursor - 1] != '\t')
+    ins = " " + ins;
+  advChatInput.insert(advChatCursor, ins);
+  advChatCursor += ins.size();
+  AdvSetFocus(true);
+}
 bool OwnedPoint(float x, float y) {
   if (MapHit(x, y))
     return true;
@@ -1112,6 +1258,8 @@ bool OwnedPoint(float x, float y) {
   for (const auto& h : bubbleScrollHits)
     if (Inside(x, y, h.rect))
       return true;
+  if (cfg.advChat && advChatBounds.w > 0 && Inside(x, y, advChatBounds))
+    return true;
   return false;
 }
 void PublishExternalMap(const PlayerSnapshot& player,bool force=false);
@@ -1168,6 +1316,27 @@ void Action(int a) {
   auto tags=GetTagDisplayOptions();
   if(a>=6000 && a<7000){const int idx=a-6000;const auto& roster=RaidRoster();if(idx>=0&&idx<int(roster.size())){std::string cmd="/target "+roster[idx].name;SubmitHudCommand(cmd.c_str());}return;}
 
+  if (a == 326) { advSoundOpen = !advSoundOpen; if (advSoundOpen) { advEmoteOpen = false; EnsureAdvSoundsLoaded(); advPanelScroll = 0; } return; }
+  if (a == 327) { advEmoteOpen = !advEmoteOpen; if (advEmoteOpen) { advSoundOpen = false; EnsureAdvEmoteNames(); advPanelScroll = 0; } return; }
+  if (a >= 400 && a < 4000) {
+    const int idx = a - 400;
+    EnsureAdvSoundsLoaded();
+    if (idx >= 0 && idx < int(advSoundFiles.size())) {
+      std::string stem = advSoundFiles[idx]; // bare filename, e.g. bruh.mp3
+      const size_t dot = stem.rfind('.');
+      if (dot != std::string::npos) stem.resize(dot);
+      AdvInsertIntoChatInput("snd:" + stem); // queue in chat bar; Enter sends
+      PlayAdvSound((SpellGameDirectory() / L"gusto-sounds" / std::wstring(advSoundFiles[idx].begin(), advSoundFiles[idx].end())).string()); // preview
+    }
+    return;
+  }
+  if (a >= 5000 && a < 8000) {
+    const int idx = a - 5000;
+    EnsureAdvEmoteNames();
+    if (idx >= 0 && idx < int(advEmoteNames.size()))
+      AdvInsertIntoChatInput(":" + advEmoteNames[idx] + ":"); // queue in chat bar only
+    return;
+  }
   if(a==140){menuPage=8;return;}
   if(a==141){menuPage=9;return;}
   if (a>=100 && a<108) { menuPage=a-100; return; }
@@ -1289,6 +1458,18 @@ void Action(int a) {
   case 174: CycleSoundSetting(cfg.inviteSoundName,inviteSoundAssetId,1);if(cfg.inviteSound)PlayInviteSound();break;
   case 175: cfg.inviteSound=!cfg.inviteSound;if(cfg.inviteSound)PlayInviteSound();break;
   case 176: cfg.autoConsent=!cfg.autoConsent;break;
+  case 300: cfg.advChat=!cfg.advChat; if(cfg.advChat)advChatScroll=0; else { AdvSetFocus(false); AdvUpdateSuppress(false); if (advOtherChatHidden) { RestoreOtherChatWindow(); advOtherChatHidden=false; } } break;
+  case 301: cfg.advChat=false; AdvSetFocus(false); if (advOtherChatHidden) { RestoreOtherChatWindow(); advOtherChatHidden=false; } break;
+  case 302: advChatLines.clear(); break;
+  case 303: advChatCollapsed=!advChatCollapsed; break;
+  case 322: cfg.advChatOpacity=std::clamp(std::round((cfg.advChatOpacity-0.1f)*10.f)/10.f,0.2f,1.f); break;
+  case 323: cfg.advChatOpacity=std::clamp(std::round((cfg.advChatOpacity+0.1f)*10.f)/10.f,0.2f,1.f); break;
+  case 324: cfg.advChatEmoticonScale=std::clamp(cfg.advChatEmoticonScale-0.25f,0.25f,10.f); break;
+  case 325: cfg.advChatEmoticonScale=std::clamp(cfg.advChatEmoticonScale+0.25f,0.25f,10.f); break;
+  case 320: advChatScroll+=3; advChatStick=false; break;
+  case 321: advChatScroll=std::max(0,advChatScroll-3); if(advChatScroll==0)advChatStick=true; break;
+  case 310: case 311: case 312: case 313: case 314: case 315: case 316:
+    cfg.advChatFilters^=(1u<<(a-310)); break;
   case 177: cfg.expRateShow=!cfg.expRateShow;break;
   case 183: cfg.floatSizeIdx=std::max(0,cfg.floatSizeIdx-1);break;
   case 184: cfg.floatSizeIdx=std::min(4,cfg.floatSizeIdx+1);break;
@@ -1407,6 +1588,8 @@ void Action(int a) {
 void CancelHudInput(UINT message) {
   // Losing mouse capture is independent of keyboard focus. EQ can transfer
   // capture during ordinary play without releasing a held movement key.
+  if (advDragging || advResizing) Save();
+  advDragging = advResizing = false; advScrollDragging = false; AdvSetFocus(false);
   if (arrowSliding) {arrowSliding=false;Save();}
   if (raidDragging) {raidDragging=false;Save();}
   if (expDragging) {expDragging=false;Save();}
@@ -1453,6 +1636,11 @@ LRESULT CALLBACK HudWndProc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp) {
       mouse = p;
     }
     float x = needsPoint ? float(p.x) : 0, y = needsPoint ? float(p.y) : 0;
+    // Clicking anywhere outside the adv window (native chat, other UI)
+    // releases adv focus so key suppression cannot outlive the adv box.
+    if (message == WM_LBUTTONDOWN && advChatFocus && cfg.advChat &&
+        advChatBounds.w > 0 && !Inside(x, y, advChatBounds))
+      AdvSetFocus(false);
     if (message == WM_SETCURSOR && LOWORD(lp)==HTCLIENT && OwnedPoint(x,y)) {
       arrowCursor=true;
       consumed=true;
@@ -1462,6 +1650,16 @@ LRESULT CALLBACK HudWndProc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp) {
         const int delta = GET_WHEEL_DELTA_WPARAM(wp);
         bool scrolled = false;
         if (delta) {
+          if (cfg.advChat && advChatBounds.w > 0 && Inside(x, y, advChatBounds)) {
+            if (advSoundOpen || advEmoteOpen) {
+              advPanelScroll = std::clamp(advPanelScroll + (delta > 0 ? 3 : -3), 0, 100000);
+            } else {
+              advChatScroll = std::clamp(advChatScroll + (delta > 0 ? 3 : -3), 0, 1000000);
+              if (delta > 0) advChatStick = false;
+              if (advChatScroll == 0) advChatStick = true;
+            }
+            scrolled = true;
+          }
           for (const auto& hit : bubbleScrollHits) {
             if (!Inside(x, y, hit.rect)) continue;
             for (auto& b : chatBubbles) {
@@ -1487,6 +1685,38 @@ LRESULT CALLBACK HudWndProc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp) {
       blockLeftUntil = GetTickCount64() + 250;
       consumed = true;
       bool button = false;
+      for (const auto& hit : advHits) {
+        if (!Inside(x, y, hit.rect)) continue;
+        if (hit.kind == 1) {
+          std::string linkLine;
+          if (hit.stml) linkLine = "<a href=\"" + hit.body + "\">" + hit.display + "</a>";
+          else linkLine = std::string(1, '\x12') + hit.body + hit.display + '\x12';
+          InjectLocalChatLine(linkLine.c_str(), 258);
+        } else if (hit.kind == 2) {
+          SubmitHudCommand(("/say " + hit.body).c_str());
+        } else if (hit.kind == 3) {
+          std::string url = hit.body;
+          while (!url.empty() && (url.back() == '.' || url.back() == ',' || url.back() == ';' ||
+                 url.back() == ':' || url.back() == '!' || url.back() == '?' ||
+                 url.back() == ')' || url.back() == ']' || url.back() == '}'))
+            url.pop_back();
+          if (url.rfind("www.", 0) == 0) url = "http://" + url;
+        } else if (hit.kind == 4) {
+          std::string snd = hit.body;
+          if (snd.rfind("http", 0) == 0 || snd.rfind("www.", 0) == 0) {
+            PlayAdvSound(snd);
+          } else {
+            const std::string file = AdvResolveSoundToken(snd);
+            if (!file.empty())
+              snd = (SpellGameDirectory() / L"gusto-sounds" / std::wstring(file.begin(), file.end())).string();
+            else if (snd.find('/') == std::string::npos && snd.find('\\') == std::string::npos)
+              snd = (SpellGameDirectory() / L"gusto-sounds" / std::wstring(snd.begin(), snd.end())).string();
+            PlayAdvSound(snd);
+          }
+        }
+        button = true;
+        break;
+      }
       for (const auto& hit : bubbleLinkHits) {
         if (Inside(x, y, hit.rect)) {
           if (hit.dialog) {
@@ -1530,6 +1760,24 @@ LRESULT CALLBACK HudWndProc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp) {
           if (button) break;
         }
       }
+      if (!button && cfg.advChat && advChatBounds.w > 0 && Inside(x, y, advChatBounds)) {
+        // Resize grip first: it overlaps the input box's bottom-right corner.
+        if (Inside(x, y, advResizeRect)) {
+          advResizing = true; advResizeStartX = x; advResizeStartY = y;
+          advResizeStartW = cfg.advChatW; advResizeStartH = cfg.advChatH; button = true;
+        } else if (Inside(x, y, advScrollTrack) && advScrollTrack.w > 0) {
+          if (Inside(x, y, advScrollThumb)) { advScrollDragging = true; advScrollGrabDy = y - advScrollThumb.y; }
+          else { // track click: page toward the click
+            const int step = std::max(1, advScrollPageRows);
+            if (advScrollPanelMode) advPanelScroll = std::clamp(advPanelScroll + (y < advScrollThumb.y ? -step : step), 0, std::max(0, advScrollMax));
+            else { advChatScroll = std::clamp(advChatScroll + (y < advScrollThumb.y ? step : -step), 0, 1000000); advChatStick = advChatScroll == 0; }
+          }
+          button = true;
+        } else if (Inside(x, y, advInputRect)) { AdvSetFocus(true); button = true; }
+        else if (Inside(x, y, advTitleRect) && !Inside(x, y, advCloseRect) && !Inside(x, y, advClearRect) && !Inside(x, y, advMinRect)) {
+          advDragging = true; advDragDX = x - cfg.advChatX; advDragDY = y - cfg.advChatY; button = true;
+        } else if (!Inside(x, y, advTitleRect)) AdvSetFocus(false);
+      }
       if (!button) for (auto b : buttons)
         if (Inside(x, y, b)) {
           if (b.action==75) { arrowSliding=true; UpdateArrowSlider(x); }
@@ -1561,6 +1809,21 @@ LRESULT CALLBACK HudWndProc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp) {
       cfg.expBarX=std::max(0.f,x-expDragX);
       cfg.expBarY=std::max(0.f,y-expDragY);
       consumed=true;
+    } else if (message == WM_MOUSEMOVE && advScrollDragging && ownedLeft) {
+      const float frac = advScrollRangeH > 0 ? std::clamp((y - advScrollGrabDy - advScrollRangeTop) / advScrollRangeH, 0.f, 1.f) : 0.f;
+      if (advScrollPanelMode) advPanelScroll = int(std::round(frac * float(std::max(0, advScrollMax))));
+      else { advChatScroll = int(std::round((1.f - frac) * float(std::max(0, advScrollMax)))); advChatStick = advChatScroll == 0; }
+      consumed = true;
+    } else if (message == WM_MOUSEMOVE && advDragging && ownedLeft) {
+      cfg.advChatX = std::max(0.f, x - advDragDX);
+      cfg.advChatY = std::max(0.f, y - advDragDY);
+      consumed = true;
+    } else if (message == WM_MOUSEMOVE && advResizing && ownedLeft) {
+      cfg.advChatW = std::clamp(advResizeStartW + (x - advResizeStartX), 260.f, 1600.f);
+      cfg.advChatH = std::clamp(advResizeStartH + (y - advResizeStartY), 150.f, 1200.f);
+      consumed = true;
+    } else if (message == WM_MOUSEMOVE && cfg.advChat && advChatBounds.w > 0 && Inside(x, y, advChatBounds)) {
+      consumed = true; // mouse moves over the adv window are not the game's (no camera-look feed)
     } else if (message == WM_MOUSEMOVE && dragging) {
       cfg.x = std::max(0.f,x-dragX);
       cfg.y = std::max(0.f,y-dragY);
@@ -1570,6 +1833,8 @@ LRESULT CALLBACK HudWndProc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp) {
       if (buffDragging) { buffDragging=false; Save(); }
       if (raidDragging) { raidDragging=false; Save(); }
       if (expDragging) { expDragging=false; Save(); }
+      if (advDragging || advResizing) { advDragging = advResizing = false; Save(); }
+      advScrollDragging = false;
       const bool wasDragging=dragging;
       mapGesture.Release(GetTickCount64());
       dragging=false;
@@ -1581,7 +1846,10 @@ LRESULT CALLBACK HudWndProc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp) {
       ownedRight = true;
       blockRightUntil = GetTickCount64() + 250;
       consumed = true;
-      if (GetKeyState(VK_MENU) < 0 || !MapHit(x, y))
+      if (cfg.advChat && advChatBounds.w > 0 && Inside(x, y, advChatBounds)) {
+        // Right-clicks inside the advanced chat window do not toggle the menu.
+        if (Inside(x, y, advInputRect)) AdvSetFocus(true);
+      } else if (GetKeyState(VK_MENU) < 0 || !MapHit(x, y))
         menu = !menu;
       else
         cfg.rotate = !cfg.rotate;
@@ -1590,6 +1858,97 @@ LRESULT CALLBACK HudWndProc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp) {
       ownedRight = false;
       blockRightUntil = GetTickCount64() + 250;
       consumed = true;
+    } else if (message == WM_KEYDOWN && advChatFocus) {
+      consumed = true;
+      {
+        static int advKeyLogs = 0;
+      }
+      if ((GetKeyState(VK_CONTROL) & 0x8000) != 0 && (wp == 'C' || wp == 'X' || wp == 'V' || wp == 'A')) {
+        if (wp == 'A') { advChatSelAll = true; advChatCursor = advChatInput.size(); }
+        else if (wp == 'V') {
+          if (OpenClipboard(window)) {
+            HANDLE h = GetClipboardData(CF_TEXT);
+            if (h) {
+              if (const char* txt = static_cast<const char*>(GlobalLock(h))) {
+                std::string ins;
+                for (const char* q = txt; *q && ins.size() < 256; ++q) {
+                  char c = *q;
+                  if (c == '\r' || c == '\n' || c == '\t') c = ' ';
+                  if (c >= 32 && c < 127) ins += c;
+                }
+                GlobalUnlock(h);
+                if (advChatSelAll) { advChatInput.clear(); advChatCursor = 0; advChatSelAll = false; }
+                advChatInput.insert(advChatCursor, ins);
+                advChatCursor += ins.size();
+              }
+            }
+            CloseClipboard();
+          }
+        } else {
+          if (!advChatInput.empty() && OpenClipboard(window)) {
+            EmptyClipboard();
+            HGLOBAL mem = GlobalAlloc(GMEM_MOVEABLE, advChatInput.size() + 1);
+            if (mem) {
+              char* dst = static_cast<char*>(GlobalLock(mem));
+              std::memcpy(dst, advChatInput.c_str(), advChatInput.size() + 1);
+              GlobalUnlock(mem);
+              SetClipboardData(CF_TEXT, mem);
+            }
+            CloseClipboard();
+          }
+          if (wp == 'X') { advChatInput.clear(); advChatCursor = 0; advChatSelAll = false; }
+        }
+      } else if (wp == VK_RETURN) { AdvSendChatInput(); AdvSetFocus(false); } // Enter sends and returns keyboard control, like native chat
+      else if (wp == VK_ESCAPE) AdvSetFocus(false);
+      else if (wp == VK_BACK) { if (advChatSelAll) { advChatInput.clear(); advChatCursor = 0; advChatSelAll = false; } else if (advChatCursor > 0) { advChatInput.erase(advChatCursor - 1, 1); --advChatCursor; } }
+      else if (wp == VK_DELETE) { if (advChatSelAll) { advChatInput.clear(); advChatCursor = 0; advChatSelAll = false; } else if (advChatCursor < advChatInput.size()) advChatInput.erase(advChatCursor, 1); }
+      else if (wp == VK_LEFT) { if (advChatCursor > 0) --advChatCursor; }
+      else if (wp == VK_RIGHT) { if (advChatCursor < advChatInput.size()) ++advChatCursor; }
+      else if (wp == VK_HOME) advChatCursor = 0;
+      else if (wp == VK_END) advChatCursor = advChatInput.size();
+      else if (wp == VK_UP && (GetKeyState(VK_SHIFT) & 0x8000)) { // Shift+Up: scroll log/panel up
+        if (advSoundOpen || advEmoteOpen) advPanelScroll = std::min(100000, advPanelScroll + 3);
+        else { advChatScroll = std::min(1000000, advChatScroll + 3); advChatStick = false; }
+      }
+      else if (wp == VK_DOWN && (GetKeyState(VK_SHIFT) & 0x8000)) { // Shift+Down: scroll back down
+        if (advSoundOpen || advEmoteOpen) advPanelScroll = std::max(0, advPanelScroll - 3);
+        else { advChatScroll = std::max(0, advChatScroll - 3); if (advChatScroll == 0) advChatStick = true; }
+      }
+      else if (wp == VK_UP && !(GetKeyState(VK_SHIFT) & 0x8000)) {
+        if (!advChatHistory.empty()) {
+          if (advChatHistIdx < 0) advChatHistIdx = int(advChatHistory.size());
+          if (advChatHistIdx > 0) { advChatInput = advChatHistory[size_t(--advChatHistIdx)]; advChatCursor = advChatInput.size(); }
+        }
+      } else if (wp == VK_DOWN && !(GetKeyState(VK_SHIFT) & 0x8000)) {
+        if (advChatHistIdx >= 0 && !advChatHistory.empty()) {
+          if (advChatHistIdx < int(advChatHistory.size()) - 1) advChatInput = advChatHistory[size_t(++advChatHistIdx)];
+          else { advChatHistIdx = -1; advChatInput.clear(); }
+          advChatCursor = advChatInput.size();
+        }
+      } else if (wp == VK_TAB) {
+        std::size_t ws = advChatInput.rfind(' ', advChatCursor > 0 ? advChatCursor - 1 : 0);
+        ws = (ws == std::string::npos) ? 0 : ws + 1;
+        const std::string prefix = advChatInput.substr(ws, advChatCursor - ws);
+        const auto cands = HudTellCandidates(prefix);
+        if (!cands.empty()) {
+          advChatInput.replace(ws, advChatCursor - ws, cands.front());
+          advChatCursor = ws + cands.front().size();
+        }
+      }
+      else {
+        BYTE kbd[256] = {};
+        GetKeyboardState(kbd);
+        WORD wch = 0;
+        if (ToAscii(WORD(wp), WORD(MapVirtualKeyW(WORD(wp), MAPVK_VK_TO_VSC)), kbd, &wch, 0) == 1 &&
+            wch >= 32 && wch < 128) {
+          if (advChatSelAll) { advChatInput.clear(); advChatCursor = 0; advChatSelAll = false; }
+          advChatInput.insert(advChatCursor, 1, char(wch)); ++advChatCursor;
+        }
+      }
+    } else if (message == WM_CHAR && advChatFocus) {
+      consumed = true;
+      if (wp == 27) AdvSetFocus(false);
+      else if (wp >= 32 && wp != 127 && wp < 128) { /* handled in KEYDOWN via VkKeyScanW */ }
     } else if (message == WM_KEYDOWN && wp == VK_ESCAPE && (menu || fullMap)) {
       menu = false;
       fullMap = false;
@@ -2823,6 +3182,9 @@ void DrawMenu(const D3DVIEWPORT9 &view) {
     adjust("Emoticon size: "+std::to_string(int(cfg.emoticonScale*100))+"%",226,227);
     row("Chat triggers",cfg.triggers,159);
     row("Auto-consent tells",cfg.autoConsent,176);
+    row("Advanced chat window",cfg.advChat,300);
+    adjust("Adv chat opacity: "+std::to_string(int(cfg.advChatOpacity*100.f))+"%",322,323);
+    adjust("Adv chat emoticons: "+std::to_string(int(cfg.advChatEmoticonScale*100.f))+"%",324,325);
     header("Sounds");
     row("Tell sound",cfg.tellSound,156);
     adjust("Tell sound: "+cfg.tellSoundName,171,172);
@@ -4147,6 +4509,7 @@ bool OwnNativeMouse() {
   POINT point{}; GetCursorPos(&point); ScreenToClient(window,&point);
   Guard guard;
   return OwnedPoint(float(point.x),float(point.y)) || ownedLeft || ownedRight || dragging ||
+    (cfg.advChat && advChatFocus) ||
     GetTickCount64()<blockLeftUntil || GetTickCount64()<blockRightUntil;
 }
 bool FocusedWindowEditsText(void* focusedWindow,bool& editing){
@@ -4487,6 +4850,9 @@ void __fastcall LeftDownHook(void *self,void*,int x,int y) {
   if (!OwnNativeMouse() && originalLeftDown) { worldLeftHeld=true; originalLeftDown(self,x,y); }
 }
 void __fastcall RightDownHook(void *self,void*,int x,int y) {
+  {
+    static int advMouseLogs = 0;
+  }
   if (!OwnNativeMouse() && originalRightDown) { worldRightHeld=true; originalRightDown(self,x,y); }
 }
 void __cdecl WheelHook(int delta) {
@@ -4503,7 +4869,11 @@ void __cdecl WheelHook(int delta) {
         Save();
       }
       used = true;
-    } else if (menu && OwnedPoint(float(p.x), float(p.y)))
+    } else if (cfg.advChat && advChatBounds.w > 0 && Inside(float(p.x), float(p.y), advChatBounds)) {
+      if (advSoundOpen || advEmoteOpen) advPanelScroll = std::clamp(advPanelScroll + (delta > 0 ? 3 : -3), 0, 100000);
+      else { advChatScroll = std::clamp(advChatScroll + (delta > 0 ? 3 : -3), 0, 1000000); if (delta > 0) advChatStick = false; if (advChatScroll == 0) advChatStick = true; }
+      used = true;
+    } else if ((menu || (cfg.advChat && advChatBounds.w > 0 && Inside(float(p.x), float(p.y), advChatBounds))) && OwnedPoint(float(p.x), float(p.y)))
       used = true;
   }
   if (!used && originalWheel)
@@ -4730,6 +5100,993 @@ void DrawHudWorldBars(IDirect3DDevice9* device,void* render,IDirect3DStateBlock9
   }
   if(ownSaved)saved->Apply();
 }
+int ClassifyAdvChannel(std::string_view raw) {
+  std::string low;
+  low.reserve(raw.size());
+  for (char c : raw) low += char(std::tolower(static_cast<unsigned char>(c)));
+  auto has = [&](std::string_view needle) { return low.find(needle) != std::string::npos; };
+  if (!hud::ParseTellSender(raw).empty() || has(" tells you") || has(" told you") ||
+      has(" says to you") || low.rfind("you tell", 0) == 0)
+    return AdvTell;
+  if (has("out of character") || has("auction") || has(" shouts") || has("shout:"))
+    return AdvPublic;
+  if (has("to guild") || has("[guild]") || has("guild:"))
+    return AdvGuild;
+  if (has("to group") || has("to raid") || has("group:") || has("raid:"))
+    return AdvGroupRaid;
+  std::string spk, msg;
+  if (hud::ParseSayChatLine(raw, spk, msg)) return AdvSay;
+  if (has(" laughs") || has(" smiles") || has(" bows") || has(" waves") || has(" does "))
+    return AdvEmote;
+  return AdvOther;
+}
+bool AdvEndsWithSoundExt(std::string_view s) {
+  while (!s.empty() && std::strchr(".,;:!?)]}\"'", s.back())) s.remove_suffix(1);
+  std::string low;
+  for (char c : s) low += char(std::tolower(static_cast<unsigned char>(c)));
+  auto ends = [&](std::string_view suf) { return low.size() >= suf.size() && low.compare(low.size() - suf.size(), suf.size(), suf) == 0; };
+  return ends(".wav") || ends(".mp3") || ends(".ogg") || ends(".flac");
+}
+std::string AdvNormStem(std::string_view s) { // lowercase alnum only: hyphenated and one-word forms match equally
+  std::string o;
+  for (char c : s) {
+    if (c >= 'A' && c <= 'Z') c = char(c - 'A' + 'a');
+    if ((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')) o += c;
+  }
+  return o;
+}
+bool AdvIsSndPrefixToken(const std::string& s, std::string* fileOut = nullptr) {
+  std::string t = s;
+  while (!t.empty() && std::strchr(".,;:!?)]}}\"'", t.back())) t.pop_back();
+  while (!t.empty() && (t.front() == '\'' || t.front() == '"' || t.front() == '[' || t.front() == '(')) t.erase(t.begin()); // own-say echo quotes the whole line: 'snd:name'
+  if (t.size() < 5) return false;
+  std::string low4 = t.substr(0, 4);
+  for (char& c : low4) if (c >= 'A' && c <= 'Z') c = char(c - 'A' + 'a');
+  if (low4 != "snd:") return false;
+  const std::string slow = AdvNormStem(t.substr(4));
+  EnsureAdvSoundsLoaded();
+  for (const auto& f : advSoundFiles) {
+    const size_t dot = f.rfind('.');
+    if (AdvNormStem(dot == std::string::npos ? f : f.substr(0, dot)) == slow) { if (fileOut) *fileOut = f; return true; }
+  }
+  return false;
+}
+void EnsureAdvSoundsLoaded() {
+  if (advSoundsTried) return;
+  advSoundsTried = true;
+  std::error_code ec;
+  const auto dir = SpellGameDirectory() / L"gusto-sounds";
+  for (const auto& e : std::filesystem::directory_iterator(dir, ec)) {
+    if (!e.is_regular_file(ec)) continue;
+    std::string name = e.path().filename().string();
+    if (AdvEndsWithSoundExt(name)) advSoundFiles.push_back(name);
+  }
+  std::sort(advSoundFiles.begin(), advSoundFiles.end());
+}
+void EnsureAdvEmoteNames() {
+  if (advEmoteTried) return;
+  advEmoteTried = true;
+  EnsureEmoticonsLoaded();
+  advEmoteNames.reserve(bubbleEmoticons.size());
+  for (const auto& kv : bubbleEmoticons) advEmoteNames.push_back(kv.first);
+  std::sort(advEmoteNames.begin(), advEmoteNames.end());
+}
+bool AdvIsSoundToken(const std::string& s) { return AdvEndsWithSoundExt(s) || AdvIsSndPrefixToken(s); }
+std::string AdvResolveSoundToken(const std::string& body) {
+  std::string file;
+  if (AdvIsSndPrefixToken(body, &file)) return file;
+  if (AdvEndsWithSoundExt(body)) {
+    std::string t = body;
+    while (!t.empty() && std::strchr(".,;:!?)]}}\"'", t.back())) t.pop_back();
+    return t;
+  }
+  EnsureAdvSoundsLoaded();
+  const std::string slow = AdvNormStem(body);
+  for (const auto& f : advSoundFiles) {
+    const size_t dot = f.rfind('.');
+    if (AdvNormStem(dot == std::string::npos ? f : f.substr(0, dot)) == slow) return f;
+  }
+  return "";
+}
+bool AdvIsUrlToken(const std::string& s) {
+  std::string low;
+  for (char c : s) low += char(std::tolower(static_cast<unsigned char>(c)));
+  while (!low.empty() && (low.back() == '.' || low.back() == ',' || low.back() == ';' ||
+         low.back() == ':' || low.back() == '!' || low.back() == '?' ||
+         low.back() == ')' || low.back() == ']' || low.back() == '}'))
+    low.pop_back();
+  if (low.rfind("http://", 0) == 0 || low.rfind("https://", 0) == 0 || low.rfind("www.", 0) == 0)
+    return true;
+  // Bare domain like example.com or sub.example.org/path
+  const std::size_t slash = low.find('/');
+  const std::string host = low.substr(0, slash);
+  if (host.find('.') == std::string::npos) return false;
+  for (char c : host)
+    if (!(std::isalnum(static_cast<unsigned char>(c)) || c == '.' || c == '-' || c == '_')) return false;
+  auto ends = [&](std::string_view suf) { return host.size() >= suf.size() && host.compare(host.size() - suf.size(), suf.size(), suf) == 0; };
+  return ends(".com") || ends(".net") || ends(".org") || ends(".io") || ends(".gg") || ends(".tv") || ends(".edu") || ends(".gov");
+}
+// Split plain text into word tokens, classifying http(s)/www links and sound files.
+std::vector<hud::ChatBubbleSegment> AdvLinkifyPlain(const std::string& text) {
+  std::vector<hud::ChatBubbleSegment> out;
+  std::size_t i = 0;
+  auto flushWord = [&](const std::string& word) {
+    if (word.empty()) return;
+    {
+      hud::ChatBubbleSegment seg;
+      seg.text = word;
+      out.push_back(seg);
+    }
+  };
+  while (i < text.size()) {
+    std::size_t j = i;
+    while (j < text.size() && text[j] != ' ' && text[j] != '\t') ++j;
+    flushWord(text.substr(i, j - i));
+    i = j;
+    while (i < text.size() && (text[i] == ' ' || text[i] == '\t')) ++i;
+    if (i < text.size()) { hud::ChatBubbleSegment sp; sp.text = " "; out.push_back(sp); }
+  }
+  return out;
+}
+std::vector<hud::ChatBubbleSegment> AdvExpandSegments(const std::string& raw) {
+  std::vector<hud::ChatBubbleSegment> out;
+  for (const auto& seg : hud::ParseBubbleSegments(raw)) {
+    if (!seg.link && !seg.dialog && !seg.emoticon) {
+      auto parts = AdvLinkifyPlain(seg.text);
+      out.insert(out.end(), parts.begin(), parts.end());
+    } else out.push_back(seg);
+  }
+  return out;
+}
+float AdvTokenWidth(const hud::ChatBubbleSegment& tok, float s) {
+  if (tok.emoticon) {
+    if (const BubbleEmoticon* emo = FindBubbleEmoticon(tok.body)) {
+      const float eh = BubbleFontHeightPx(0, s) * 1.15f * cfg.advChatEmoticonScale;
+      return std::clamp(eh * float(emo->w) / float(std::max(1, emo->h)), eh * 0.6f, eh * 4.f);
+    }
+  }
+  {
+    const std::string& src = !tok.body.empty() ? tok.body : tok.text;
+    const float btnW = BubbleFontHeightPx(0, s) * 1.15f * cfg.advChatEmoticonScale; // button sized like adv emoticons
+    if (AdvIsSndPrefixToken(src) || (tok.emoticon && AdvIsSndPrefixToken("snd:" + tok.body)))
+      return btnW; // snd:name / :name: codes are filtered out - button only, no text
+    if (AdvIsSoundToken(src))
+      return btnW + 4 * s + canvas.Width(tok.text, 0, s); // play button + filename
+  }
+  return canvas.Width(tok.text, 0, s);
+}
+// Wrap preserving segment identity (WrapBubbleSegments drops body/stml on
+// plain tokens, which would kill url/sound click data). Plain long tokens
+// are split by character only when a single token exceeds the line width.
+std::vector<std::vector<hud::ChatBubbleSegment>> AdvWrapSegments(
+    const std::vector<hud::ChatBubbleSegment>& segs, float maxW, float s) {
+  std::vector<std::vector<hud::ChatBubbleSegment>> lines;
+  std::vector<hud::ChatBubbleSegment> cur;
+  float curW = 0;
+  const float spaceW = canvas.Width(" ", 0, s);
+  auto pushLine = [&]() {
+    if (!cur.empty()) { lines.push_back(cur); cur.clear(); curW = 0; }
+  };
+  for (const auto& seg : segs) {
+    if (seg.text.empty()) continue;
+    // Split plain (non-link/dialog/emoticon) segments into words, preserving seg fields.
+    std::vector<hud::ChatBubbleSegment> toks;
+    if (seg.link || seg.dialog || seg.emoticon || seg.text.find(' ') == std::string::npos ||
+        seg.text.find('\t') == std::string::npos) {
+      toks.push_back(seg);
+    } else {
+      std::size_t i = 0;
+      while (i < seg.text.size()) {
+        while (i < seg.text.size() && (seg.text[i] == ' ' || seg.text[i] == '\t')) ++i;
+        std::size_t j = i;
+        while (j < seg.text.size() && seg.text[j] != ' ' && seg.text[j] != '\t') ++j;
+        if (j > i) {
+          hud::ChatBubbleSegment w = seg;
+          w.text = seg.text.substr(i, j - i);
+          toks.push_back(w);
+        }
+        i = j;
+      }
+    }
+    for (auto& tok : toks) {
+      float tw = AdvTokenWidth(tok, s);
+      if (!cur.empty() && curW + spaceW + tw > maxW) pushLine();
+      if (!cur.empty()) curW += spaceW;
+      cur.push_back(tok);
+      curW += tw;
+    }
+  }
+  pushLine();
+  return lines;
+}
+struct AdvAnimRect { std::string file; int x = 0, y = 0, w = 0, h = 0; bool valid = false; };
+struct AdvUiTex { IDirect3DTexture9* tex = nullptr; std::uint32_t w = 0, h = 0; };
+std::map<std::string, AdvUiTex> advUiTexCache;
+std::map<std::string, AdvAnimRect> advAnimMap;
+struct AdvBorderNames { std::string tl, t, tr, rt, r, rb, br, b, bl, lt, l, lb; };
+AdvBorderNames advBorderDef, advBorderInner;
+std::string advBgDarkFile = "wnd_bg_dark_rock.tga", advGutterFile = "scrollbar_gutter.tga";
+std::uint32_t advGutterTint = 0xff808080u;
+std::string advTitleL = "A_WindowTitleLeft", advTitleM = "A_WindowTitleMiddle", advTitleR = "A_WindowTitleRight";
+std::string advCloseN = "A_CloseBtnNormal", advCloseF = "A_CloseBtnFlyby";
+std::string advMinN = "A_MinimizeBtnNormal", advMinF = "A_MinimizeBtnFlyby";
+std::string advVsbUp = "A_VSBUpNormal", advVsbDown = "A_VSBDownNormal";
+std::string advVsbThT = "A_VSBThumbTop", advVsbThM = "A_VSBThumbMiddle", advVsbThB = "A_VSBThumbBottom";
+int advOutLeft = 2, advOutTop = 3, advOutRight = 2, advInLeft = 2, advInBottom = 1, advInTopFromBottom = 21;
+bool advUiReady = false, advUiTried = false;
+std::string AdvReadSkinFile(const wchar_t* name) {
+  const auto path = SpellGameDirectory() / L"uifiles" / L"default" / name;
+  std::ifstream in(path, std::ios::binary);
+  if (!in) return {};
+  return std::string((std::istreambuf_iterator<char>(in)), {});
+}
+std::string AdvXmlSection(const std::string& src, const std::string& open, const std::string& close) {
+  const std::size_t a = src.find(open);
+  if (a == std::string::npos) return {};
+  const std::size_t b = src.find(close, a + open.size());
+  if (b == std::string::npos) return {};
+  return src.substr(a, b + close.size() - a);
+}
+std::string AdvXmlTag(const std::string& sec, const std::string& tag) {
+  const std::string open = "<" + tag + ">", close = "</" + tag + ">";
+  const std::size_t a = sec.find(open);
+  if (a == std::string::npos) return {};
+  const std::size_t b = sec.find(close, a + open.size());
+  if (b == std::string::npos) return {};
+  std::string v = sec.substr(a + open.size(), b - a - open.size());
+  const std::size_t s0 = v.find_first_not_of(" \t\r\n");
+  const std::size_t s1 = v.find_last_not_of(" \t\r\n");
+  return s0 == std::string::npos ? std::string() : v.substr(s0, s1 - s0 + 1);
+}
+int AdvXmlTagInt(const std::string& sec, const std::string& tag, int def) {
+  const std::string v = AdvXmlTag(sec, tag);
+  if (v.empty()) return def;
+  try { return std::stoi(v); } catch (...) { return def; }
+}
+AdvBorderNames AdvParseBorder(const std::string& tpl) {
+  AdvBorderNames b;
+  const std::string sec = AdvXmlSection(tpl, "<Border>", "</Border>");
+  if (sec.empty()) return b;
+  b.tl = AdvXmlTag(sec, "TopLeft"); b.t = AdvXmlTag(sec, "Top"); b.tr = AdvXmlTag(sec, "TopRight");
+  b.rt = AdvXmlTag(sec, "RightTop"); b.r = AdvXmlTag(sec, "Right"); b.rb = AdvXmlTag(sec, "RightBottom");
+  b.br = AdvXmlTag(sec, "BottomRight"); b.b = AdvXmlTag(sec, "Bottom"); b.bl = AdvXmlTag(sec, "BottomLeft");
+  b.lt = AdvXmlTag(sec, "LeftTop"); b.l = AdvXmlTag(sec, "Left"); b.lb = AdvXmlTag(sec, "LeftBottom");
+  return b;
+}
+void AdvLoadUiSkin() {
+  if (advUiTried) return;
+  advUiTried = true;
+  const std::string tpl = AdvReadSkinFile(L"EQUI_Templates.xml");
+  const std::string anim = AdvReadSkinFile(L"EQUI_Animations.xml");
+  const std::string chat = AdvReadSkinFile(L"EQUI_ChatWindow.xml");
+  if (tpl.empty() || anim.empty()) return;
+  const std::string def2 = AdvXmlSection(tpl, "<WindowDrawTemplate item=\"WDT_Def2\">", "</WindowDrawTemplate>");
+  const std::string inner = AdvXmlSection(tpl, "<WindowDrawTemplate item=\"WDT_Inner\">", "</WindowDrawTemplate>");
+  if (def2.empty() || inner.empty()) return;
+  if (const std::string bg = AdvXmlTag(def2, "Background"); !bg.empty()) advBgDarkFile = bg;
+  advBorderDef = AdvParseBorder(def2);
+  advBorderInner = AdvParseBorder(inner);
+  const std::string title = AdvXmlSection(def2, "<Titlebar>", "</Titlebar>");
+  if (!title.empty()) {
+    if (auto v = AdvXmlTag(title, "Left"); !v.empty()) advTitleL = v;
+    if (auto v = AdvXmlTag(title, "Middle"); !v.empty()) advTitleM = v;
+    if (auto v = AdvXmlTag(title, "Right"); !v.empty()) advTitleR = v;
+  }
+  const std::string closeSec = AdvXmlSection(def2, "<CloseBox>", "</CloseBox>");
+  if (!closeSec.empty()) {
+    if (auto v = AdvXmlTag(closeSec, "Normal"); !v.empty()) advCloseN = v;
+    if (auto v = AdvXmlTag(closeSec, "Flyby"); !v.empty()) advCloseF = v;
+  }
+  const std::string minSec = AdvXmlSection(def2, "<MinimizeBox>", "</MinimizeBox>");
+  if (!minSec.empty()) {
+    if (auto v = AdvXmlTag(minSec, "Normal"); !v.empty()) advMinN = v;
+    if (auto v = AdvXmlTag(minSec, "Flyby"); !v.empty()) advMinF = v;
+  }
+  const std::string vsb = AdvXmlSection(def2, "<VSBTemplate>", "</VSBTemplate>");
+  if (!vsb.empty()) {
+    const std::string up = AdvXmlSection(vsb, "<UpButton>", "</UpButton>");
+    const std::string down = AdvXmlSection(vsb, "<DownButton>", "</DownButton>");
+    const std::string thumb = AdvXmlSection(vsb, "<Thumb>", "</Thumb>");
+    if (auto v = AdvXmlTag(up, "Normal"); !v.empty()) advVsbUp = v;
+    if (auto v = AdvXmlTag(down, "Normal"); !v.empty()) advVsbDown = v;
+    if (auto v = AdvXmlTag(thumb, "Top"); !v.empty()) advVsbThT = v;
+    if (auto v = AdvXmlTag(thumb, "Middle"); !v.empty()) advVsbThM = v;
+    if (auto v = AdvXmlTag(thumb, "Bottom"); !v.empty()) advVsbThB = v;
+    if (auto v = AdvXmlTag(vsb, "MiddleTextureInfo"); !v.empty()) advGutterFile = v;
+    const std::string tint = AdvXmlSection(vsb, "<MiddleTint>", "</MiddleTint>");
+    if (!tint.empty()) {
+      const int a = AdvXmlTagInt(tint, "Alpha", 255), r = AdvXmlTagInt(tint, "R", 128),
+                g = AdvXmlTagInt(tint, "G", 128), b = AdvXmlTagInt(tint, "B", 128);
+      advGutterTint = (std::uint32_t(a) << 24) | (std::uint32_t(r) << 16) | (std::uint32_t(g) << 8) | std::uint32_t(b);
+    }
+  }
+  std::vector<std::string> needed = {
+    advBorderDef.tl, advBorderDef.t, advBorderDef.tr, advBorderDef.rt, advBorderDef.r, advBorderDef.rb,
+    advBorderDef.br, advBorderDef.b, advBorderDef.bl, advBorderDef.lt, advBorderDef.l, advBorderDef.lb,
+    advBorderInner.tl, advBorderInner.t, advBorderInner.tr, advBorderInner.r, advBorderInner.br,
+    advBorderInner.b, advBorderInner.bl, advBorderInner.l,
+    advTitleL, advTitleM, advTitleR, advCloseN, advCloseF, advMinN, advMinF,
+    advVsbUp, advVsbDown, advVsbThT, advVsbThM, advVsbThB};
+  std::sort(needed.begin(), needed.end());
+  needed.erase(std::unique(needed.begin(), needed.end()), needed.end());
+  for (const auto& name : needed) {
+    if (name.empty()) continue;
+    const std::string sec = AdvXmlSection(anim, "<Ui2DAnimation item=\"" + name + "\">", "</Ui2DAnimation>");
+    if (sec.empty()) continue;
+    const std::string frames = AdvXmlSection(sec, "<Frames>", "</Frames>");
+    if (frames.empty()) continue;
+    AdvAnimRect r;
+    r.file = AdvXmlTag(frames, "Texture");
+    const std::string loc = AdvXmlSection(frames, "<Location>", "</Location>");
+    const std::string size = AdvXmlSection(frames, "<Size>", "</Size>");
+    r.x = AdvXmlTagInt(loc, "X", 0); r.y = AdvXmlTagInt(loc, "Y", 0);
+    r.w = AdvXmlTagInt(size, "CX", 0); r.h = AdvXmlTagInt(size, "CY", 0);
+    r.valid = !r.file.empty() && r.w > 0 && r.h > 0;
+    if (r.valid) advAnimMap[name] = r;
+  }
+  if (!chat.empty()) {
+    const std::string outSec = AdvXmlSection(chat, "<STMLbox item=\"CW_ChatOutput\">", "</STMLbox>");
+    if (!outSec.empty()) {
+      advOutLeft = AdvXmlTagInt(outSec, "LeftAnchorOffset", advOutLeft);
+      advOutTop = AdvXmlTagInt(outSec, "TopAnchorOffset", advOutTop);
+      advOutRight = AdvXmlTagInt(outSec, "RightAnchorOffset", advOutRight);
+    }
+    const std::string inSec = AdvXmlSection(chat, "<Editbox item=\"CW_ChatInput\">", "</Editbox>");
+    if (!inSec.empty()) {
+      advInLeft = AdvXmlTagInt(inSec, "LeftAnchorOffset", advInLeft);
+      advInBottom = AdvXmlTagInt(inSec, "BottomAnchorOffset", advInBottom);
+      advInTopFromBottom = AdvXmlTagInt(inSec, "TopAnchorOffset", advInTopFromBottom);
+    }
+  }
+  advUiReady = !advBgDarkFile.empty() && advAnimMap.count(advBorderDef.tl) &&
+               advAnimMap.count(advTitleM) && advAnimMap.count(advCloseN);
+}
+const AdvUiTex* LoadAdvUiTexture(const std::string& fileName) {
+  if (auto it = advUiTexCache.find(fileName); it != advUiTexCache.end()) return &it->second;
+  AdvUiTex entry;
+  auto* device = canvas.Device();
+  if (device && device->TestCooperativeLevel() == D3D_OK) {
+    const std::filesystem::path path = SpellGameDirectory() / L"uifiles" / L"default" /
+        std::wstring(fileName.begin(), fileName.end());
+    std::ifstream input(path, std::ios::binary);
+    std::error_code ec;
+    if (input && std::filesystem::file_size(path, ec) <= 8 * 1024 * 1024 && !ec) {
+      std::vector<BYTE> data((std::istreambuf_iterator<char>(input)), {});
+      std::uint32_t w = 0, h = 0;
+      std::vector<std::uint32_t> pixels;
+      if (DecodeRingTGA(data, w, h, pixels)) {
+        auto pot = [](std::uint32_t v) { std::uint32_t q = 1; while (q < v && q < 65536) q <<= 1; return q; };
+        const std::uint32_t pw = pot(w), ph = pot(h);
+        IDirect3DTexture9* tex = nullptr;
+        if (SUCCEEDED(device->CreateTexture(pw, ph, 1, 0, D3DFMT_A8R8G8B8, D3DPOOL_MANAGED, &tex, nullptr))) {
+          D3DLOCKED_RECT locked{};
+          if (SUCCEEDED(tex->LockRect(0, &locked, nullptr, 0))) {
+            auto* rows = static_cast<std::uint32_t*>(locked.pBits);
+            const size_t pitch = locked.Pitch / sizeof(std::uint32_t);
+            for (std::uint32_t yy = 0; yy < ph; ++yy) {
+              const std::uint32_t sy = std::min(yy, h - 1);
+              for (std::uint32_t xx = 0; xx < pw; ++xx) {
+                const std::uint32_t sx = std::min(xx, w - 1);
+                rows[yy * pitch + xx] = pixels[size_t(sy) * w + sx];
+              }
+            }
+            tex->UnlockRect(0);
+            entry = {tex, pw, ph};
+          } else tex->Release();
+        }
+      }
+    }
+  }
+  auto [ins, _] = advUiTexCache.emplace(fileName, entry);
+  return &ins->second;
+}
+bool AdvDrawTexRectI(const AdvUiTex* t, float x, float y, float w, float h, std::uint32_t tint,
+                     float u0, float v0, float u1, float v1) {
+  if (!t || !t->tex) return false;
+  canvas.UseRingTexture(t->tex);
+  auto qa = canvas.V(x, y, tint, u0, v0), qb = canvas.V(x + w, y, tint, u1, v0),
+       qc = canvas.V(x, y + h, tint, u0, v1), qd = canvas.V(x + w, y + h, tint, u1, v1);
+  canvas.Tri(qa, qb, qc);
+  canvas.Tri(qb, qd, qc);
+  canvas.UseRingTexture(nullptr);
+  return true;
+}
+bool AdvDrawPiece(const std::string& name, float x, float y, float w, float h, std::uint32_t tint = 0xffffffffu, float inset = 0.5f) {
+  if (auto it = advAnimMap.find(name); it != advAnimMap.end() && it->second.valid) {
+    const AdvAnimRect& a = it->second;
+    const AdvUiTex* t = LoadAdvUiTexture(a.file);
+    if (t && t->tex && t->w && t->h) {
+      // UV inset (half-texel by default, as EQ/emoticon draws do): without it,
+      // LINEAR filtering bleeds neighboring sheet art into sprite edges as
+      // dark fringe/lines. Larger insets trim fringe further (point caps).
+      const float ins = std::min(inset, std::min(float(a.w), float(a.h)) * 0.25f);
+      return AdvDrawTexRectI(t, x, y, w, h, tint,
+                             (float(a.x) + ins) / float(t->w), (float(a.y) + ins) / float(t->h),
+                             (float(a.x + a.w) - ins) / float(t->w), (float(a.y + a.h) - ins) / float(t->h));
+    }
+  }
+  return false;
+}
+float AdvPieceW(const std::string& name, float def) {
+  auto it = advAnimMap.find(name);
+  return (it != advAnimMap.end() && it->second.valid) ? float(it->second.w) : def;
+}
+float AdvPieceH(const std::string& name, float def) {
+  auto it = advAnimMap.find(name);
+  return (it != advAnimMap.end() && it->second.valid) ? float(it->second.h) : def;
+}
+void AdvDrawBorder(const AdvBorderNames& b, float x, float y, float w, float h, std::uint32_t tint = 0xffffffffu) {
+  const float tlw = AdvPieceW(b.tl, 13), tlh = AdvPieceH(b.tl, 2);
+  const float trw = AdvPieceW(b.tr, 16), trh = AdvPieceH(b.tr, 2);
+  const float blw = AdvPieceW(b.bl, 3), blh = AdvPieceH(b.bl, 2);
+  const float brw = AdvPieceW(b.br, 2), brh = AdvPieceH(b.br, 2);
+  const float topH = AdvPieceH(b.t, 2), botH = AdvPieceH(b.b, 2);
+  const float leftW = AdvPieceW(b.l, 3), rightW = AdvPieceW(b.r, 2);
+  const float ltH = AdvPieceH(b.lt, 38), rtH = AdvPieceH(b.rt, 38);
+  const float lbH = AdvPieceH(b.lb, 2), rbH = AdvPieceH(b.rb, 2);
+  // Corners
+  AdvDrawPiece(b.tl, x, y, tlw, tlh, tint);
+  AdvDrawPiece(b.tr, x + w - trw, y, trw, trh, tint);
+  AdvDrawPiece(b.bl, x, y + h - blh, blw, blh, tint);
+  AdvDrawPiece(b.br, x + w - brw, y + h - brh, brw, brh, tint);
+  // Top/bottom edges stretched between corners
+  AdvDrawPiece(b.t, x + tlw, y, std::max(0.f, w - tlw - trw), topH, tint);
+  AdvDrawPiece(b.b, x + blw, y + h - botH, std::max(0.f, w - blw - brw), botH, tint);
+  // Left edge: LeftTop segment, stretched Left, LeftBottom segment
+  const float leftMidH = std::max(0.f, h - tlh - ltH - lbH - blh);
+  AdvDrawPiece(b.lt, x, y + tlh, leftW, std::min(ltH, std::max(0.f, h - tlh - blh)), tint);
+  AdvDrawPiece(b.l, x, y + tlh + ltH, leftW, leftMidH, tint);
+  AdvDrawPiece(b.lb, x, y + h - blh - lbH, leftW, lbH, tint);
+  // Right edge: RightTop segment, stretched Right, RightBottom segment
+  const float rightMidH = std::max(0.f, h - trh - rtH - rbH - brh);
+  AdvDrawPiece(b.rt, x + w - rightW, y + trh, rightW, std::min(rtH, std::max(0.f, h - trh - brh)), tint);
+  AdvDrawPiece(b.r, x + w - rightW, y + trh + rtH, rightW, rightMidH, tint);
+  AdvDrawPiece(b.rb, x + w - rightW, y + h - brh - rbH, rightW, rbH, tint);
+}
+IDirect3DTexture9* AdvPlayIconTexture(IDirect3DDevice9* device) {
+  if (!device) return nullptr;
+  if (advPlayIconTex && advPlayIconDevice == device) return advPlayIconTex;
+  if (advPlayIconTex) { advPlayIconTex->Release(); advPlayIconTex = nullptr; advPlayIconDevice = nullptr; }
+  if (!advPlayIconTried) {
+    advPlayIconTried = true;
+    static ULONG_PTR iconGdiToken = 0; // intentionally not shut down (process-lifetime)
+    Gdiplus::GdiplusStartupInput iconIn;
+    Gdiplus::GdiplusStartupOutput iconOut;
+    if (Gdiplus::GdiplusStartup(&iconGdiToken, &iconIn, &iconOut) == Gdiplus::Ok) {
+      const auto exeDir = SpellGameDirectory();
+      const std::filesystem::path candidates[] = {
+          exeDir / L"gusto-sounds" / L"play-icon.png",
+          exeDir / L"play-icon.png",
+      };
+      for (const auto& path : candidates) {
+        std::error_code ec;
+        if (!std::filesystem::is_regular_file(path, ec)) continue;
+        Gdiplus::Bitmap bmp(path.wstring().c_str(), FALSE);
+        if (bmp.GetLastStatus() != Gdiplus::Ok) continue;
+        const UINT fw = bmp.GetWidth(), fh = bmp.GetHeight();
+        if (!fw || !fh || fw > 512 || fh > 512) continue;
+        Gdiplus::Rect rect(0, 0, int(fw), int(fh));
+        Gdiplus::BitmapData data{};
+        if (bmp.LockBits(&rect, Gdiplus::ImageLockModeRead, PixelFormat32bppPARGB, &data) != Gdiplus::Ok) continue;
+        advPlayIconPixels.assign(std::size_t(fw) * fh, 0);
+        const auto* base = static_cast<const BYTE*>(data.Scan0);
+        const long stride = data.Stride;
+        for (UINT y = 0; y < fh; ++y) {
+          const BYTE* row = stride >= 0 ? base + y * stride : base + long(fh - 1 - y) * stride;
+          for (UINT x = 0; x < fw; ++x) {
+            const std::uint32_t bgra = *reinterpret_cast<const std::uint32_t*>(row + x * 4);
+            std::uint32_t a = (bgra >> 24) & 255, r = (bgra >> 16) & 255,
+                          g = (bgra >> 8) & 255, b = bgra & 255;
+            if (a && a < 255) { // PARGB -> straight alpha
+              r = std::min(255u, r * 255 / a);
+              g = std::min(255u, g * 255 / a);
+              b = std::min(255u, b * 255 / a);
+            }
+            advPlayIconPixels[std::size_t(y) * fw + x] = (a << 24) | (r << 16) | (g << 8) | b;
+          }
+        }
+        bmp.UnlockBits(&data);
+        advPlayIconW = int(fw);
+        advPlayIconH = int(fh);
+        break;
+      }
+    }
+  }
+  if (!advPlayIconW || !advPlayIconH || advPlayIconPixels.empty()) return nullptr;
+  if (device->TestCooperativeLevel() != D3D_OK) return nullptr;
+  const int tw = Pow2AtLeast(advPlayIconW), th = Pow2AtLeast(advPlayIconH);
+  IDirect3DTexture9* tex = nullptr;
+  if (FAILED(device->CreateTexture(tw, th, 1, 0, D3DFMT_A8R8G8B8, D3DPOOL_MANAGED, &tex, nullptr))) return nullptr;
+  D3DLOCKED_RECT locked{};
+  if (FAILED(tex->LockRect(0, &locked, nullptr, 0))) { tex->Release(); return nullptr; }
+  auto* rows = static_cast<std::uint32_t*>(locked.pBits);
+  const std::size_t pitch = locked.Pitch / sizeof(std::uint32_t);
+  for (int y = 0; y < th; ++y)
+    for (int x = 0; x < tw; ++x)
+      rows[y * pitch + x] = (x < advPlayIconW && y < advPlayIconH)
+          ? advPlayIconPixels[std::size_t(y) * advPlayIconW + x] : 0;
+  tex->UnlockRect(0);
+  advPlayIconTex = tex;
+  advPlayIconDevice = device;
+  return tex;
+}
+void DrawAdvChatWindow(const D3DVIEWPORT9& view) {
+  if (!cfg.advChat) return;
+  AdvLoadUiSkin();
+  AdvUpdateSuppress(advChatFocus); // keys are suppressed only while typing in the adv box, not on hover
+  if (InGame()) // auto-hide the native "Other Chat" window while adv chat is up (re-hides if EQ reshows it)
+    advOtherChatHidden = HideOtherChatWindow();
+  const float s = cfg.scale;
+  if (cfg.advChatX < 0) {
+    cfg.advChatX = 8.f;
+    cfg.advChatY = std::max(0.f, float(view.Height) - cfg.advChatH - 8.f);
+  }
+  const float x = std::clamp(cfg.advChatX, 0.f, std::max(0.f, float(view.Width) - 60.f));
+  const float y = std::clamp(cfg.advChatY, 0.f, std::max(0.f, float(view.Height) - 60.f));
+  const float w = std::clamp(cfg.advChatW, 260.f, std::max(260.f, float(view.Width) - x));
+  const float titlePieceH = AdvPieceH(advTitleM, 16);
+  const float titleH = titlePieceH + 4.f;
+  const float hFull = std::clamp(cfg.advChatH, 140.f, std::max(140.f, float(view.Height) - y));
+  const float h = advChatCollapsed ? (titleH + 6.f) : hFull;
+  cfg.advChatX = x; cfg.advChatY = y;
+  if (!advChatCollapsed) { cfg.advChatW = w; cfg.advChatH = h; }
+  advChatBounds = {x, y, w, h, 0};
+  advHits.clear();
+  const float fontH = BubbleFontHeightPx(0, s);
+  const float chipH = 18.f * s, inputH = 22.f * s;
+  const float advOp = std::clamp(cfg.advChatOpacity, 0.2f, 1.f);
+  auto applyOp = [advOp](std::uint32_t argb) {
+    const std::uint32_t a = std::uint32_t(float((argb >> 24) & 0xff) * advOp);
+    return (a << 24) | (argb & 0x00ffffffu);
+  };
+  // Background + frame from WDT_Def2 (fallback: flat rects)
+  bool framed = false;
+  if (advUiReady) {
+    const AdvUiTex* bg = LoadAdvUiTexture(advBgDarkFile);
+    framed = bg && AdvDrawTexRectI(bg, x, y, w, h, applyOp(0xffffffffu), 0, 0, 1, 1); // 100% opacity = fully opaque
+    if (framed) AdvDrawBorder(advBorderDef, x, y, w, h, applyOp(0xffffffffu));
+  }
+  if (!framed) {
+    canvas.Rect(x, y, w, h, applyOp(0xff0e1117u)); // opaque Panel RGB at 100% (global Panel const is translucent)
+    canvas.Rect(x, y, w, 1, applyOp(0xff3a4556u));
+    canvas.Rect(x, y + h - 1, w, 1, applyOp(0xff3a4556u));
+    canvas.Rect(x, y, 1, h, applyOp(0xff3a4556u));
+    canvas.Rect(x + w - 1, y, 1, h, applyOp(0xff3a4556u));
+  }
+  advTitleRect = {x, y, w, titleH, 0};
+  const float btnS = AdvPieceW(advCloseN, 12);
+  const float btnY = y + 2 + std::max(0.f, (titlePieceH - btnS) / 2);
+  const float capLw = AdvPieceW(advTitleL, 17);
+  const float capRw = AdvPieceW(advTitleR, 15);
+  const float capLX = x + 2;
+  const float capRX = x + w - 2 - capRw;
+  advCloseRect = {capRX - btnS - 2, btnY, btnS, btnS, 301};
+  advMinRect = {capLX + capLw + 2, btnY, btnS, btnS, 303};
+  advClearRect = {advCloseRect.x - 24 * s, btnY + 12 * s, 20 * s, btnS, 302};
+  if (advUiReady) {
+    // Gold title banner: points at the extreme ends, buttons just inside them (like Main Chat).
+    // Caps drawn as full cells (default half-texel inset only): their sprite alpha
+    // fades to ~0 at cell edges, which layers out past the point like native windows.
+    AdvDrawPiece(advTitleL, capLX, y + 2, capLw, titlePieceH, applyOp(0xffffffffu));
+    AdvDrawPiece(advTitleR, capRX, y + 2, capRw, titlePieceH, applyOp(0xffffffffu));
+    AdvDrawPiece(advTitleM, capLX + capLw, y + 2, std::max(0.f, capRX - (capLX + capLw)), titlePieceH, applyOp(0xffffffffu));
+    const bool closeHover = Inside(float(mouse.x), float(mouse.y), advCloseRect);
+    const bool minHover = Inside(float(mouse.x), float(mouse.y), advMinRect);
+    AdvDrawPiece(closeHover ? advCloseF : advCloseN, advCloseRect.x, advCloseRect.y, btnS, btnS);
+    AdvDrawPiece(minHover ? advMinF : advMinN, advMinRect.x, advMinRect.y, btnS, btnS);
+  } else {
+    canvas.Rect(x + 2, y + titleH - 1, w - 4, 1, 0xff3d4a59u);
+    canvas.Rect(advCloseRect.x, advCloseRect.y, btnS, btnS, 0xff1b2432u);
+    canvas.Text(advCloseRect.x + 3 * s, advCloseRect.y + 1 * s, "X", TextColor, 0, s, false, false);
+    canvas.Rect(advMinRect.x, advMinRect.y, btnS, btnS, 0xff1b2432u);
+    canvas.Text(advMinRect.x + 4 * s, advMinRect.y + 1 * s, "-", TextColor, 0, s, false, false);
+  }
+  {
+    const char* advTitle = "Gusto Chat";
+    const float labelW = canvas.Width(advTitle, 0, s);
+    const float freeL = capLX + capLw, freeR = capRX;
+    const float labelY = y + 2 + std::max(0.f, (titlePieceH - fontH) * 0.5f); // seated on the banner band
+    canvas.Text(freeL + std::max(0.f, (freeR - freeL - labelW) * 0.5f), labelY, advTitle, 0xffc7d3e0u, 0, s, false, false);
+  }
+  canvas.Text(advClearRect.x + 2 * s, advClearRect.y + 2 * s, "Clr", 0xff8a94a6u, 0, s, false, false);
+  buttons.push_back(advCloseRect);
+  buttons.push_back(advMinRect);
+  buttons.push_back(advClearRect);
+  if (advChatCollapsed) {
+    advInputRect = {}; advResizeRect = {};
+    return;
+  }
+  // Filter chips (rock-textured tabs)
+  static const char* chipNames[7] = {"Say", "Tell", "Guild", "Group", "Public", "Emote", "Other"};
+  float chipX = x + 8 * s;
+  const float chipY = y + titleH + 3 * s;
+  float chipRowY = chipY;
+  int advChipRows = 1;
+  auto advChipNewRow = [&]() { chipX = x + 8 * s; chipRowY += chipH + 3 * s; advChipRows++; };
+  const AdvUiTex* rockTex = advUiReady ? LoadAdvUiTexture(advBgDarkFile) : nullptr;
+  for (int c = 0; c < 7; ++c) {
+    const float cw = canvas.Width(chipNames[c], 0, s) + 12 * s;
+    if (chipX + cw > x + w - 4 && chipX > x + 8 * s) advChipNewRow();
+    const bool on = (cfg.advChatFilters >> c) & 1u;
+    if (rockTex && rockTex->tex)
+      AdvDrawTexRectI(rockTex, chipX, chipRowY, cw, chipH, applyOp(on ? 0xffffffffu : 0xff5a6575u), 0, 0, 1, 1);
+    else
+      canvas.Rect(chipX, chipRowY, cw, chipH, applyOp(on ? 0xff46586bu : 0xff161e28u));
+    canvas.Rect(chipX, chipRowY, cw, 1, on ? 0xff9fb4c9u : 0xff3d4a59u);
+    canvas.Rect(chipX, chipY + chipH - 1, cw, 1, 0xff3d4a59u);
+    canvas.Text(chipX + 6 * s, chipRowY + 3 * s, chipNames[c], on ? 0xffffffffu : 0xff8a94a6u, 0, s, false, false);
+    buttons.push_back({chipX, chipRowY, cw, chipH, 310 + c});
+    chipX += cw + 4 * s;
+  }
+  const bool sndOn1 = advSoundOpen;
+  { // Soundboard toggle chip page 1 (click = insert snd:name + preview)
+    const float cw2 = canvas.Width("Sounds", 0, s) + 12 * s;
+    if (chipX + cw2 > x + w - 4 && chipX > x + 8 * s) advChipNewRow();
+    if (rockTex && rockTex->tex)
+      AdvDrawTexRectI(rockTex, chipX, chipRowY, cw2, chipH, applyOp(sndOn1 ? 0xffffffffu : 0xff5a6575u), 0, 0, 1, 1);
+    else
+      canvas.Rect(chipX, chipRowY, cw2, chipH, applyOp(sndOn1 ? 0xff46586bu : 0xff161e28u));
+    canvas.Rect(chipX, chipRowY, cw2, 1, sndOn1 ? 0xff9fb4c9u : 0xff3d4a59u);
+    canvas.Rect(chipX, chipY + chipH - 1, cw2, 1, 0xff3d4a59u);
+    canvas.Text(chipX + 6 * s, chipRowY + 3 * s, "Sounds", sndOn1 ? 0xffffffffu : 0xff8a94a6u, 0, s, false, false);
+    buttons.push_back({chipX, chipRowY, cw2, chipH, 326});
+    chipX += cw2 + 4 * s;
+  }
+  { // Emoticon picker chip (click an emoticon = insert :name: into the chat bar)
+    const float cw3 = canvas.Width("Emotes", 0, s) + 12 * s;
+    if (chipX + cw3 > x + w - 4 && chipX > x + 8 * s) advChipNewRow();
+    const float ex = chipX;
+    if (rockTex && rockTex->tex)
+      AdvDrawTexRectI(rockTex, ex, chipRowY, cw3, chipH, applyOp(advEmoteOpen ? 0xffffffffu : 0xff5a6575u), 0, 0, 1, 1);
+    else
+      canvas.Rect(ex, chipRowY, cw3, chipH, applyOp(advEmoteOpen ? 0xff46586bu : 0xff161e28u));
+    canvas.Rect(ex, chipRowY, cw3, 1, advEmoteOpen ? 0xff9fb4c9u : 0xff3d4a59u);
+    canvas.Rect(ex, chipY + chipH - 1, cw3, 1, 0xff3d4a59u);
+    canvas.Text(ex + 6 * s, chipRowY + 3 * s, "Emotes", advEmoteOpen ? 0xffffffffu : 0xff8a94a6u, 0, s, false, false);
+    buttons.push_back({ex, chipRowY, cw3, chipH, 327});
+  }
+  // Inner output/input boxes from EQUI_ChatWindow offsets (chips row sits
+  // between output and input in this adaptation).
+  const float inH = std::max(16.f, float(advInTopFromBottom - advInBottom));
+  const float inputY = y + h - float(advInBottom) - inH;
+  const float outX = x + float(advOutLeft) + 2;
+  const float outY = chipY + float(advChipRows) * chipH + float(std::max(0, advChipRows - 1)) * 3 * s + 4 * s;
+  const float outW = std::max(40.f, w - float(advOutLeft) - float(advOutRight) - 4);
+  const float outBottom = inputY - 6 * s;
+  const float outH = std::max(20.f, outBottom - outY);
+  if (advUiReady) AdvDrawBorder(advBorderInner, outX, outY, outW, outH, applyOp(0xffffffffu));
+  else {
+    canvas.Rect(outX, outY, outW, 1, applyOp(0xff3d4a59u));
+    canvas.Rect(outX, outY + outH - 1, outW, 1, applyOp(0xff3d4a59u));
+    canvas.Rect(outX, outY, 1, outH, applyOp(0xff3d4a59u));
+    canvas.Rect(outX + outW - 1, outY, 1, outH, applyOp(0xff3d4a59u));
+  }
+  const float sbW = AdvPieceW(advVsbThM, 12);
+  const float logX = outX + 4 * s;
+  const float logY = outY + 3;
+  const float logW = std::max(40.f, outW - sbW - 14 * s);
+  const float logH = std::max(0.f, outH - 6);
+  auto chanColor = [](int ch) -> std::uint32_t {
+    switch (ch) {
+      case AdvTell: return 0xff82b4ffu;
+      case AdvGuild: return 0xff4dff4du;
+      case AdvGroupRaid: return 0xff7ac7ffu;
+      case AdvPublic: return 0xffffff7au;
+      case AdvEmote: return 0xffffa64du;
+      case AdvSay: return 0xffffffffu;
+      default: return 0xffd8deeau;
+    }
+  };
+  struct DrawnLine { std::vector<std::vector<hud::ChatBubbleSegment>> wrapped; float height = 0; int channel = AdvOther; };
+  {
+    int totalFiltered0 = 0;
+    for (const auto& l : advChatLines)
+      if ((cfg.advChatFilters >> l.channel) & 1u) ++totalFiltered0;
+    advChatScroll = std::clamp(advChatScroll, 0, std::max(0, totalFiltered0 - 1));
+  }
+  auto isAdvSoundTok = [](const hud::ChatBubbleSegment& tok) {
+    const std::string& src = !tok.body.empty() ? tok.body : tok.text;
+    return AdvIsSoundToken(src) || (tok.emoticon && AdvIsSndPrefixToken("snd:" + tok.body));
+  };
+  std::vector<DrawnLine> vis;
+  float accH = 0;
+  int skipped = 0;
+  for (int li = int(advChatLines.size()) - 1; li >= 0; --li) {
+    const auto& line = advChatLines[size_t(li)];
+    if (!((cfg.advChatFilters >> line.channel) & 1u)) continue;
+    if (skipped < advChatScroll) { ++skipped; continue; }
+    DrawnLine dl;
+    dl.channel = line.channel;
+    dl.wrapped = AdvWrapSegments(AdvExpandSegments(line.text), logW, s);
+    for (const auto& wl : dl.wrapped) {
+      float lh = fontH;
+      for (const auto& tok : wl)
+        if ((tok.emoticon && FindBubbleEmoticon(tok.body)) || isAdvSoundTok(tok))
+          lh = std::max(lh, fontH * 1.15f * cfg.advChatEmoticonScale);
+      dl.height += lh + 1.f * s;
+    }
+    if (dl.wrapped.empty()) dl.height = fontH + 1.f * s;
+    if (!vis.empty() && accH + dl.height > logH) break;
+    vis.push_back(std::move(dl));
+    accH += vis.back().height;
+  }
+  std::reverse(vis.begin(), vis.end());
+  const float spaceW = canvas.Width(" ", 0, s);
+  float ly = logY + std::max(0.f, logH - accH);
+  const ULONGLONG now = GetTickCount64();
+  if (advSoundOpen) {
+    EnsureAdvSoundsLoaded();
+    canvas.Rect(outX, outY, outW, outH, applyOp(0xf210141cu));
+    const int sndTotal = int(advSoundFiles.size());
+    const int sndBase = 0; // single tab: every sound in one scrollable panel
+    const int sndCount = sndTotal;
+    canvas.Text(outX + 6 * s, outY + 4 * s, "Soundboard (click = insert snd:name + preview; wheel/scrollbar scrolls)", 0xffc7d3e0u, 0, s, false, false);
+    const float btnH2 = std::max(16.f, fontH + 4 * s);
+    const float colW = 118.f * s;
+    const int cols = std::max(1, int(outW / colW));
+    const float startY = outY + 4 * s + fontH + 6 * s;
+    for (int i = 0; i < sndCount; ++i) {
+      const int row = cols > 0 ? i / cols : 0, col = cols > 0 ? i % cols : 0;
+      if (row < advPanelScroll) continue;
+      const float bx2 = outX + 4 * s + float(col) * colW;
+      const float by2 = startY + float(row - advPanelScroll) * (btnH2 + 4 * s);
+      if (by2 + btnH2 > outY + outH - 2) break;
+      const bool hov = Inside(float(mouse.x), float(mouse.y), Button{bx2, by2, colW - 4 * s, btnH2, 0});
+      canvas.Rect(bx2, by2, colW - 4 * s, btnH2, hov ? applyOp(0xff2c4a6bu) : applyOp(0xff1c2836u));
+      canvas.Rect(bx2, by2, colW - 4 * s, 1, applyOp(0xff3d4a59u));
+      canvas.Rect(bx2, by2 + btnH2 - 1, colW - 4 * s, 1, applyOp(0xff3d4a59u));
+      std::string label = advSoundFiles[sndBase + i];
+      const size_t dot = label.rfind('.');
+      if (dot != std::string::npos) label.resize(dot);
+      while (label.size() > 3 && canvas.Width(label, 0, s) > colW - 16 * s) label.pop_back();
+      canvas.Text(bx2 + 8 * s, by2 + 2 * s, label, 0xffe8eef5u, 0, s, false, false);
+      buttons.push_back({bx2, by2, colW - 4 * s, btnH2, 400 + sndBase + i});
+    }
+    if (advSoundFiles.empty())
+      canvas.Text(outX + 6 * s, outY + fontH + 10 * s, "(no sounds in gusto-sounds folder)", 0xff8a94a6u, 0, s, false, false);
+  } else if (advEmoteOpen) {
+    EnsureAdvEmoteNames();
+    canvas.Rect(outX, outY, outW, outH, applyOp(0xf210141cu));
+    canvas.Text(outX + 6 * s, outY + 4 * s, "Emoticons (click = insert :name:; wheel/Shift+Up scrolls)", 0xffc7d3e0u, 0, s, false, false);
+    const float cellW = std::max(48.f, 56.f * s), cellH = std::max(40.f, 44.f * s);
+    const float eh = std::min(32.f * s, cellH - 8 * s);
+    const int cols = std::max(1, int(outW / cellW));
+    const float startY = outY + 4 * s + fontH + 6 * s;
+    for (int i = 0; i < int(advEmoteNames.size()); ++i) {
+      const int row = cols > 0 ? i / cols : 0, col = cols > 0 ? i % cols : 0;
+      if (row < advPanelScroll) continue;
+      const float bx2 = outX + 4 * s + float(col) * cellW;
+      const float by2 = startY + float(row - advPanelScroll) * (cellH + 4 * s);
+      if (by2 + cellH > outY + outH - 2) break;
+      const bool hov = Inside(float(mouse.x), float(mouse.y), Button{bx2, by2, cellW - 4 * s, cellH, 0});
+      canvas.Rect(bx2, by2, cellW - 4 * s, cellH, hov ? applyOp(0xff2c4a6bu) : applyOp(0xff1c2836u));
+      canvas.Rect(bx2, by2, cellW - 4 * s, 1, applyOp(0xff3d4a59u));
+      canvas.Rect(bx2, by2 + cellH - 1, cellW - 4 * s, 1, applyOp(0xff3d4a59u));
+      if (const BubbleEmoticon* emoPtr = FindBubbleEmoticon(advEmoteNames[i])) {
+        BubbleEmoticon& emo = const_cast<BubbleEmoticon&>(*emoPtr);
+        const float ew = std::clamp(eh * float(emo.w) / float(std::max(1, emo.h)), eh * 0.6f, cellW - 12 * s);
+        const float ix = bx2 + std::max(0.f, (cellW - 4 * s - ew) * 0.5f);
+        const float iy = by2 + std::max(0.f, (cellH - eh) * 0.5f);
+        const int frame = BubbleEmoticonFrame(emo, now);
+        if (IDirect3DTexture9* etex = BubbleEmoticonTexture(emo, std::size_t(frame), canvas.Device())) {
+          const int tw2 = Pow2AtLeast(emo.w), th2 = Pow2AtLeast(emo.h);
+          const float u0 = 0.5f / float(tw2), v0 = 0.5f / float(th2);
+          const float u1 = (float(emo.w) - 0.5f) / float(tw2);
+          const float v1 = (float(emo.h) - 0.5f) / float(th2);
+          canvas.UseRingTexture(etex);
+          auto qa = canvas.V(ix, iy, 0xffffffffu, u0, v0), qb = canvas.V(ix + ew, iy, 0xffffffffu, u1, v0),
+               qc = canvas.V(ix, iy + eh, 0xffffffffu, u0, v1), qd = canvas.V(ix + ew, iy + eh, 0xffffffffu, u1, v1);
+          canvas.Tri(qa, qb, qc);
+          canvas.Tri(qb, qd, qc);
+          canvas.UseRingTexture(nullptr);
+        }
+      }
+      buttons.push_back({bx2, by2, cellW - 4 * s, cellH, 5000 + i});
+    }
+    if (advEmoteNames.empty())
+      canvas.Text(outX + 6 * s, outY + fontH + 10 * s, "(no emoticons loaded)", 0xff8a94a6u, 0, s, false, false);
+  } else
+  for (const auto& dl : vis) {
+    const std::uint32_t baseCol = chanColor(dl.channel);
+    for (const auto& wl : dl.wrapped) {
+      float lh = fontH;
+      for (const auto& tok : wl)
+        if ((tok.emoticon && FindBubbleEmoticon(tok.body)) || isAdvSoundTok(tok))
+          lh = std::max(lh, fontH * 1.15f * cfg.advChatEmoticonScale);
+      if (ly + lh > logY + logH) break;
+      float tx = logX;
+      for (const auto& tok : wl) {
+        float tw = AdvTokenWidth(tok, s);
+        bool drewImage = false;
+        if (tok.emoticon) {
+          if (const BubbleEmoticon* emoPtr = FindBubbleEmoticon(tok.body)) {
+            BubbleEmoticon& emo = const_cast<BubbleEmoticon&>(*emoPtr);
+            const float eh = fontH * 1.15f * cfg.advChatEmoticonScale;
+            const float ew = std::clamp(eh * float(emo.w) / float(std::max(1, emo.h)), eh * 0.6f, eh * 4.f);
+            const float iy = ly + std::max(0.f, (lh - eh) / 2.f);
+            const int frame = BubbleEmoticonFrame(emo, now);
+            if (IDirect3DTexture9* etex = BubbleEmoticonTexture(emo, std::size_t(frame), canvas.Device())) {
+              const int tw2 = Pow2AtLeast(emo.w), th2 = Pow2AtLeast(emo.h);
+              const float u0 = 0.5f / float(tw2), v0 = 0.5f / float(th2);
+              const float u1 = (float(emo.w) - 0.5f) / float(tw2);
+              const float v1 = (float(emo.h) - 0.5f) / float(th2);
+              canvas.UseRingTexture(etex);
+              auto qa = canvas.V(tx, iy, 0xffffffffu, u0, v0), qb = canvas.V(tx + ew, iy, 0xffffffffu, u1, v0),
+                   qc = canvas.V(tx, iy + eh, 0xffffffffu, u0, v1), qd = canvas.V(tx + ew, iy + eh, 0xffffffffu, u1, v1);
+              canvas.Tri(qa, qb, qc);
+              canvas.Tri(qb, qd, qc);
+              canvas.UseRingTexture(nullptr);
+              drewImage = true;
+              tw = ew;
+            }
+          }
+        }
+        if (!drewImage) {
+          std::uint32_t tc = baseCol;
+          int kind = 0;
+          const std::string& tokenBody = !tok.body.empty() ? tok.body : tok.text;
+          if (tok.dialog) { tc = 0xffffa64du; kind = 2; }
+          else if (tok.link) { tc = 0xffff7dffu; kind = 1; }
+          else if (AdvIsSoundToken(tokenBody) || (tok.emoticon && AdvIsSndPrefixToken("snd:" + tokenBody))) { tc = 0xff7cff7cu; kind = 4; }
+          else if (AdvIsUrlToken(tokenBody)) { tc = 0xff6ec3ffu; kind = 3; }
+          const float ty = ly + std::max(0.f, (lh - fontH) / 2.f);
+          float textX = tx;
+          if (kind == 4) { // clickable play button, sized like adv-window emoticons
+            const float btnS2 = fontH * 1.15f * cfg.advChatEmoticonScale;
+            const float bx = tx, by = ly + std::max(0.f, (lh - btnS2) / 2.f);
+            canvas.Rect(bx, by, btnS2, btnS2, applyOp(0xff22344au));
+            canvas.Rect(bx, by, btnS2, 1, tc);
+            canvas.Rect(bx, by + btnS2 - 1, btnS2, 1, tc);
+            canvas.Rect(bx, by, 1, btnS2, tc);
+            canvas.Rect(bx + btnS2 - 1, by, 1, btnS2, tc);
+            const float t1x = bx + btnS2 * 0.35f, t2x = bx + btnS2 * 0.72f;
+            const float t1y = by + btnS2 * 0.28f, tmy = by + btnS2 * 0.5f, t2y = by + btnS2 * 0.72f;
+            canvas.Line(t1x, t1y, t2x, tmy, 0xffffffffu, std::max(1.f, s));
+            canvas.Line(t2x, tmy, t1x, t2y, 0xffffffffu, std::max(1.f, s));
+            canvas.Line(t1x, t2y, t1x, t1y, 0xffffffffu, std::max(1.f, s));
+            textX = tx + btnS2 + 4 * s;
+          }
+          const bool hideSndText = kind == 4 && (AdvIsSndPrefixToken(tokenBody) || tok.emoticon);
+          if (!hideSndText && !tok.text.empty() && tok.text != " ")
+            canvas.Text(textX, ty, tok.text, tc, 0, s, false, false);
+          if (kind == 3)
+            canvas.Rect(textX, ty + fontH, tw - (textX - tx), std::max(1.f, s), tc);
+          if (kind != 0 && tok.text != " ") {
+            if (kind >= 3) {
+              static int advHitLogs = 0;
+            }
+            advHits.push_back({{tx, ty - 2 * s, tw, fontH + 4 * s, 0}, kind, tokenBody, tok.text, tok.stml});
+          }
+        }
+        tx += tw + ((tok.text == " ") ? 0.f : spaceW);
+        if (tx > logX + logW) break;
+      }
+      ly += lh + 1.f * s;
+    }
+  }
+  // Scrollbar (WDT_Inner VSB): gutter + arrow/thumb pieces; thumb/track are mouse-draggable.
+  {
+    int totalFiltered = 0;
+    for (const auto& l : advChatLines)
+      if ((cfg.advChatFilters >> l.channel) & 1u) ++totalFiltered;
+    const float trackX = outX + outW - sbW - 2;
+    const float trackY = outY + 2;
+    const float trackH = std::max(0.f, outH - 4);
+    const float upH = AdvPieceH(advVsbUp, 22), downH = AdvPieceH(advVsbDown, 22);
+    advScrollPanelMode = advSoundOpen || advEmoteOpen;
+    if (advSoundOpen) {
+      EnsureAdvSoundsLoaded();
+      const float btnH2 = std::max(16.f, fontH + 4 * s), colW = 118.f * s;
+      const int cols = std::max(1, int(outW / colW));
+      const int rows = cols > 0 ? (int(advSoundFiles.size()) + cols - 1) / cols : 0;
+      const int vis = std::max(1, int((outH - 2 - (4 * s + fontH + 6 * s)) / (btnH2 + 4 * s)));
+      advScrollMax = std::max(0, rows - vis); advScrollPageRows = vis;
+    } else if (advEmoteOpen) {
+      EnsureAdvEmoteNames();
+      const float cellW = std::max(48.f, 56.f * s), cellH = std::max(40.f, 44.f * s);
+      const int cols = std::max(1, int(outW / cellW));
+      const int rows = cols > 0 ? (int(advEmoteNames.size()) + cols - 1) / cols : 0;
+      const int vis = std::max(1, int((outH - 2 - (4 * s + fontH + 6 * s)) / (cellH + 4 * s)));
+      advScrollMax = std::max(0, rows - vis); advScrollPageRows = vis;
+    } else {
+      const int vis = std::max(1, int(logH / std::max(1.f, fontH)));
+      advScrollMax = std::max(0, totalFiltered - vis); advScrollPageRows = vis;
+    }
+    if (advScrollPanelMode) advPanelScroll = std::clamp(advPanelScroll, 0, advScrollMax);
+    const float frac = advScrollMax > 0
+        ? (advScrollPanelMode ? std::clamp(float(advPanelScroll) / float(advScrollMax), 0.f, 1.f)
+                               : std::clamp(1.f - float(advChatScroll) / float(std::max(1, advScrollMax)), 0.f, 1.f))
+        : (advScrollPanelMode ? 0.f : 1.f);
+    const float innerH = std::max(0.f, trackH - upH - downH);
+    float thumbH = innerH;
+    if (advScrollMax > 0) thumbH = std::clamp(innerH * float(advScrollPageRows) / float(advScrollPageRows + advScrollMax), 8.f, innerH);
+    const float range = std::max(0.f, innerH - thumbH);
+    const float thumbY = trackY + upH + range * frac;
+    advScrollTrack = {trackX, trackY, sbW, trackH, 0};
+    advScrollThumb = {trackX, thumbY, sbW, thumbH, 0};
+    advScrollRangeTop = trackY + upH;
+    advScrollRangeH = range;
+    if (advUiReady && trackH > upH + downH + 8) {
+      if (!AdvDrawPiece(advVsbUp, trackX, trackY, sbW, upH))
+        canvas.Rect(trackX, trackY, sbW, upH, 0xff2a3542u);
+      if (!AdvDrawPiece(advVsbDown, trackX, trackY + trackH - downH, sbW, downH))
+        canvas.Rect(trackX, trackY + trackH - downH, sbW, downH, 0xff2a3542u);
+      const AdvUiTex* gut = LoadAdvUiTexture(advGutterFile);
+      if (gut && gut->tex)
+        AdvDrawTexRectI(gut, trackX, trackY + upH, sbW, innerH, advGutterTint, 0, 0, 1, 1);
+      else
+        canvas.Rect(trackX, trackY + upH, sbW, innerH, 0xff10161fu);
+      const float thT = AdvPieceH(advVsbThT, 4), thB = AdvPieceH(advVsbThB, 4);
+      AdvDrawPiece(advVsbThT, trackX, thumbY, sbW, thT);
+      AdvDrawPiece(advVsbThM, trackX, thumbY + thT, sbW, std::max(0.f, thumbH - thT - thB));
+      AdvDrawPiece(advVsbThB, trackX, thumbY + thumbH - thB, sbW, thB);
+      buttons.push_back({trackX, trackY, sbW, upH, 320});
+      buttons.push_back({trackX, trackY + trackH - downH, sbW, downH, 321});
+    } else if (trackH > 0) {
+      canvas.Rect(trackX, trackY, sbW, trackH, 0xff10161fu);
+      const float fbThumbH = std::min(thumbH, trackH);
+      const float fbThumbY = trackY + std::max(0.f, trackH - fbThumbH) * frac;
+      canvas.Rect(trackX, fbThumbY, sbW, fbThumbH, 0xff5a6b7eu);
+      advScrollThumb = {trackX, fbThumbY, sbW, fbThumbH, 0};
+      advScrollRangeTop = trackY;
+      advScrollRangeH = std::max(0.f, trackH - fbThumbH);
+      buttons.push_back({trackX, trackY, sbW, std::min(upH, trackH), 320});
+      buttons.push_back({trackX, trackY + trackH - std::min(downH, trackH), sbW, std::min(downH, trackH), 321});
+    }
+  }
+  // Input inner box (CW_ChatInput offsets)
+  const float inX = x + float(advInLeft) + 2;
+  const float inW = std::max(40.f, w - float(advInLeft) - 4);
+  advInputRect = {inX, inputY, inW, inH, 0};
+  // Input box fill stays transparent like CW_ChatInput (Style_Transparent).
+  // Input fill transparent (CW_ChatInput Style_Transparent).
+  if (advUiReady) AdvDrawBorder(advBorderInner, inX, inputY, inW, inH, applyOp(0xffffffffu));
+  else {
+    canvas.Rect(inX, inputY, inW, 1, applyOp(0xff3d4a59u));
+    canvas.Rect(inX, inputY + inH - 1, inW, 1, applyOp(0xff3d4a59u));
+    canvas.Rect(inX, inputY, 1, inH, applyOp(0xff3d4a59u));
+    canvas.Rect(inX + inW - 1, inputY, 1, inH, applyOp(0xff3d4a59u));
+  }
+  // Horizontal input scrolling: draw only the text window around the cursor so long
+  // input stays inside the box and the cursor is always visible while typing.
+  const float inTextMaxW = std::max(0.f, inW - 12 * s);
+  std::size_t inViewStart = 0, inViewEnd = advChatInput.size();
+  {
+    const std::size_t cur = std::min(advChatCursor, advChatInput.size());
+    std::size_t lo = 0, hi = cur;
+    while (lo < hi) {
+      const std::size_t mid = lo + (hi - lo) / 2;
+      if (canvas.Width(std::string_view(advChatInput).substr(mid, cur - mid), 0, s) <= inTextMaxW) hi = mid; else lo = mid + 1;
+    }
+    inViewStart = lo;
+    std::size_t lo2 = inViewStart, hi2 = advChatInput.size();
+    while (lo2 < hi2) {
+      const std::size_t mid = lo2 + (hi2 - lo2 + 1) / 2;
+      if (canvas.Width(std::string_view(advChatInput).substr(inViewStart, mid - inViewStart), 0, s) <= inTextMaxW) lo2 = mid; else hi2 = mid - 1;
+    }
+    inViewEnd = lo2;
+  }
+  const std::string_view inViewText = std::string_view(advChatInput).substr(inViewStart, inViewEnd - inViewStart);
+  const float inCursorX = inX + 6 * s + canvas.Width(std::string_view(advChatInput).substr(inViewStart, std::min(advChatCursor, advChatInput.size()) - inViewStart), 0, s);
+  if (!advChatInput.empty()) {
+    if (advChatSelAll)
+      canvas.Rect(inX + 5 * s, inputY + 3 * s, std::min(inTextMaxW + 2 * s, canvas.Width(inViewText, 0, s) + 2 * s), fontH + 2 * s, 0xff2a4a73u);
+    canvas.Text(inX + 6 * s, inputY + 4 * s, inViewText, 0xffffffffu, 0, s, false, false);
+  } else if (!advChatFocus) {
+    canvas.Text(inX + 6 * s, inputY + 4 * s, "Say...  (/t name msg)", 0xff66707fu, 0, s, false, false);
+  }
+  if (advChatFocus && (now % 1000) < 500) {
+    if (inCursorX < inX + inW - 2)
+      canvas.Rect(inCursorX, inputY + 3 * s, std::max(1.f, s), fontH, TextColor);
+  }
+  advResizeRect = {x + w - 16 * s, y + h - 16 * s, 16 * s, 16 * s, 0};
+  canvas.Line(advResizeRect.x + 3 * s, advResizeRect.y + advResizeRect.h - 3 * s,
+              advResizeRect.x + advResizeRect.h - 3 * s, advResizeRect.y + 3 * s, 0xff5a6b7eu, 1.5f);
+  canvas.Line(advResizeRect.x + 7 * s, advResizeRect.y + advResizeRect.h - 3 * s,
+              advResizeRect.x + advResizeRect.h - 3 * s, advResizeRect.y + 7 * s, 0xff5a6b7eu, 1.5f);
+}
+
+
 void DrawHudOverlay(IDirect3DDevice9 *device, void *render) {
   TickInstanceGate();
   if (!InGame() || !device)
@@ -4842,6 +6199,8 @@ void DrawHudOverlay(IDirect3DDevice9 *device, void *render) {
   if (cfg.minimap)
     DrawMinimap(player, viewport);
   DrawExpBar(viewport);
+  if (cfg.advChat)
+    DrawAdvChatWindow(viewport);
   if (menu)
     DrawMenu(viewport);
   canvas.Flush();
@@ -4909,6 +6268,12 @@ bool ConsentEligible(const std::string& name);
 void HudChatText(const char* text, int chatColor) {
   if(!text)return;
   Guard guard;
+  {
+    std::string stamped = HudTimestampedText(HudClassTagText(text).c_str());
+    advChatLines.push_back({stamped, ClassifyAdvChannel(std::string_view(text))});
+    if (advChatStick) advChatScroll = 0; else advChatScroll++; // follow bottom only when already at bottom; keep scrolled-up place otherwise
+    if (advChatLines.size() > 1000) advChatLines.erase(advChatLines.begin(), advChatLines.begin() + (advChatLines.size() - 1000));
+  }
   const std::string_view line=text;
   const auto sender=hud::ParseTellSender(line);
   if(!sender.empty())RecordTell(sender);
@@ -5463,6 +6828,80 @@ bool HandleHudCommand(std::string_view text, std::string &reply) {
       if(args.empty()||args[0]=="status"){reply=std::string("Class tags in chat ")+(cfg.classChatColors?"on":"off");return true;}
       if(ParseBoolArg(args[0],cfg.classChatColors,value)){cfg.classChatColors=value;Save();reply=std::string("Class tags in chat ")+(value?"on":"off");return true;}
       reply="Usage: /gusto classchatcolors [on|off|toggle|status]";
+      return true;
+    }
+    if(root&&sub=="chatwindow"){
+      Guard guard;bool value=false;auto args=rest(2);
+      if(args.empty()||args[0]=="status"){reply=std::string("Advanced chat window ")+(cfg.advChat?"on":"off");return true;}
+      if(ParseBoolArg(args[0],cfg.advChat,value)){cfg.advChat=value;if(value)advChatScroll=0;Save();reply=std::string("Advanced chat window ")+(value?"on":"off");return true;}
+      reply="Usage: /gusto chatwindow [on|off|toggle|status]";
+      return true;
+    }
+    if(root&&sub=="sounds"){
+      Guard guard;auto args=rest(2);
+      EnsureAdvSoundsLoaded();
+      advSoundOpen=true; advSoundPage=0; advPanelScroll=0; // also open the soundboard panel (page 1) in adv chat
+      std::string filter;
+      int page=1;
+      if(!args.empty()){
+        std::string joined;
+        for(const auto& a:args)joined+=a;
+        bool numeric=!joined.empty();
+        for(char c:joined)if(c<'0'||c>'9')numeric=false;
+        if(numeric)page=std::max(1,std::atoi(joined.c_str()));
+        else filter=AdvNormStem(joined);
+      }
+      std::vector<std::string> names;
+      for(const auto& f:advSoundFiles){
+        const size_t dot=f.rfind('.');
+        std::string stem=dot==std::string::npos?f:f.substr(0,dot);
+        if(!filter.empty()&&AdvNormStem(stem).find(filter)==std::string::npos)continue;
+        names.push_back(f); // full filename: renders as a clickable play-button link in adv chat
+      }
+      const int perPage=12;
+      const int pages=std::max(1,(int(names.size())+perPage-1)/perPage);
+      page=std::min(page,pages);
+      reply="Sounds ("+std::to_string(names.size())+") page "+std::to_string(page)+"/"+std::to_string(pages)+": ";
+      for(int i=(page-1)*perPage;i<std::min((int)names.size(),page*perPage);++i){
+        if(i>(page-1)*perPage)reply+=", ";
+        reply+=names[size_t(i)];
+      }
+      if(names.empty())reply+="none";
+      if(pages>1)reply+=" | /gusto sounds <page>";
+      return true;
+    }
+    if(root&&(sub=="emoticons"||sub=="emotes")){
+      Guard guard;auto args=rest(2);
+      EnsureEmoticonsLoaded();
+      std::vector<std::string> all;
+      all.reserve(bubbleEmoticons.size());
+      for(const auto& kv:bubbleEmoticons)all.push_back(kv.first);
+      std::sort(all.begin(),all.end());
+      std::string filter;
+      int page=1;
+      if(!args.empty()){
+        std::string joined;
+        for(const auto& a:args)joined+=a;
+        bool numeric=!joined.empty();
+        for(char c:joined)if(c<'0'||c>'9')numeric=false;
+        if(numeric)page=std::max(1,std::atoi(joined.c_str()));
+        else filter=AdvNormStem(joined);
+      }
+      std::vector<std::string> names;
+      for(const auto& n:all){
+        if(!filter.empty()&&AdvNormStem(n).find(filter)==std::string::npos)continue;
+        names.push_back(":"+n+":"); // :name: tokens render as emoticon images in adv chat
+      }
+      const int perPage=20;
+      const int pages=std::max(1,(int(names.size())+perPage-1)/perPage);
+      page=std::min(page,pages);
+      reply="Emoticons ("+std::to_string(names.size())+") page "+std::to_string(page)+"/"+std::to_string(pages)+": ";
+      for(int i=(page-1)*perPage;i<std::min((int)names.size(),page*perPage);++i){
+        if(i>(page-1)*perPage)reply+=" ";
+        reply+=names[size_t(i)];
+      }
+      if(names.empty())reply+="none";
+      if(pages>1)reply+=" | /gusto emoticons <page>";
       return true;
     }
     if(root&&(sub=="tellsound"||sub=="invitesound")){
