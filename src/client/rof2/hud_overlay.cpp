@@ -149,6 +149,7 @@ struct Settings {
   bool selfClickThru=false,playerClickThru=false,leftClickCon=false,dampenLev=false; // Zeal camera_mods
   bool toggleOverheadView=true,toggleZealView=true,toggleFree1View=true,toggleFree2View=true; int panDelay=0; // Zeal toggle-cam slots + pan
   bool recastTimers=false,recastLeftAlign=false,buffClickThru=false; // Zeal ui_buff
+  bool zealInput=true; // Zeal UseZealInput (native chat box enhancements)
 } cfg;
 hud::MinimapGesture mapGesture;
 bool menu = false, fullMap = false, dragging = false, dragMoved = false,
@@ -474,7 +475,7 @@ void Save() {
   put(L"Y", cfg.y);
   put(L"Scale", cfg.scale);
   put(L"Smoothing", cfg.smoothing);
-  put(L"Fov", cfg.fov); put(L"SensX",cfg.sensX); put(L"SensY",cfg.sensY); put(L"Sens3X",cfg.sens3X); put(L"Sens3Y",cfg.sens3Y); put(L"OldSens",cfg.useOldSens); put(L"CamLock",cfg.camLock); put(L"SelfClickThru",cfg.selfClickThru); put(L"PlayerClickThru",cfg.playerClickThru); put(L"LeftClickCon",cfg.leftClickCon); put(L"DampenLev",cfg.dampenLev); put(L"ToggleOverheadView",cfg.toggleOverheadView); put(L"ToggleZealView",cfg.toggleZealView); put(L"ToggleFree1View",cfg.toggleFree1View); put(L"ToggleFree2View",cfg.toggleFree2View); put(L"PanDelay",cfg.panDelay); put(L"RecastTimers",cfg.recastTimers); put(L"RecastTimersLeftAlign",cfg.recastLeftAlign); put(L"BuffClickThru",cfg.buffClickThru);
+  put(L"Fov", cfg.fov); put(L"SensX",cfg.sensX); put(L"SensY",cfg.sensY); put(L"Sens3X",cfg.sens3X); put(L"Sens3Y",cfg.sens3Y); put(L"OldSens",cfg.useOldSens); put(L"CamLock",cfg.camLock); put(L"SelfClickThru",cfg.selfClickThru); put(L"PlayerClickThru",cfg.playerClickThru); put(L"LeftClickCon",cfg.leftClickCon); put(L"DampenLev",cfg.dampenLev); put(L"ToggleOverheadView",cfg.toggleOverheadView); put(L"ToggleZealView",cfg.toggleZealView); put(L"ToggleFree1View",cfg.toggleFree1View); put(L"ToggleFree2View",cfg.toggleFree2View); put(L"PanDelay",cfg.panDelay); put(L"RecastTimers",cfg.recastTimers); put(L"RecastTimersLeftAlign",cfg.recastLeftAlign); put(L"BuffClickThru",cfg.buffClickThru); put(L"ZealInput",cfg.zealInput);
   put(L"MaxZoom", cfg.maxZoom);
   section.push_back(L'\0');
   if (!WritePrivateProfileSectionW(L"GustoHUD",section.c_str(),settingsPath.c_str()))
@@ -713,7 +714,7 @@ void Load() {
   cfg.leftClickCon=get(L"LeftClickCon",0)!=0; cfg.dampenLev=get(L"DampenLev",0)!=0; cfg.toggleOverheadView=get(L"ToggleOverheadView",1)!=0; cfg.toggleZealView=get(L"ToggleZealView",1)!=0;
   cfg.toggleFree1View=get(L"ToggleFree1View",1)!=0; cfg.toggleFree2View=get(L"ToggleFree2View",1)!=0;
   cfg.panDelay=std::clamp(get(L"PanDelay",0),0,5000); cfg.recastTimers=get(L"RecastTimers",0)!=0; cfg.recastLeftAlign=get(L"RecastTimersLeftAlign",0)!=0;
-  cfg.buffClickThru=get(L"BuffClickThru",0)!=0;
+  cfg.buffClickThru=get(L"BuffClickThru",0)!=0; cfg.zealInput=get(L"ZealInput",1)!=0;
 }
 void UpdateZoom() {
   // Quarm/Zeal has no RoF2 max-zoom constant to patch: Zeal clamps zoom
@@ -1615,6 +1616,7 @@ void Action(int a) {
   case 270: cfg.recastTimers=!cfg.recastTimers; break;
   case 271: cfg.recastLeftAlign=!cfg.recastLeftAlign; break;
   case 272: cfg.buffClickThru=!cfg.buffClickThru; break;
+  case 273: cfg.zealInput=!cfg.zealInput; break;
   case 185: cfg.buffTimers=!cfg.buffTimers;break;
   case 186: cfg.tickBar=!cfg.tickBar;break;
   case 178: cfg.mapWindowed=!cfg.mapWindowed;break;
@@ -3412,6 +3414,7 @@ void DrawMenu(const D3DVIEWPORT8 &view) {
     row("Dark chat window (no UI skin)",cfg.advChatCharcoal,228);
     row("Gusto Chat filters native Main Chat",cfg.mainChatFiltersOff,229);
     row("Crosstalk relay chat (/ct)",cfg.crosstalk,230);
+    row("Zeal native chat input",cfg.zealInput,273);
     adjust("Adv chat opacity: "+std::to_string(int(cfg.advChatOpacity*100.f))+"%",322,323);
     adjust("Adv chat emoticons: "+std::to_string(int(cfg.advChatEmoticonScale*100.f))+"%",324,325);
     header("Sounds");
@@ -6062,6 +6065,344 @@ bool SwapZealVTableSlot(std::uintptr_t va,void* ours,void** origOut){
   if(origOut)*origOut=orig;
   return true;
 }
+// Zeal chat.cpp native EditWnd input: tab completion (tell targets +
+// commands), caret/home/end/link-aware movement, clipboard cut/copy/paste.
+using EditWndKeyFn=int(__fastcall*)(void*,int,unsigned int,int,char);
+EditWndKeyFn originalEditWndKey=nullptr;
+struct ZealCxStrView{void* data=nullptr;};
+void* ZealEditRep(void* edit){void* r=nullptr;if(edit)Read(edit,0x110,r);return r;}
+std::string ZealEditText(void* edit){
+  void* rep=ZealEditRep(edit);if(!rep)return {};
+  char buf[1024]{};Read(rep,0x10,buf);return std::string(buf);
+}
+int ZealEditInputLength(void* edit){
+  void* rep=ZealEditRep(edit);if(!rep)return 0;
+  unsigned len=0;Read(rep,0x08,len);
+  unsigned links=0;Read(edit,0x204,links);
+  return int(len)-int(links)*9;
+}
+unsigned ZealEditCaret(void* edit,std::size_t off){unsigned v=0;if(edit)Read(edit,off,v);return v;}
+void ZealEditSetCaret(void* edit,std::size_t off,unsigned v){
+  SIZE_T w=0;WriteProcessMemory(GetCurrentProcess(),static_cast<BYTE*>(edit)+off,&v,4,&w);
+}
+bool ZealKeyMod(int off){int v=0;const auto a=VA(0x799738,4);return a&&Read(reinterpret_cast<void*>(a+off),0,v)&&v!=0;} // KeyMods Shift+0 Ctrl+4 Alt+8
+void ZealCxAssure(void* cxstr,int len,int enc){
+  using Fn=void(__thiscall*)(void*,int,int);
+  static Fn fn=nullptr;static bool tried=false;
+  if(!tried){tried=true;fn=reinterpret_cast<Fn>(VA(0x575a60,5));}
+  if(fn)fn(cxstr,len,enc);
+}
+void ZealCxSetText(void* cxstr,const char* text){ZealCxSet(cxstr,text);}
+void ZealEditSetText(void* edit,const std::string& text){
+  ZealCxSetText(static_cast<BYTE*>(edit)+0x110,text.c_str());
+  const unsigned len=unsigned(text.size());
+  ZealEditSetCaret(edit,0x100,len);ZealEditSetCaret(edit,0x104,len);
+}
+void ZealEditReplaceSelection(void* edit,const char* text,bool filter){
+  using CtorFn=void(__thiscall*)(ZealCxStrView*,const char*);
+  using ReplaceFn=void(__thiscall*)(const void*,ZealCxStrView,int);
+  static CtorFn ctor=nullptr;static ReplaceFn replace=nullptr;static bool tried=false;
+  if(!tried){tried=true;ctor=reinterpret_cast<CtorFn>(VA(0x575f30,5));replace=reinterpret_cast<ReplaceFn>(VA(0x5a3f00,5));}
+  if(!ctor||!replace)return;
+  ZealCxStrView tmp{};ctor(&tmp,text);
+  replace(edit,tmp,filter?1:0);
+}
+enum class ZealCaretDir{none,left,right};
+void ZealMoveCaret(void* edit,ZealCaretDir dir){
+  static ZealCaretDir highlightDir=dir;
+  const bool shift=ZealKeyMod(0);
+  if(shift&&ZealEditCaret(edit,0x104)==ZealEditCaret(edit,0x100))
+    highlightDir=dir;
+  else if(!shift)
+    highlightDir=ZealCaretDir::none;
+  std::size_t caretOff=0x104; // Caret_End
+  int moveIndex=0;
+  if(dir==ZealCaretDir::left){
+    caretOff=0x100;
+    if(highlightDir==ZealCaretDir::right&&shift)caretOff=0x104;
+    moveIndex=int(ZealEditCaret(edit,caretOff))-1;
+    if(moveIndex<0)moveIndex=0;
+  }else{
+    caretOff=0x104;
+    if(highlightDir==ZealCaretDir::left&&shift)caretOff=0x100;
+    moveIndex=int(ZealEditCaret(edit,caretOff))+1;
+    const int len=ZealEditInputLength(edit);
+    if(moveIndex>len)moveIndex=len;
+  }
+  unsigned links=0;Read(edit,0x204,links);
+  for(unsigned i=0;i<links&&i<10;++i){
+    unsigned ls=0,le=0;Read(edit,0x114+i*4,ls);Read(edit,0x13C+i*4,le);
+    if((dir==ZealCaretDir::left&&int(le)-1==moveIndex)||
+       (dir==ZealCaretDir::right&&int(ls)+1==moveIndex)){
+      moveIndex=dir==ZealCaretDir::left?int(ls):int(le);
+      break;
+    }
+  }
+  ZealEditSetCaret(edit,caretOff,unsigned(moveIndex));
+  if(dir==ZealCaretDir::left){
+    if(!shift)ZealEditSetCaret(edit,0x104,unsigned(moveIndex));
+  }else{
+    if(!shift)ZealEditSetCaret(edit,0x100,unsigned(moveIndex));
+  }
+}
+std::string ZealReadClipboard(){
+  std::string text;
+  if(OpenClipboard(nullptr)){
+    HANDLE hData=GetClipboardData(CF_TEXT);
+    if(hData){
+      char* psz=static_cast<char*>(GlobalLock(hData));
+      if(psz){text=psz;GlobalUnlock(hData);}
+    }
+    CloseClipboard();
+  }
+  return text;
+}
+void ZealSetClipboard(const std::string& text){
+  if(OpenClipboard(nullptr)){
+    EmptyClipboard();
+    HGLOBAL mem=GlobalAlloc(GMEM_MOVEABLE,text.length()+1);
+    if(mem){
+      char* buffer=static_cast<char*>(GlobalLock(mem));
+      if(buffer){
+        std::memcpy(buffer,text.c_str(),text.length());
+        buffer[text.length()]='\0';
+        GlobalUnlock(mem);
+        SetClipboardData(CF_TEXT,mem);
+      }
+    }
+    CloseClipboard();
+  }
+}
+bool ZealStartsWithCi(const std::string& s,const std::string& prefix){
+  if(s.size()<prefix.size())return false;
+  for(std::size_t i=0;i<prefix.size();++i)
+    if(std::tolower(static_cast<unsigned char>(s[i]))!=std::tolower(static_cast<unsigned char>(prefix[i])))return false;
+  return true;
+}
+std::vector<std::string> ZealTellListMatches(const std::string& start){
+  std::vector<std::string> result;
+  const auto base=VA(0x7ce45c,31*64);
+  if(!base)return result;
+  for(int i=0;i<31;++i){
+    char buf[64]{};
+    if(!Read(reinterpret_cast<void*>(base+std::size_t(i)*64),0,buf))break;
+    if(!buf[0])break;
+    std::string name(buf);
+    if(start.empty()||ZealStartsWithCi(name,start))result.push_back(name);
+  }
+  return result;
+}
+std::vector<std::string> ZealAllTellMatches(const std::string& start){
+  auto matches=ZealTellListMatches(start);
+  if(const std::uintptr_t raid=VA(0x7914d0,0x3ad0)){
+    int count=0;Read(reinterpret_cast<void*>(raid),0x3acc,count);
+    count=std::clamp(count,0,72);
+    for(int i=0;i<count;++i){
+      char buf[64]{};Read(reinterpret_cast<void*>(raid),0x48+std::size_t(i)*0xD0,buf);
+      std::string name(buf);
+      if(!name.empty()&&ZealStartsWithCi(name,start)&&
+         std::find(matches.begin(),matches.end(),name)==matches.end())
+        matches.push_back(name);
+    }
+  }
+  std::string selfName;
+  for(const auto& e:hudSpawns)if(e.id==localId){selfName=e.name;break;}
+  for(const auto& e:hudSpawns){
+    if(e.type!=0||e.id==localId)continue;
+    std::string name(e.name);
+    if((start.empty()||ZealStartsWithCi(name,start))&&
+       std::find(matches.begin(),matches.end(),name)==matches.end())
+      matches.push_back(name);
+  }
+  if(!selfName.empty())std::erase(matches,selfName);
+  return matches;
+}
+std::vector<std::string> ZealCommandMatches(const std::string& prefix){
+  std::vector<std::string> result;
+  const auto base=VA(0x609af8,0x116*20);
+  if(base){
+    for(int i=0;i<0x116;++i){
+      const auto entry=base+std::size_t(i)*20;
+      const char* loc=nullptr;const char* nm=nullptr;
+      Read(reinterpret_cast<void*>(entry),4,nm);
+      Read(reinterpret_cast<void*>(entry),8,loc);
+      auto readStr=[](const char* p){std::string s;if(p){char b[64]{};SIZE_T got=0;ReadProcessMemory(GetCurrentProcess(),p,b,sizeof(b)-1,&got);s=b;}return s;};
+      const std::string localized=readStr(loc),name=readStr(nm);
+      if(!localized.empty()&&ZealStartsWithCi(localized,prefix))result.push_back(localized);
+      if(!name.empty()&&ZealStartsWithCi(name,prefix)&&(localized.empty()||name!=localized))result.push_back(name);
+    }
+  }
+  static const char* kGustoCommands[]={"/gusto","/assistbar","/raidbars","/targetring","/timestamp","/triggers","/abbreviatedchat","/classchatcolors","/ct","/tag","/pipe","/pipedelay","/pipeverbose","/pipespells","/pipeconsider","/camera","/map","/minimap","/fcd","/drag","/sit","/autoaaswitch","/buffpos","/helptarget","/resetexp","/targetprevious","/tellconsent","/replyconsent","/consentclerics","/consentmonks","/consentrogues"};
+  for(const char* c:kGustoCommands)
+    if(ZealStartsWithCi(c,prefix)&&std::find(result.begin(),result.end(),c)==result.end())result.push_back(c);
+  return result;
+}
+std::string ZealCommonPrefix(const std::vector<std::string>& strs){
+  if(strs.empty())return {};
+  std::string prefix=strs[0];
+  for(std::size_t i=1;i<strs.size();++i){
+    while(!ZealStartsWithCi(strs[i],prefix)){
+      if(prefix.empty())return {};
+      prefix.pop_back();
+    }
+  }
+  return prefix;
+}
+bool ZealTellTabCompletion(void* edit,int modifier,std::vector<std::string>& matches){
+  if(!matches.empty()&&matches.front().starts_with("/"))return false;
+  const std::string text=ZealEditText(edit);
+  static const char* prefixes[]={"/tell","/t","/consent"};
+  for(const char* prefix:prefixes){
+    const std::string withSpace=std::string(prefix)+" ";
+    if(text!=prefix&&!text.starts_with(withSpace))continue;
+    if(matches.empty()){
+      std::string target;
+      if(text.starts_with(withSpace)&&text.size()>withSpace.size()&&text.find(' ',withSpace.size())==std::string::npos)
+        target=text.substr(withSpace.size());
+      if(!target.empty()){
+        matches=ZealAllTellMatches(target);
+        if(matches.size()>1){
+          InjectLocalChatLine("Possible matches:",273);
+          for(const auto& m:matches)InjectLocalChatLine(("  "+m).c_str(),273);
+        }else if(matches.empty())
+          InjectLocalChatLine(("No matching targets found for "+target).c_str(),273);
+      }
+      if(matches.empty()){
+        matches=ZealTellListMatches("");
+      }else{
+        for(const auto& name:ZealTellListMatches(""))
+          if(std::find(matches.begin(),matches.end(),name)==matches.end())matches.push_back(name);
+      }
+      if(matches.size()>1&&!matches.empty()){
+        // Zeal rotates when the fragment already equals the first match.
+        std::string frag;
+        if(text.starts_with(withSpace)&&text.size()>withSpace.size())frag=text.substr(withSpace.size());
+        if(frag==matches.front())std::rotate(matches.begin(),matches.begin()+1,matches.end());
+      }
+    }else if(matches.size()>1){
+      if(modifier==0)std::rotate(matches.begin(),matches.begin()+1,matches.end());
+      else std::rotate(matches.rbegin(),matches.rbegin()+1,matches.rend());
+    }
+    if(matches.empty()){
+      InjectLocalChatLine("Tab cycle list empty",273);
+    }else{
+      const char* endSpace=std::strcmp(prefix,"/consent")? " ":"";
+      ZealEditSetText(edit,withSpace+matches.front()+endSpace);
+    }
+    return true;
+  }
+  return false;
+}
+bool ZealCommandTabCompletion(void* edit,int modifier,std::vector<std::string>& matches){
+  const std::string text=ZealEditText(edit);
+  if(text.size()<2||text[0]!='/'||text.find(' ')!=std::string::npos)return false;
+  std::string prefix;
+  if(matches.empty()){
+    matches=ZealCommandMatches(text);
+    if(matches.size()>1){
+      InjectLocalChatLine("Possible matches:",273);
+      for(const auto& m:matches)InjectLocalChatLine(("  "+m).c_str(),273);
+      prefix=ZealCommonPrefix(matches);
+    }
+  }else if(matches.size()>1&&text==matches.front()){
+    if(modifier==0)std::rotate(matches.begin(),matches.begin()+1,matches.end());
+    else std::rotate(matches.rbegin(),matches.rbegin()+1,matches.rend());
+  }
+  if(matches.empty()){
+    InjectLocalChatLine("No matches",273);
+  }else{
+    ZealEditSetText(edit,prefix.empty()?matches.front():prefix);
+  }
+  return !matches.empty();
+}
+bool ZealCheckTabCompletion(void* edit,unsigned key,int modifier,char keydown){
+  static std::vector<std::string> matches;
+  void* rep=ZealEditRep(edit);
+  unsigned len=0;if(rep)Read(rep,0x08,len);
+  unsigned links=0;if(edit)Read(edit,0x204,links);
+  const bool notTab=(key!=0xf||!keydown||(modifier!=0&&modifier!=1));
+  if(notTab||!rep||links||len<2){
+    if(keydown&&key!=0x2a&&key!=0x36)matches.clear();
+    return false;
+  }
+  if(ZealTellTabCompletion(edit,modifier,matches))return true;
+  if(ZealCommandTabCompletion(edit,modifier,matches))return true;
+  matches.clear();
+  return false;
+}
+int __fastcall EditWndKeyHook(void* edit,int u,unsigned int key,int modifier,char keydown){
+  bool zealOn=false;
+  {Guard guard;zealOn=cfg.zealInput;}
+  if(!zealOn)return originalEditWndKey?originalEditWndKey(edit,u,key,modifier,keydown):0;
+  if(ZealCheckTabCompletion(edit,key,modifier,keydown))return 0;
+  if(keydown){
+    if(!ZealEditRep(edit))ZealCxAssure(static_cast<BYTE*>(edit)+0x110,32,0);
+    switch(key){
+      case 0x01: { // escape: focus parent
+        void* parent=nullptr;Read(edit,0x1C,parent);
+        void* mgr=nullptr;const auto ma=VA(0x809db4,sizeof(void*));
+        if(ma)Read(reinterpret_cast<void*>(ma),0,mgr);
+        if(mgr&&parent){SIZE_T w=0;WriteProcessMemory(GetCurrentProcess(),static_cast<BYTE*>(mgr)+0x30,&parent,sizeof(parent),&w);}
+        return 0;
+      }
+      case 0xC7: // home
+        ZealEditSetCaret(edit,0x100,0);
+        if(!ZealKeyMod(0))ZealEditSetCaret(edit,0x104,0);
+        return 0;
+      case 0xCF: // end
+        ZealEditSetCaret(edit,0x104,unsigned(ZealEditInputLength(edit)));
+        if(!ZealKeyMod(0))ZealEditSetCaret(edit,0x100,ZealEditCaret(edit,0x104));
+        return 0;
+      case 0xCB: ZealMoveCaret(edit,ZealCaretDir::left); return 0;
+      case 0xCD: ZealMoveCaret(edit,ZealCaretDir::right); return 0;
+      default: break;
+    }
+    if(ZealKeyMod(4)){ // ctrl
+      switch(key){
+        case 0x2F: { // v paste
+          std::string temp=ZealReadClipboard();
+          temp.erase(std::remove_if(temp.begin(),temp.end(),[](char c){return c=='\n'||c=='\r';}),temp.end());
+          int linksInPaste=int(std::count(temp.begin(),temp.end(),'\x12'));
+          if(linksInPaste>0)linksInPaste/=2;
+          unsigned links=0;Read(edit,0x204,links);
+          if(int(links)+linksInPaste<10){
+            ZealCxAssure(static_cast<BYTE*>(edit)+0x110,int(temp.length())+ZealEditInputLength(edit)+1,0);
+            ZealEditReplaceSelection(edit,temp.c_str(),false);
+          }else{
+            InjectLocalChatLine("<c \"#FF0000\">Too many item links to paste</c>",273);
+          }
+          return 0;
+        }
+        case 0x1E: // a select all
+          ZealEditSetCaret(edit,0x100,0);
+          ZealEditSetCaret(edit,0x104,unsigned(ZealEditInputLength(edit)));
+          return 0;
+        case 0x2D: // x cut
+        case 0x2E: { // c copy
+          const unsigned cs=ZealEditCaret(edit,0x100),ce=ZealEditCaret(edit,0x104);
+          if(ce>cs){
+            unsigned links=0;Read(edit,0x204,links);
+            int highlightedLinks=0,linksPrior=0;
+            for(unsigned i=0;i<links&&i<10;++i){
+              unsigned ls=0,le=0;Read(edit,0x114+i*4,ls);Read(edit,0x13C+i*4,le);
+              if(int(ls)<int(cs))linksPrior++;
+              if(int(le)<=int(ce)&&int(ls)>=int(cs))highlightedLinks++;
+            }
+            const int start=int(cs)+linksPrior*9;
+            const int end=int(ce)+linksPrior*9;
+            const std::string full=ZealEditText(edit);
+            const int take=std::max(0,end-start+highlightedLinks*9);
+            ZealSetClipboard(full.substr(std::size_t(std::max(0,start)),std::size_t(take)));
+          }
+          if(key==0x2D)ZealEditReplaceSelection(edit,"",false);
+          return 0;
+        }
+        default: break;
+      }
+    }
+  }
+  return originalEditWndKey?originalEditWndKey(edit,u,key,modifier,keydown):0;
+}
 void __fastcall CameraHook(void *camera, void *) {
   // With camera enhancements off (and no owned FOV to restore) the hook
   // only needs to call through; skip its per-frame memory reads.
@@ -6311,6 +6652,14 @@ bool InstallHudHooks(HMODULE module, const ValidatedClient &validation) {
       InstallDetour(game, token, 0x51fd83, actualMount, sizeof(actualMount),
                     reinterpret_cast<void*>(&MountEQPlayerHook),
                     reinterpret_cast<void**>(&originalMountEQPlayer));
+  { // Zeal EditWndHandleKey (0x5A3010): native chat input enhancements
+    BYTE actualKey[5]{};
+    const auto addr8 = ResolvePreferredVA(module, 0x5a3010, sizeof(actualKey));
+    if (addr8 && Read(reinterpret_cast<void*>(addr8), 0, actualKey))
+      InstallDetour(game, token, 0x5a3010, actualKey, sizeof(actualKey),
+                    reinterpret_cast<void*>(&EditWndKeyHook),
+                    reinterpret_cast<void**>(&originalEditWndKey));
+  }
   { // Zeal ui_buff: buff refresh/postdraw + cast-window recast tooltips (detours, whole-instruction prologues)
     BYTE b6[6]{},b7[7]{};
     if (const auto a = ResolvePreferredVA(module, 0x409334, sizeof(b6)); a && Read(reinterpret_cast<void*>(a), 0, b6))

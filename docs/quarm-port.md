@@ -56,8 +56,6 @@ buff click-through (`ui_buff.cpp`).
 
 Not yet Zeal-aligned (backlog, in rough priority order):
 
-- Native chat-box enhancements (Zeal `chat.cpp` input handling:
-  tab-completion/clipboard in the native box); Gusto Chat input works.
 
 - Assist-bar rendering uses Gusto's canvas (Zeal uses bitmap sprite
   fonts); inference/request machinery follows `assist_target.cpp`.
