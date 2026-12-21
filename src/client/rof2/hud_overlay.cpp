@@ -393,7 +393,7 @@ void Save() {
   put(L"AdvChatW",int(cfg.advChatW)); put(L"AdvChatH",int(cfg.advChatH)); put(L"AdvChatFilters",int(cfg.advChatFilters));
   put(L"AdvChatOpacity",cfg.advChatOpacity); put(L"AdvChatEmoticonScale",cfg.advChatEmoticonScale);
   put(L"AdvChatCharcoal",cfg.advChatCharcoal);
-  put(L"MainChatFiltersOff",cfg.mainChatFiltersOff);
+  put(L"MainChatTabFilter",cfg.mainChatFiltersOff); // new key: legacy MainChatFiltersOff=0 saves must not disable per-tab filtering
   put(L"MainChatOrigValid",cfg.mainChatOrigValid);
   for (int i = 0; i < 57; ++i) {
     const std::wstring key = L"MainChatMap" + std::to_wstring(i);
@@ -579,7 +579,7 @@ void Load() {
   cfg.advChatOpacity=number(L"AdvChatOpacity",1.f,.2f,1.f);
   cfg.advChatEmoticonScale=number(L"AdvChatEmoticonScale",6.f,.25f,10.f);
   cfg.advChatCharcoal=get(L"AdvChatCharcoal",0)!=0;
-  cfg.mainChatFiltersOff=get(L"MainChatFiltersOff",1)!=0; // default on (per-tab filtering)
+  cfg.mainChatFiltersOff=get(L"MainChatTabFilter",1)!=0; // default on (per-tab filtering)
   cfg.mainChatOrigValid=get(L"MainChatOrigValid",0)!=0;
   for (int i = 0; i < 57; ++i) {
     const std::wstring key = L"MainChatMap" + std::to_wstring(i);
