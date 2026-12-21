@@ -3693,23 +3693,19 @@ RingTexEntry* LoadRingTexture(const std::string& name){
         }
       }
       IDirect3DTexture8* tex=nullptr;
-      HRESULT createHr=device->CreateTexture(pw,ph,1,0,D3DFMT_A8R8G8B8,D3DPOOL_DEFAULT,&tex);
+      // D3D8: no UpdateSurface/autogen-mips on this wrapper; upload into a
+      // MANAGED texture directly (the path bubble/emoticon textures use).
+      HRESULT createHr=device->CreateTexture(pw,ph,1,0,D3DFMT_A8R8G8B8,D3DPOOL_MANAGED,&tex);
       bool uploadOk=false;
       if(SUCCEEDED(createHr)){
-        // D3D8 has no UpdateSurface/autogen-mips here: lock the DEFAULT
-        // level directly (one-time upload) and use a single mip level.
-        IDirect3DSurface8* dstSurf=nullptr;tex->GetSurfaceLevel(0,&dstSurf);
-        if(dstSurf){
-          D3DLOCKED_RECT locked{};
-          if(SUCCEEDED(dstSurf->LockRect(&locked,nullptr,0))){
-            auto* rows=static_cast<std::uint32_t*>(locked.pBits);
-            const size_t pitch=locked.Pitch/sizeof(std::uint32_t);
-            for(std::uint32_t y=0;y<ph;++y)
-              std::copy(padded.begin()+std::ptrdiff_t(y*pw),padded.begin()+std::ptrdiff_t((y+1)*pw),rows+y*pitch);
-            dstSurf->UnlockRect();
-            uploadOk=true;
-          }
-          dstSurf->Release();
+        D3DLOCKED_RECT locked{};
+        if(SUCCEEDED(tex->LockRect(0,&locked,nullptr,0))){
+          auto* rows=static_cast<std::uint32_t*>(locked.pBits);
+          const size_t pitch=locked.Pitch/sizeof(std::uint32_t);
+          for(std::uint32_t y=0;y<ph;++y)
+            std::copy(padded.begin()+std::ptrdiff_t(y*pw),padded.begin()+std::ptrdiff_t((y+1)*pw),rows+y*pitch);
+          tex->UnlockRect(0);
+          uploadOk=true;
         }
         if(uploadOk)entry={tex,float(w)/float(pw),float(h)/float(ph),device};
         else tex->Release();
@@ -3781,7 +3777,15 @@ void DrawTargetRing(void* render,const D3DVIEWPORT8& view,const PlayerSnapshot& 
   // Ground the ring at the target's feet. RoF2 actor origins sit at
   // model-center height (live-confirmed: the ring floated at the waist),
   // so drop half the model height from the actor origin.
-  float groundZ=actorFields.position.z; // Quarm ViewActor position is already at the feet
+  float groundZ=actorFields.position.z;
+  if(found->height>0&&found->height<200)
+    groundZ-=found->height*.5f; // Entity origin is model-center; drop to feet
+  { // Zeal grounds its ring at ActorInfo.Z (terrain height under the actor)
+    void* actorInfo=nullptr;
+    float terrainZ=0;
+    if(Read(found->object,0x84,actorInfo)&&actorInfo&&Read(actorInfo,0x48,terrainZ)&&std::isfinite(terrainZ))
+      groundZ=terrainZ;
+  }
   const float cz=groundZ;
   auto proj=[&](float radius,float ang,float z,float& x,float& y,float& d,float& rhw){
     const Point p{actorFields.position.x+std::cos(ang)*radius,
