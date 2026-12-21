@@ -31,7 +31,7 @@ class NamedPipeServer {
  std::size_t Drops() const{return drops;}
  ~NamedPipeServer(){Stop();}
 };
-struct PipeOptions {bool enabled=true,verbose=false;int delay=100;bool zealAlias=false;int spells=0;bool consider=false;};
+struct PipeOptions {bool enabled=true,verbose=false;int delay=100;bool zealAlias=false;int spells=0;bool consider=false;bool showTargetSpawnId=false,showTargetDistance=false;};
 bool InitializePipes(HMODULE,const ValidatedClient&);
 PipeOptions GetPipeOptions();
 void SetPipeOptions(PipeOptions);

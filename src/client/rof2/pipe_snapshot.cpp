@@ -220,6 +220,36 @@ std::optional<std::pair<std::string,std::string>> ZealNativeLabelGauges(){
    const bool has=tgt&&Read(tgt,0xa8,tt);
    if(!has||tt>1)text="";emit=true;
   }
+  if(id==28&&(options.showTargetSpawnId||options.showTargetDistance)){
+   const auto* st=GetClientState();void* tgt=st?st->GetTarget():nullptr;
+   if(tgt){
+    int dist=0;bool showDist=false;
+    if(options.showTargetDistance){
+     void* selfEnt=st->GetLocalPlayer();
+     float sx=0,sy=0,tx=0,ty=0;
+     if(selfEnt&&Read(selfEnt,0x48,sx)&&Read(selfEnt,0x4c,sy)&&Read(tgt,0x48,tx)&&Read(tgt,0x4c,ty)){
+      dist=int(std::hypot(tx-sx,ty-sy));if(dist>=250)dist=0;showDist=dist>0;
+     }
+    }
+    if(options.showTargetSpawnId||showDist){
+     std::uint16_t sid=0;Read(tgt,0x94,sid);
+     const std::string nm=Name(tgt,0x01);
+     char buf[256];
+     if(options.showTargetSpawnId&&showDist)std::snprintf(buf,sizeof(buf),"%s (%d, %d)",nm.c_str(),int(sid),dist);
+     else if(options.showTargetSpawnId)std::snprintf(buf,sizeof(buf),"%s (%d)",nm.c_str(),int(sid));
+     else std::snprintf(buf,sizeof(buf),"%s (%d)",nm.c_str(),dist);
+     text=buf;emit=true;
+    }
+   }
+  }
+  if(id==80){int mana=0,maxMana=0,endur=0,maxEndur=0;ReadHudLocalResources(mana,maxMana,endur,maxEndur);char buf[64];std::snprintf(buf,sizeof(buf),"%d/%d",mana,maxMana);text=buf;emit=true;}
+  if(id==81){const double pct=std::clamp(HudExpPerHour()/330.0*100.0,0.0,999.0);char buf[64];std::snprintf(buf,sizeof(buf),"%.0f",pct);text=buf;emit=true;}
+  if(id==82){
+   text="";
+   const auto* st=GetClientState();void* tgt=st?st->GetTarget():nullptr;std::uint16_t owner=0;
+   if(tgt&&Read(tgt,0x96,owner)&&owner)if(void* o=ZealEntityById(owner))text=ZealEntName(o);
+   emit=true;
+  }
   if(emit)labels.push_back(Json{{"type",id},{"value",text},{"meta",meta}});
   done(tmp);}
  static constexpr int kGaugeIds[]={1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,23,24,25,26,27,28,29,30,31,32,33};
@@ -232,6 +262,117 @@ std::optional<std::pair<std::string,std::string>> ZealNativeLabelGauges(){
    const float frac=HudTickCycleFraction();
    if(frac>=0){const long rem=long((1.f-frac)*6010.f);long secs=rem/1000+1;if(secs>6)secs=6;
     gauges.push_back(Json{{"type",id},{"text",std::to_string(secs)},{"value",int(rem*1000/6010)}});continue;}
+  }
+  { // Zeal gauge overrides (labels.cpp): 25 cast recovery, 26-33 recasts, 34 attack timer
+   const auto* st=GetClientState();
+   void* selfEnt=st?st->GetLocalPlayer():nullptr;
+   void* actorInfo=nullptr;if(selfEnt)Read(selfEnt,0x84,actorInfo);
+   unsigned gameTime=0;if(void* disp=Global(0x7f9510))Read(disp,0xC8,gameTime);
+   auto pushGauge=[&](const std::string& txt,int val){gauges.push_back(Json{{"type",id},{"text",txt},{"value",val}});};
+   if(id==25){
+    unsigned rec=0;
+    if(actorInfo){unsigned timeout=0;Read(actorInfo,0x160,timeout);if(timeout>gameTime)rec=timeout-gameTime;}
+    pushGauge(std::to_string(int((rec+500)/1000)),int(std::clamp(rec*1000/2500,0u,1000u)));continue;
+   }
+   if(id>=26&&id<=33){
+    const int idx=id-26;int value=0;std::string txt="0";
+    std::int16_t spellId=0;
+    bool valid=charInfo&&Read(charInfo,0xB32+idx*2,spellId)&&spellId>0&&spellId<4000;
+    void* spellPtr=nullptr;
+    if(valid){void* mgr=Global(0x805cb0);valid=mgr&&Read(mgr,std::size_t(spellId)*sizeof(void*),spellPtr)&&spellPtr!=nullptr;}
+    std::uint16_t casting=0;
+    if(valid&&actorInfo)Read(actorInfo,0x27C,casting);
+    unsigned timeout=0;
+    if(valid&&actorInfo)Read(actorInfo,0xD8+idx*4,timeout);
+    if(valid&&casting!=spellId&&timeout>gameTime){
+     const int timeLeft=int(timeout-gameTime);
+     txt=std::to_string((timeLeft+500)/1000);
+     std::int32_t full=0;if(spellPtr)Read(spellPtr,0x1C,full);
+     full=std::max(1000,full);
+     value=int(std::clamp(1000*timeLeft/full,0,1000));
+    }
+    pushGauge(txt,value);continue;
+   }
+   if(id==34){
+    std::string txt="";int value=0;
+    BYTE ready=1;const auto ra=ResolvePreferredVA(module,0x7cd844,1);
+    if(ra)Read(reinterpret_cast<const void*>(ra),0,ready);
+    if(selfEnt&&actorInfo&&charInfo&&!ready){
+     auto itemDelay=[&](int slot)->unsigned{
+      void* item=nullptr;Read(charInfo,0xD7C+slot*4,item);if(!item)return 0;
+      BYTE delay=0,skill=0;Read(item,0x1DD,delay);Read(item,0x1E1,skill);
+      if(!delay)return 0;
+      if(skill<6)return unsigned(delay)*100;
+      if(skill==0x16){
+       void* base=Global(0x7f7aec);void* row=nullptr;unsigned v=0;
+       if(base&&Read(base,std::size_t(delay)*sizeof(void*),row)&&row)Read(row,sizeof(unsigned),v);
+       return v;
+      }
+      return 0;
+     };
+     BYTE lastAtk=0;Read(actorInfo,0x91,lastAtk);
+     unsigned attackDelay=0;bool isBow=false;
+     if(lastAtk==11){
+      attackDelay=itemDelay(10);
+      BYTE skill=0;void* ri=nullptr;Read(charInfo,0xD7C+10*4,ri);
+      if(ri)Read(ri,0x1E1,skill);
+      if(skill==0x16){
+       // Zeal ranged skilldict lookup uses the ranged item delay index directly
+       BYTE d=0;if(ri)Read(ri,0x1DD,d);
+       void* base=Global(0x7f7aec);void* row=nullptr;unsigned v=0;
+       if(base&&d&&Read(base,std::size_t(d)*sizeof(void*),row)&&row)Read(row,sizeof(unsigned),v);
+       attackDelay=v;
+      }
+      isBow=attackDelay>0&&skill==5;
+     }
+     if(!attackDelay){
+      void* prim=nullptr;Read(charInfo,0xD7C+12*4,prim);
+      BYTE delay=0,skill=0;
+      if(prim){Read(prim,0x1DD,delay);Read(prim,0x1E1,skill);}
+      if(!prim||!delay){
+       // Zeal get_hand_to_hand_delay (monk/beastlord tables, default 35)
+       static const BYTE kMnkHum[]={99,35,35,35,35,35,35,35,35,35,35,35,35,35,35,35,35,35,35,35,35,35,35,35,35,35,35,35,34,34,34,34,33,33,33,33,32,32,32,32,31,31,31,31,30,30,30,30,29,29,29,29,28,28,28,28,27,27,27,27,26,24,22};
+       static const BYTE kMnkIks[]={99,35,35,35,35,35,35,35,35,35,35,35,35,35,35,35,35,35,35,35,35,35,35,35,35,35,35,35,35,35,34,34,34,34,34,34,33,33,33,33,33,33,32,32,32,32,32,32,31,31,31,31,31,31,30,30,30,30,30,30,29,25,23};
+       static const BYTE kBst[]={99,35,35,35,35,35,35,35,35,35,35,35,35,35,35,35,35,35,35,35,35,35,35,35,35,35,35,35,35,34,34,34,34,34,33,33,33,33,33,32,32,32,32,32,31,31,31,31,31,30,30,30,30,30,29,29,29,29,29,28,28,28,28,28};
+       std::uint16_t lvl16=0,race16=0;BYTE clsB=0;
+       Read(charInfo,0x90,lvl16);Read(charInfo,0x8A,race16);Read(charInfo,0x8C,clsB);
+       const int level=lvl16;
+       int h2h=35;
+       if(clsB==7){ // Monk
+        void* hands=nullptr;Read(charInfo,0xD7C+11*4,hands);
+        std::uint16_t wid=0;
+        if(hands)Read(hands,0xB4,wid);
+        if(hands&&wid==10652&&level>50)h2h=16;
+        else if(level>62)h2h=race16==128?21:20;
+        else if(level>=0)h2h=race16==128?kMnkIks[level]:kMnkHum[level];
+       }else if(clsB==15){ // Beastlord
+        if(level>63)h2h=27;else if(level>=0)h2h=kBst[level];
+       }
+       attackDelay=unsigned(h2h)*100;
+      }else if(skill<6||skill==0x2d){
+       attackDelay=unsigned(delay)*100;
+      }else if(skill==0x16){
+       void* base=Global(0x7f7aec);void* row=nullptr;unsigned v=0;
+       if(base&&Read(base,std::size_t(delay)*sizeof(void*),row)&&row)Read(row,sizeof(unsigned),v);
+       attackDelay=v;
+      }
+     }
+     if(attackDelay){
+      using ModifyFn=unsigned(__thiscall*)(void*,unsigned,unsigned);
+      static ModifyFn fn=nullptr;static bool tried=false;
+      if(!tried){tried=true;fn=reinterpret_cast<ModifyFn>(ResolvePreferredVA(module,0x50a039,5));}
+      if(fn)attackDelay=fn(selfEnt,attackDelay,isBow?1:0);
+     }
+     unsigned attackTimer=0;Read(actorInfo,0x68,attackTimer);
+     const unsigned delayTime=gameTime-attackTimer;
+     if(attackDelay&&attackDelay>delayTime){
+      const int timeLeft=int(attackDelay-delayTime);
+      txt=std::to_string((timeLeft+999)/1000);
+      value=int(std::clamp(1000u*timeLeft/attackDelay,0u,1000u));
+     }
+    }
+    pushGauge(txt,value);continue;
+   }
   }
   ZealCxStr tmp{};ctor(&tmp,"");const int v=getGauge(id,&tmp);
   gauges.push_back(Json{{"type",id},{"text",tmp.data?textOf(tmp):std::string{}},{"value",v}});
@@ -324,8 +465,8 @@ bool InitializePipes(HMODULE game,const ValidatedClient& token){if(!token.IsVali
  return true;}
 PipeOptions GetPipeOptions(){return options;}
 void SetPipeOptions(PipeOptions value){value.delay=value.delay==0?0:std::clamp(value.delay,25,5000);options=value;if(!value.zealAlias){zealServer.Stop();zealStarted=false;}if(!value.enabled){server.Stop();zealServer.Stop();started=zealStarted=false;character.clear();}if(!settings.empty())SavePipes(settings.c_str());}
-void LoadPipes(const wchar_t* path){settings=path;PipeOptions value;value.enabled=GetPrivateProfileIntW(L"Pipes",L"Enabled",1,path)!=0;value.verbose=GetPrivateProfileIntW(L"Pipes",L"Verbose",0,path)!=0;value.zealAlias=GetPrivateProfileIntW(L"Pipes",L"ZealAlias",0,path)!=0;value.delay=int(GetPrivateProfileIntW(L"Pipes",L"Delay",100,path));value.delay=value.delay==0?0:std::clamp(value.delay,25,5000);value.spells=std::clamp(int(GetPrivateProfileIntW(L"Pipes",L"Spells",0,path)),0,2);value.consider=GetPrivateProfileIntW(L"Pipes",L"Consider",0,path)!=0;options=value;}
-void SavePipes(const wchar_t* path){auto put=[&](const wchar_t* key,int value){auto text=std::to_wstring(value);WritePrivateProfileStringW(L"Pipes",key,text.c_str(),path);};put(L"ZealAlias",options.zealAlias);put(L"Enabled",options.enabled);put(L"Verbose",options.verbose);put(L"Delay",options.delay);put(L"Spells",options.spells);put(L"Consider",options.consider?1:0);}
+void LoadPipes(const wchar_t* path){settings=path;PipeOptions value;value.enabled=GetPrivateProfileIntW(L"Pipes",L"Enabled",1,path)!=0;value.verbose=GetPrivateProfileIntW(L"Pipes",L"Verbose",0,path)!=0;value.zealAlias=GetPrivateProfileIntW(L"Pipes",L"ZealAlias",0,path)!=0;value.delay=int(GetPrivateProfileIntW(L"Pipes",L"Delay",100,path));value.delay=value.delay==0?0:std::clamp(value.delay,25,5000);value.spells=std::clamp(int(GetPrivateProfileIntW(L"Pipes",L"Spells",0,path)),0,2);value.consider=GetPrivateProfileIntW(L"Pipes",L"Consider",0,path)!=0;value.showTargetSpawnId=GetPrivateProfileIntW(L"Pipes",L"ShowTargetSpawnId",0,path)!=0;value.showTargetDistance=GetPrivateProfileIntW(L"Pipes",L"ShowTargetDistance",0,path)!=0;options=value;}
+void SavePipes(const wchar_t* path){auto put=[&](const wchar_t* key,int value){auto text=std::to_wstring(value);WritePrivateProfileStringW(L"Pipes",key,text.c_str(),path);};put(L"ZealAlias",options.zealAlias);put(L"Enabled",options.enabled);put(L"Verbose",options.verbose);put(L"Delay",options.delay);put(L"Spells",options.spells);put(L"Consider",options.consider?1:0);put(L"ShowTargetSpawnId",options.showTargetSpawnId?1:0);put(L"ShowTargetDistance",options.showTargetDistance?1:0);}
 void TickPipes(){
  if(!options.enabled || !validation.IsValidFor(module) || GetInitializationStatus()!=InitializationStatus::Ready)return;
  try{

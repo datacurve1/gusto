@@ -58,8 +58,7 @@ Not yet Zeal-aligned (backlog, in rough priority order):
 - Tag 3D arrows/icons (Zeal `tag_arrows.cpp`); tag text works.
 - Native chat-box enhancements (Zeal `chat.cpp` input handling:
   tab-completion/clipboard in the native box); Gusto Chat input works.
-- Zeal label-28 spawn-id/distance override, label-80 override, and
-  cast/recast gauge overrides (25–34; need CharInfo gem/cast data).
+- Zeal AA exp/hr label 86 (no AA tracking in Gusto yet).
 - Assist-bar rendering uses Gusto's canvas (Zeal uses bitmap sprite
   fonts); inference/request machinery follows `assist_target.cpp`.
 - Floating-damage rendering/colors use Gusto's canvas palette (Zeal
