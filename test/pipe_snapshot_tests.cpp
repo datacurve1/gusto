@@ -10,6 +10,10 @@ PlayerClient* ClientState::GetLocalPlayer() const{return nullptr;}
 PlayerClient* ClientState::GetTarget() const{return nullptr;}
 bool ClientState::GetZoneSnapshot(ZoneSnapshot&) const{return false;}
 void ReadHudLocalResources(int&,int&,int&,int&){}
+std::uintptr_t ResolvePreferredVA(HMODULE,std::uintptr_t,std::size_t){return 0;}
+bool InstallDetour(HMODULE,const ValidatedClient&,std::uintptr_t,const BYTE*,std::size_t,const void*,void**){return false;}
+float HudTickCycleFraction(){return -1.f;}
+float HudExpPerHour(){return 0.f;}
 }
 using namespace gusto::client::rof2;
 int checks=0;

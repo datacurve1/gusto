@@ -44,7 +44,11 @@ named-pipe snapshot reads (Entity/GroupInfo/RaidInfo/PetID/autoattack),
 pipe message generation ported from Zeal `named_pipe.cpp` main_loop
 (raid/group/player + appearance/target-equipment; label/gauge arrays
 from the client's native GetLabel/GetGauge exactly as Zeal's labels
-hook fallthrough; Gusto transport with identical envelope retained).
+hook fallthrough, with Zeal's label-29 clear, buff meta ticks, and
+exp/tick gauge overrides; death/spell/consider packet writers and
+auto-consider via the HandleWorldMessage hook; Tick chat messages;
+item writes from Gusto's item tip; Gusto transport with identical
+envelope retained).
 
 Not yet Zeal-aligned (backlog, in rough priority order):
 
@@ -55,10 +59,8 @@ Not yet Zeal-aligned (backlog, in rough priority order):
 - Tag 3D arrows/icons (Zeal `tag_arrows.cpp`); tag text works.
 - Native chat-box enhancements (Zeal `chat.cpp` input handling:
   tab-completion/clipboard in the native box); Gusto Chat input works.
-- Pipe packet writers for death/spell/item/consider (Zeal
-  `write_death`/`write_spell_action`/`write_item`/`write_consider`;
-  need the packet/item hook port) and Zeal's label overrides
-  (target spawn-id/distance label 28, buff meta ticks).
+- Zeal label-28 spawn-id/distance override, label-80 override, and
+  cast/recast gauge overrides (25–34; need CharInfo gem/cast data).
 - Assist-bar inference thresholds (Zeal `assist_target.cpp` packet logic).
 - Floating damage sources (Zeal `floating_damage.cpp` packet-driven).
 - Zeal target-blink *fade* on nameplate tint (Gusto's white attack-flash

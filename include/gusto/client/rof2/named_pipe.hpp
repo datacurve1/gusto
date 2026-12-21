@@ -7,8 +7,9 @@
 #include <string_view>
 #include <vector>
 namespace gusto::client::rof2 {
-// Zeal's outbound JSON envelope and type numbering are retained.
-enum class PipeType {Log,Label,Gauge,Player,Custom,Raid,Group};
+// Zeal's outbound JSON envelope and type numbering are retained
+// (Zeal pipe_data_type order: log,label,gauge,player,custom,raid,group,death,item,spell,consider).
+enum class PipeType {Log,Label,Gauge,Player,Custom,Raid,Group,Death,Item,Spell,Consider};
 std::string PipeEnvelope(PipeType,std::string data,std::string character);
 class NamedPipeServer {
  struct Connection {
@@ -30,7 +31,7 @@ class NamedPipeServer {
  std::size_t Drops() const{return drops;}
  ~NamedPipeServer(){Stop();}
 };
-struct PipeOptions {bool enabled=true,verbose=false;int delay=100;bool zealAlias=false;};
+struct PipeOptions {bool enabled=true,verbose=false;int delay=100;bool zealAlias=false;int spells=0;bool consider=false;};
 bool InitializePipes(HMODULE,const ValidatedClient&);
 PipeOptions GetPipeOptions();
 void SetPipeOptions(PipeOptions);
@@ -39,6 +40,7 @@ void SavePipes(const wchar_t*);
 void TickPipes();
 void ShutdownPipes();
 void PipeChat(const char* message,int color);
+void PipeItem(int itemId,const std::string& name); // Zeal write_item
 bool HandlePipeCommand(std::string_view,std::string& reply);
 std::string PipeStatus();
 }

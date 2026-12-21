@@ -4407,6 +4407,7 @@ void OpenBubbleItemTip(const BubbleLinkHit& hit, float clickX, float clickY) {
   if (!hit.stml && hit.body.size() >= 56) {
     const auto info = hud::DecodeDialogLinkBody(hit.body);
     if (info.valid) {
+      PipeItem(int(info.itemId),hit.display); // Zeal write_item (item display filled)
       bubbleItemTip.lines.push_back("Item ID: " + std::to_string(info.itemId));
       std::string aug;
       for (auto a : info.aug) if (a) { if (!aug.empty()) aug += ", "; aug += std::to_string(a); }
@@ -5251,6 +5252,13 @@ bool InstallHudHooks(HMODULE module, const ValidatedClient &validation) {
 }
 void ReadHudLocalResources(int& mana,int& maxMana,int& endurance,int& maxEndurance){
   LocalMana(mana,maxMana);LocalEndurance(endurance,maxEndurance);
+}
+float HudTickCycleFraction(){
+  const double f=tickTracker.CycleFraction(GetTickCount64());
+  return f>=0?float(f):-1.f;
+}
+float HudExpPerHour(){
+  return float(expTracker.PointsPerHour(GetTickCount64()));
 }
 // Zeal SetCameraLens override (camera_mods.cpp): in game, the lens FOV
 // parameter is 2x the stored half-angle FOV; on the character select
@@ -6664,6 +6672,9 @@ void DrawHudOverlay(IDirect3DDevice8 *device, void *render) {
   }
   lifeViewer={player.x,player.y,player.z};lifeViewerValid=true;
   RefreshHudSpawns(GetTickCount64());
+  { static std::uint64_t lastTickEdges=0;const std::uint64_t edges=tickTracker.Edges();
+    if(edges>lastTickEdges){lastTickEdges=edges;PipeChat("Tick",0);} } // Zeal tick callback`
+
   // Track the last two targets for /targetprevious, and flush any
   // auto-consent queued by the chat hook (submitting commands from the
   // chat detour itself would re-enter command interpretation).
