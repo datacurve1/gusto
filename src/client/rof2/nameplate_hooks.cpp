@@ -654,11 +654,14 @@ namespace gusto::client::rof2
         {
             TickTags();
             const int result = g_originalState ? g_originalState(self,nullptr,entity,show) : 0;
-            // Selected targets render as >>Name<< (Zeal target marker):
-            // rewrite the sprite text through ChangeDagStringSprite.
+            // Targets render as >>Name<< only while attacking (Zeal
+            // autoattack byte via IsAttackingTargetNpc): rewrite the
+            // sprite text through ChangeDagStringSprite. Not attacking
+            // leaves the client's plain text alone — bracketing on mere
+            // selection fought the client's own text regeneration and
+            // flickered the brackets in and out.
             if (!entity || !show || !attackBrackets.load()) return result;
-            const auto* state = GetClientState();
-            if (!state || state->GetTarget() != entity) return result;
+            if (!IsAttackingTargetNpc(entity)) return result;
             if (!IsReadableRange(entity, addresses::PlayerClientReferenceSize)) return result;
             const auto* entityBytes = static_cast<const BYTE*>(entity);
             void* actorInfo = nullptr;
