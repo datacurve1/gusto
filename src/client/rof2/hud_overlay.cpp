@@ -5869,6 +5869,156 @@ bool ZealHandleProcMouse(){
 }
 using ProcessMouseAndGetKeyFn=int(__cdecl*)();
 ProcessMouseAndGetKeyFn originalProcessMouseAndGetKey=nullptr;
+// Zeal CycleTarget (cycle_target.cpp): visible-list based cycling.
+std::pair<unsigned,unsigned> cycleLastTargets{0,0};
+int cycleIndex=-1;
+std::vector<void*> cycleNearEnts;
+bool ZealChatInputActive(){
+  if(advChatFocus)return true;
+  void* foc=nullptr;void* in=nullptr;BYTE ed=0;
+  return NativeChatFocusReadback(foc,in,ed)&&foc&&foc==in;
+}
+bool ZealIsInvisibleToMe(void* ent,bool canSeeInvis,bool amGm){
+  if(!ent)return false;
+  BYTE type=255;int hp=0;
+  Read(ent,0xa8,type);Read(ent,0x9c,hp);
+  if(type>=2||hp<=0)return false;
+  unsigned targetType=0;Read(ent,0x10c,targetType);
+  if(targetType>0x40)return true;
+  BYTE vis=0;Read(ent,0xae,vis);
+  if(vis!=1)return false;
+  if(!canSeeInvis)return true;
+  BYTE gm=0;Read(ent,0x109,gm);
+  if(!gm)return false;
+  return !amGm;
+}
+std::vector<void*> ZealVisibleEnts(float maxDist,bool onlyTargetable){
+  std::vector<void*> result;
+  void* disp=Global(addresses::Display);if(!disp)return result;
+  void* self=Global(addresses::LocalPlayer);if(!self)return result;
+  { // Zeal update_get_camera_location
+    void* fnPtr=nullptr;const auto fa=VA(0x7f99d4,sizeof(void*));
+    if(fa)Read(reinterpret_cast<void*>(fa),0,fnPtr);
+    if(fnPtr){
+      using Fn=int(__cdecl*)(float*,float*);
+      void* activeCam=nullptr;Read(disp,0x08,activeCam);
+      reinterpret_cast<Fn>(fnPtr)(reinterpret_cast<float*>(activeCam),reinterpret_cast<float*>(static_cast<BYTE*>(disp)+0x1C));
+    }
+  }
+  int count=0;
+  {
+    void* fnPtr=nullptr;const auto fa=VA(0x7f9850,sizeof(void*));
+    if(fa)Read(reinterpret_cast<void*>(fa),0,fnPtr);
+    if(!fnPtr)return result;
+    using Fn=int(__cdecl*)(int*,float*,float*,float,int,void*);
+    void* world=nullptr;Read(disp,0x04,world);
+    void* activeCam=nullptr;Read(disp,0x08,activeCam);
+    count=reinterpret_cast<Fn>(fnPtr)(reinterpret_cast<int*>(world),reinterpret_cast<float*>(activeCam),nullptr,maxDist,0x11,static_cast<BYTE*>(disp)+0x2CD0);
+  }
+  if(count<=0)return result;
+  void* list=nullptr;Read(disp,0x2CD0+12,list);if(!list)return result;
+  void* ci=Global(LocalPC);
+  bool canSeeInvis=false;
+  if(ci){
+    using Fn=bool(__thiscall*)(void*);
+    static Fn fn=nullptr;static bool tried=false;
+    if(!tried){tried=true;fn=reinterpret_cast<Fn>(VA(0x4c0d02,5));}
+    if(fn)canSeeInvis=fn(ci);
+  }
+  BYTE selfGm=0;Read(self,0x109,selfGm);
+  Point selfPos{};Read(self,0x48,selfPos);
+  for(int i=0;i<count;++i){
+    std::int32_t cObj=0;
+    if(!Read(list,std::size_t(i)*4,cObj)||!cObj)continue;
+    void* ent=nullptr;
+    if(!Read(reinterpret_cast<void*>(std::uintptr_t(cObj)+0x60),0,ent)||!ent||ent==self)continue;
+    BYTE magic=0;if(!Read(ent,0,magic)||magic!=0x03)continue;
+    void* ai=nullptr;if(!Read(ent,0x84,ai)||!ai)continue;
+    unsigned invis=0;if(Read(ai,0x1B4,invis)&&invis)continue;
+    if(ZealIsInvisibleToMe(ent,canSeeInvis,selfGm!=0))continue;
+    Point ep{};if(!Read(ent,0x48,ep))continue;
+    if(std::hypot(ep.x-selfPos.x,ep.y-selfPos.y)>maxDist)continue;
+    bool add=!onlyTargetable;
+    if(onlyTargetable){
+      Point entHead=ep;float eh=0;Read(ent,0xf0,eh);entHead.z+=eh;
+      Point myHead=selfPos;float sh=0;Read(self,0xf0,sh);myHead.z+=sh;
+      const Point pairs[4][2]={{myHead,entHead},{myHead,ep},{selfPos,ep},{selfPos,entHead}};
+      for(auto& pr:pairs){Point res;if(!ZealCollideWithWorld(pr[0],pr[1],res)){add=true;break;}}
+    }
+    if(add)result.push_back(ent);
+  }
+  return result;
+}
+bool ZealIsAMount(void* ent){
+  void* ai=nullptr;if(!ent||!Read(ent,0x84,ai)||!ai)return false;
+  void* rider=nullptr;if(!Read(ai,0x198,rider)||!rider)return false;
+  BYTE rt=255;return Read(rider,0xa8,rt)&&rt==0;
+}
+void ZealCycleFilter(const std::vector<void*>& visible,BYTE type){
+  cycleNearEnts.clear();
+  for(void* ent:visible){
+    BYTE magic=0,t=255,lvl=0;
+    if(!Read(ent,0,magic)||magic!=0x03)continue;
+    Read(ent,0xa8,t);Read(ent,0xad,lvl);
+    if(t!=type||lvl==0)continue;
+    if(ZealIsAMount(ent))continue;
+    std::uint16_t ownerId=0;Read(ent,0x96,ownerId);
+    if(ownerId){
+      void* owner=Spawn(ownerId);
+      BYTE ot=255;const bool haveOwner=owner&&Read(owner,0xa8,ot);
+      if(!owner||(haveOwner&&(ot==1||ot==2)))cycleNearEnts.push_back(ent);
+    }else cycleNearEnts.push_back(ent);
+  }
+  void* self=Global(addresses::LocalPlayer);
+  Point sp{};if(self)Read(self,0x48,sp);
+  std::sort(cycleNearEnts.begin(),cycleNearEnts.end(),[&](void* a,void* b){
+    Point pa{},pb{};Read(a,0x48,pa);Read(b,0x48,pb);
+    const float da=std::hypot(std::hypot(pa.x-sp.x,pa.y-sp.y),pa.z-sp.z);
+    const float db=std::hypot(std::hypot(pb.x-sp.x,pb.y-sp.y),pb.z-sp.z);
+    return da<db;
+  });
+}
+void ZealCycleAddIndex(){
+  ++cycleIndex;
+  if(cycleIndex>=int(cycleNearEnts.size()))cycleIndex=0;
+}
+void* ZealGetNextEnt(float dist,BYTE type){
+  static ULONGLONG lastPress=0;
+  auto visible=ZealVisibleEnts(dist,true);
+  if(GetTickCount64()-lastPress>3000)cycleIndex=-1;
+  lastPress=GetTickCount64();
+  if(visible.empty())return nullptr;
+  ZealCycleFilter(visible,type);
+  if(cycleNearEnts.empty())return nullptr;
+  ZealCycleAddIndex();
+  const auto* state=GetClientState();
+  void* cur=state?state->GetTarget():nullptr;
+  void* pick=cycleNearEnts[std::size_t(cycleIndex)];
+  if(pick&&cur&&cur==pick){ZealCycleAddIndex();pick=cycleNearEnts[std::size_t(cycleIndex)];}
+  return pick;
+}
+void* ZealGetNearestEnt(float dist,BYTE type){
+  auto visible=ZealVisibleEnts(dist,type>0);
+  if(visible.empty())return nullptr;
+  ZealCycleFilter(visible,type);
+  if(cycleNearEnts.empty())return nullptr;
+  ZealCycleAddIndex(); // Zeal side effect (result uses front)
+  return cycleNearEnts.front();
+}
+void ZealSetTargetEnt(void* ent){
+  const auto a=VA(0x7f94ec,sizeof(void*));
+  if(a){SIZE_T w=0;WriteProcessMemory(GetCurrentProcess(),reinterpret_cast<void*>(a),&ent,sizeof(ent),&w);}
+}
+void ZealCycleMainLoop(){
+  const auto* state=GetClientState();
+  void* tgt=state?state->GetTarget():nullptr;
+  if(!tgt)return;
+  std::uint16_t id=0;Read(tgt,0x94,id);
+  if(id&&id!=cycleLastTargets.first){cycleLastTargets.second=cycleLastTargets.first;cycleLastTargets.first=id;}
+}
+void ZealCycleOnZone(){
+  cycleLastTargets={0,0};cycleIndex=-1;cycleNearEnts.clear();
+}
 int __cdecl ProcessMouseAndGetKeyHook(){
   const int result=originalProcessMouseAndGetKey?originalProcessMouseAndGetKey():0;
   ZealHandleProcessMouse();
@@ -6996,6 +7146,27 @@ void HudNoteCombatDamage(unsigned otherId){
 bool HudRecentCombat(unsigned otherId,unsigned windowMs){
   const auto it=g_lastCombatByTarget.find(otherId);
   return it!=g_lastCombatByTarget.end()&&(GetTickCount64()-it->second<=windowMs);
+}
+void HudCycleNext(int type){
+  if(ZealChatInputActive())return;
+  if(void* e=ZealGetNextEnt(250,BYTE(type)))ZealSetTargetEnt(e);
+}
+void HudCycleNearest(int type){
+  if(ZealChatInputActive())return;
+  if(void* e=ZealGetNearestEnt(250,BYTE(type)))ZealSetTargetEnt(e);
+}
+void HudToggleLastTwo(bool skipInputCheck){
+  if(!skipInputCheck&&ZealChatInputActive())return;
+  const auto* state=GetClientState();
+  void* tgt=state?state->GetTarget():nullptr;
+  if(tgt){
+    std::uint16_t id=0;Read(tgt,0x94,id);
+    if(cycleLastTargets.first==id&&cycleLastTargets.second){
+      if(void* e=Spawn(cycleLastTargets.second))ZealSetTargetEnt(e);
+    }
+  }else if(cycleLastTargets.first){
+    if(void* e=Spawn(cycleLastTargets.first))ZealSetTargetEnt(e);
+  }
 }
 void HudFloatingPacket(unsigned opcode,const char* buffer,unsigned len){
   // Zeal handle_hp_update_packet (OP 0x40B2): green +percent heals, pre-client-update.
@@ -8664,6 +8835,7 @@ void DrawHudOverlay(IDirect3DDevice8 *device, void *render) {
   }
   lifeViewer={player.x,player.y,player.z};lifeViewerValid=true;
   RefreshHudSpawns(GetTickCount64());
+  ZealCycleMainLoop();
   { // Zeal netstat flag (written every main-loop frame)
     const BYTE v=cfg.netstatVisible?1:0;
     if(const auto a=VA(0x7985ec,1))*reinterpret_cast<BYTE*>(a)=v;
@@ -8777,7 +8949,7 @@ void ResetHudState() {
   ShutdownPipes();
   Guard guard;
   ResetLifeEffects();lifeViewerValid=false;
-  effects.clear(); lastAttackerByVictim.clear(); lastVictimByAttacker.clear(); AssistClean();
+  effects.clear(); lastAttackerByVictim.clear(); lastVictimByAttacker.clear(); AssistClean(); ZealCycleOnZone();
   triggerEvents.clear(); rollPlayerState.clear();
   hudSpawns.clear(); previousHealth.clear(); spawnTick=0; mapGesture.Cancel();
   trackedTarget=trackedPrevTarget=nullptr; trackedTargetId=trackedPrevTargetId=0;
@@ -9456,6 +9628,18 @@ bool HandleHudCommand(std::string_view text, std::string &reply) {
       if(args.empty()||args[0]=="status"){reply=std::string("Class tags in chat ")+(cfg.classChatColors?"on":"off");return true;}
       if(ParseBoolArg(args[0],cfg.classChatColors,value)){cfg.classChatColors=value;Save();reply=std::string("Class tags in chat ")+(value?"on":"off");return true;}
       reply="Usage: classchatcolors [on|off|toggle|status]";
+      return true;
+    }
+    if(root&&sub=="cycle"){
+      Guard guard;
+      const auto args=rest(2);
+      const std::string what=args.empty()?"npc":hud::LowerAscii(args[0]);
+      if(what=="npc")HudCycleNext(1);
+      else if(what=="pc")HudCycleNext(0);
+      else if(what=="corpse")HudCycleNext(3);
+      else if(what=="nearestnpc")HudCycleNearest(1);
+      else if(what=="nearestpc")HudCycleNearest(0);
+      else reply="Usage: /gusto cycle [npc|pc|corpse|nearestnpc|nearestpc]";
       return true;
     }
     if(root&&sub=="assistbar"){Guard guard;reply=AssistBarCommand(rest(2));return true;}

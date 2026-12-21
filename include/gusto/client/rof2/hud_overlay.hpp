@@ -20,6 +20,9 @@ void HudNoteCombatDamage(unsigned otherId); // bracket combat recency
 bool HudRecentCombat(unsigned otherId,unsigned windowMs);
 void HudToggleCam(); // Zeal F9 toggle-view slot filtering (ExecuteCmd cmd 20)
 void HudToggleNetstat(); // Zeal netstat flag toggle (ExecuteCmd cmd 30)
+void HudCycleNext(int type); // Zeal cycle-target (0=PC,1=NPC,3=PC corpse)
+void HudCycleNearest(int type);
+void HudToggleLastTwo(bool skipInputCheck);
 bool HudAssistOutgoing(unsigned opcode,const char* buffer,unsigned len);
 // Quarm frame entries: world pass inside the game's scene (BeginScene
 // hook), overlay pass in its own Begin/EndScene (EndScene hook).

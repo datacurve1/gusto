@@ -1157,7 +1157,13 @@ void __cdecl QuarmExecuteCmd(unsigned int cmd, int isdown, int unk2) {
   } else if (cmd == 20 && isdown) { // CMD_TOGGLE_CAM keydown
     HudToggleCam();
   }
-  else if (cmd == 30 && isdown) { // Zeal netstat toggle bind (falls through to original)
+  else if (cmd == 28 && isdown) { // Zeal nearest-PC replace (consumed)
+    HudCycleNearest(0);
+    return;
+  } else if (cmd == 29 && isdown) { // Zeal nearest-NPC replace (consumed)
+    HudCycleNearest(1);
+    return;
+  } else if (cmd == 30 && isdown) { // Zeal netstat toggle bind (falls through to original)
     HudToggleNetstat();
   }
   if (g_origExecuteCmd) g_origExecuteCmd(cmd, isdown, unk2);

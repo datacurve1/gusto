@@ -10,6 +10,7 @@ namespace gusto::client::rof2 {
 bool InitializeChatInput(HMODULE module, const ValidatedClient& validation);
 
 bool SetNativeChatInputFocus(bool focus);
+bool NativeChatFocusReadback(void*& focused, void*& input, BYTE& editable);
 // Set by hud_overlay while the advanced chat input is focused; KeyboardHook
 // in chat_input.cpp swallows EQ keyboard-manager keys while this is true.
 extern bool g_advChatSuppressKeys;
