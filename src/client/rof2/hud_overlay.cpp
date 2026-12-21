@@ -2348,7 +2348,9 @@ void CaptureLifeSample(void* spawn,const BYTE* data,ULONGLONG now,bool inGame) {
   if(sample.type==1) sample.maximum=100; // NPC HpCurrent is already a percent on Quarm
   else field(0x98,sample.maximum);
   sample.identity=reinterpret_cast<std::uintptr_t>(spawn);
-  Point position;field(0x48,position.x);field(0x4c,position.y);field(0x50,position.z);
+  // Same Y,X memory order as RefreshHudSpawns; labeled X,Y here so the
+  // nearby test compares against the PlayerSnapshot lifeViewer axes.
+  Point position;field(0x48,position.y);field(0x4c,position.x);field(0x50,position.z);
   const bool nearby=lifeViewerValid && std::isfinite(position.x)&&std::isfinite(position.y)&&std::isfinite(position.z) &&
     std::hypot(std::hypot(position.x-lifeViewer.x,position.y-lifeViewer.y),position.z-lifeViewer.z)<=cfg.life.range;
   if(nearby && (cfg.life.npc||cfg.life.player||cfg.life.feign)){
@@ -2450,8 +2452,13 @@ void RefreshHudSpawns(ULONGLONG now) {
     void *next=nullptr; field(0x7c,next); // Entity::Next
     { std::uint16_t spawnId=0; field(0x94,spawnId); e.id=spawnId; }
     field(0xa8,e.type);
-    field(0x48,e.position.x); field(0x4c,e.position.y); field(0x50,e.position.z);
-    { float headingRad=0; field(0x54,headingRad); e.heading=headingRad*(256.0f/3.14159265f); }
+    // Quarm Entity Position memory order is Y,X,Z (Zeal). Store Gusto's
+    // X,Y convention (x=+0x4C, y=+0x48) so minimap markers convert with
+    // (-x,-y), matching Zeal's (-Position.y,-Position.x).
+    field(0x48,e.position.y); field(0x4c,e.position.x); field(0x50,e.position.z);
+    { float heading=0; field(0x54,heading);
+      heading=std::fmod(heading,512.f); if(heading<0)heading+=512.f;
+      e.heading=heading; } // Zeal: Entity Heading is already 0..512 per turn
     { std::uint16_t ownerId=0; field(0x96,ownerId); e.owner=ownerId; }
     { short guildId=0; field(0xa0,guildId); e.guild=guildId; }
     { int afkTmp=0; field(0x11c,afkTmp); e.afk=(afkTmp!=0); }

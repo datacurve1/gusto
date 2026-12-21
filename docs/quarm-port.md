@@ -27,9 +27,11 @@ RoF2 Gusto in `~/gusto`, which stays untouched.
 
 ## Entity layout (Zeal `game_structures.h:1294-1379`)
 
-Name `+0x01` (30), ZoneId `+0x44`, Position `+0x48` (Vec3), Heading `+0x54`
-(float; Gusto converts to its 0..512 convention at the snapshot boundary —
-verify direction in-game), Next `+0x7C`, ActorInfo `+0x84`, CharInfo `+0x88`,
+Name `+0x01` (30), ZoneId `+0x44`, Position `+0x48` (Vec3; memory order
+Y,X,Z per Zeal — Gusto snapshots relabel to X=`+0x4C`, Y=`+0x48` so its
+`(-x,-y)` minimap conversion matches Zeal's `(-Position.y,-Position.x)`),
+Heading `+0x54` (float, already 0..512 per turn as Zeal uses it), Next
+`+0x7C`, ActorInfo `+0x84`, CharInfo `+0x88`,
 SpawnId `+0x94` (WORD), PetOwnerSpawnId `+0x96`, HpMax `+0x98`,
 HpCurrent `+0x9C`, GuildId `+0xA0`, Type `+0xA8` (0 Player, 1 NPC,
 2 NPC corpse, 3 Player corpse), Class `+0xA9`, Race `+0xAA`, Level `+0xAD`,
@@ -80,7 +82,8 @@ CDisplayInitDDraw `0x4A5171`, CDisplayCleanUpDDraw `0x4A954B`, Render_World
 
 ## Open questions to verify in-game
 
-- Entity Heading units (converted ×512/2π at snapshot; check minimap arrow).
+- Entity Heading direction on the rotating minimap (units are already
+  0..512 per Zeal; verify the rotation sign in-game).
 - `ChatWindowManager`/`WindowManager` focus offsets for native-window
   hiding (chat_input.cpp) — Zeal `game_ui.h` CXWndManager layout needed.
 - `EverQuestInfo` equivalent (attacking byte, graphics engine ptr) —

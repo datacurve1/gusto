@@ -216,8 +216,9 @@ bool Snapshot(void *object, Spawn &out) {
     return false;
   out.id = spawnId;
   out.name = rawName;
-  return !out.name.empty() && Read(object, 0x4c, out.y) &&
-         Read(object, 0x48, out.x) && Read(object, 0x50, out.z) &&
+  // Entity Position memory order is Y,X,Z (Zeal); store X,Y semantics.
+  return !out.name.empty() && Read(object, 0x48, out.y) &&
+         Read(object, 0x4c, out.x) && Read(object, 0x50, out.z) &&
          Read(object, 0xf0, out.height) && std::isfinite(out.x) &&
          std::isfinite(out.y) && std::isfinite(out.z) &&
          std::isfinite(out.height) && out.height >= 0 && out.height < 1000;

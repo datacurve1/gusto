@@ -335,11 +335,16 @@ namespace gusto::client::rof2
         snapshot.levelValid =
             ReadField(player, 0xAD, snapshot.level);
 
+        // Quarm Entity Position is stored Y,X,Z in memory (Zeal:
+        // "Position is y,x,z"). Gusto's snapshot convention is X,Y, so
+        // Y reads the first float (+0x48) and X the second (+0x4C). With
+        // that labeling, the minimap's (-x,-y) map conversion matches
+        // Zeal's (-Position.y,-Position.x) transform.
         const bool yValid =
-            ReadFiniteFloat(player, 0x04C, snapshot.y);
+            ReadFiniteFloat(player, 0x048, snapshot.y);
 
         const bool xValid =
-            ReadFiniteFloat(player, 0x048, snapshot.x);
+            ReadFiniteFloat(player, 0x04C, snapshot.x);
 
         const bool zValid =
             ReadFiniteFloat(player, 0x050, snapshot.z);
@@ -347,11 +352,17 @@ namespace gusto::client::rof2
         snapshot.positionValid = yValid && xValid && zValid;
 
         {
-            float headingRad = 0.f;
-            snapshot.headingValid = ReadFiniteFloat(player, 0x054, headingRad);
-            // Titanium Entity heading is radians; Gusto's convention is
-            // 0..512 per turn (verify direction in-game, see quarm-port.md).
-            snapshot.heading = headingRad * (256.0f / 3.14159265f);
+            float heading = 0.f;
+            snapshot.headingValid = ReadFiniteFloat(player, 0x054, heading);
+            // Zeal treats Entity Heading as already 0..512 per turn
+            // (direction = heading * pi / 256), which is also Gusto's
+            // convention for arrows and the rotating minimap.
+            if (snapshot.headingValid)
+            {
+                heading = std::fmod(heading, 512.f);
+                if (heading < 0.f) heading += 512.f;
+            }
+            snapshot.heading = heading;
         }
 
         return true;
