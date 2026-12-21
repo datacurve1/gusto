@@ -3,6 +3,7 @@
 // layout and Midnight palette. MIT reference attributions in
 // THIRD_PARTY_NOTICES.md.
 #include "gusto/client/rof2/hud_overlay.hpp"
+#include "gusto/version.hpp"
 #include "gusto/client/rof2/chat_input.hpp"
 #include "gusto/client/rof2/crosstalk.hpp"
 #include "gusto/client/rof2/interpret_cmd_hook.hpp"
@@ -1311,6 +1312,12 @@ void AdvSendChatInput() {
     std::string low = hud::LowerAscii(cmd);
     if (low.rfind("/ct", 0) == 0 && (low.size() == 3 || low[3] == ' ' || low[3] == '\t')) {
       HandleCrosstalkCommand(cmd.c_str(), hudReply);
+      handled = true;
+    } else if (low.rfind("/gusto version", 0) == 0 &&
+               (low.size() == 14 || low[14] == ' ' || low[14] == '\t')) {
+      // HandleHudCommand deliberately leaves /gusto version to the
+      // InterpretCmd hook block; that block is bypassed from this input.
+      hudReply = std::string("GUSTO ") + GUSTO_VERSION_STRING + " - Quarm/Titanium";
       handled = true;
     }
   }

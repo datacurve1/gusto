@@ -15,6 +15,8 @@
 #include <cstdio>
 #include <cstring>
 #include <vector>
+#include <filesystem>
+#include <fstream>
 #include <algorithm>
 
 extern "C" const char* GustoVersion();
@@ -600,9 +602,22 @@ namespace gusto::client::rof2
             return false;
         g_dspChat = reinterpret_cast<DspChatFunction>(dspChatAddress);
         constexpr BYTE expected[] = {0x55, 0x8b, 0xec, 0x81, 0xec, 0x14, 0x06, 0x00, 0x00};
-        if (!InstallDetour(module, validation, 0x54572f, expected, sizeof(expected),
+        const bool detourOk = InstallDetour(module, validation, 0x54572f, expected, sizeof(expected),
                            reinterpret_cast<void*>(&InterpretCmdHook),
-                           reinterpret_cast<void**>(&g_original)))
+                           reinterpret_cast<void**>(&g_original));
+        { // temporary install diagnostic
+            BYTE actual[9]{};
+            if (const auto addr = ResolvePreferredVA(module, 0x54572f, sizeof(actual)))
+                ReadProcessMemory(GetCurrentProcess(), reinterpret_cast<void*>(addr), actual, sizeof(actual), nullptr);
+            wchar_t buf[32768]{};
+            if (GetModuleFileNameW(module, buf, 32768)) {
+                std::ofstream out(std::filesystem::path(buf).parent_path() / L"gusto-quarm-debug.log", std::ios::app);
+                if (out) out << "interpret detour=" << (detourOk?1:0) << " bytes=";
+                if (out) for (BYTE b : actual) out << " " << std::hex << int(b) << std::dec;
+                if (out) out << "\n";
+            }
+        }
+        if (!detourOk)
             return false;
         InterlockedExchange(&g_installed, 1);
         return true;

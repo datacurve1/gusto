@@ -24,10 +24,10 @@ constexpr uintptr_t kSetSelection = 0x88c0c0;
 constexpr uintptr_t kReplaceSelection = 0x87cd30;
 constexpr uintptr_t kCxStrConstruct = 0x805c20;
 
-constexpr size_t kFocusWindowOffset = 0x64;
+constexpr size_t kFocusWindowOffset = 0x30; // CXWndManager.Focused (Zeal game_ui.h)
 constexpr size_t kKeyboardFlagsOffset = 0x9d;
-constexpr size_t kChatWindowInputOffset = 0x224;
-constexpr size_t kInputTextOffset = 0x1ec;
+constexpr size_t kChatWindowInputOffset = 0x138; // ChatWnd.edit (Zeal game_ui.h)
+constexpr size_t kInputTextOffset = 0x110; // EditWnd.InputText (Zeal game_ui.h)
 constexpr size_t kStartPositionOffset = 0x1dc;
 constexpr size_t kEndPositionOffset = 0x1e0;
 constexpr size_t kMaxBytesOffset = 0x1e8;
@@ -111,7 +111,7 @@ bool Write(void* object, size_t offset, const T& value) {
 
 bool IsChatInput(void* manager, void* focused) {
   if (!focused || manager != ResolvePointer(g_module, g_validation,
-          addresses::WindowManager, 0x178))
+          addresses::WindowManager, 0xD0))
     return false;
   void* chatManager = ResolvePointer(g_module, g_validation,
       addresses::ChatWindowManager, kChatWindowCount * sizeof(void*));
@@ -129,10 +129,10 @@ bool IsChatInput(void* manager, void* focused) {
 bool GetFocusedInput(void* manager, void*& input) {
   input = nullptr;
   void* focused = nullptr;
-  BYTE editable = 0;
+  // Quarm: no known editable-flag offset (Zeal uses SetFocus instead);
+  // pointer identity with a chat window's edit box is the check.
   return Read(manager, kFocusWindowOffset, focused) && IsChatInput(manager, focused) &&
-         Read(focused, kEditableOffset, editable) && editable != 0 &&
-         Readable(focused, 0x314) && (input = focused) != nullptr;
+         Readable(focused, 0x114) && (input = focused) != nullptr;
 }
 
 bool GetText(void* edit, CxStrRep*& rep, const char*& bytes, uint32_t& length,
@@ -501,42 +501,174 @@ void* ResolveFunction(uintptr_t preferredVa, const BYTE* expected, size_t length
 bool g_advChatSuppressKeys = false;
 
 bool SetNativeChatInputFocus(bool focus) {
-  (void)focus;
-  // Quarm stage 4b TODO: CXWndManager focus-window offset is RoF2-specific;
-  // until mapped, never touch the native focus window from adv-chat focus.
-  return false;
+  static void* savedFocus = nullptr;
+  static bool savedValid = false;
+  static void* savedInput = nullptr;
+  void* manager = ResolvePointer(g_module, g_validation, addresses::WindowManager, 0xD0);
+  if (!manager) return false;
+  using SetFocusFn = void(__thiscall*)(void*);
+  const auto setFocusAddr = ResolvePreferredVA(g_module, 0x572290, 1); // CXWnd::SetFocus (Zeal BasicWnd::SetFocus)
+  auto setFocus = setFocusAddr ? reinterpret_cast<SetFocusFn>(setFocusAddr) : nullptr;
+  if (focus) {
+    void* current = nullptr;
+    if (!Read(manager, kFocusWindowOffset, current)) return false;
+    if (IsChatInput(manager, current)) return true;
+    void* chatManager = ResolvePointer(g_module, g_validation,
+        addresses::ChatWindowManager, kChatWindowCount * sizeof(void*));
+    if (!chatManager) return false;
+    void* input = nullptr;
+    // Prefer the second chat window's input so forcing native focus does
+    // not interfere with the main chat window; fall back to the first.
+    const size_t order[] = {1, 0};
+    for (size_t pass = 0; pass < 2 && !input; ++pass)
+      for (size_t i = order[pass]; i < kChatWindowCount; ++i) {
+        if (pass == 1 && i == 1 && kChatWindowCount > 1) continue;
+        void* chatWindow = nullptr;
+        if (Read(chatManager, i * sizeof(void*), chatWindow) && chatWindow &&
+            Read(chatWindow, kChatWindowInputOffset, input) && input)
+          break;
+        input = nullptr;
+      }
+    if (!input || !setFocus) return false;
+    savedFocus = current;
+    savedValid = true;
+    savedInput = input;
+    setFocus(input); // client marks the edit active (hotkey suppression)
+    return true;
+  }
+  if (!savedValid) return true;
+  void* restore = savedFocus;
+  void* input = savedInput;
+  savedFocus = nullptr;
+  savedInput = nullptr;
+  savedValid = false;
+  void* current = nullptr;
+  if (!input || !Read(manager, kFocusWindowOffset, current) || current != input)
+    return true;
+  if (restore && setFocus) setFocus(restore);
+  else {
+    Write(manager, kFocusWindowOffset, (void*)nullptr);
+    Write(manager, 0x28, (void*)nullptr); // CXWndManager.ActiveEdit
+  }
+  return true;
+}
+
+void* g_otherChatWindow = nullptr;
+
+std::string ReadLabelAt(void* window, size_t offset) {
+  CxStrRep* rep = nullptr;
+  if (!Read(window, offset, rep) || !rep || !Readable(rep, sizeof(CxStrRep))) return {};
+  uint32_t length = 0, encoding = 0;
+  if (!Read(rep, 8, length) || !Read(rep, 0x0c, encoding) || length == 0 || length > 64 || encoding > 1)
+    return {};
+  const size_t unit = encoding ? sizeof(wchar_t) : sizeof(char);
+  const char* bytes = reinterpret_cast<const char*>(rep) + kCxStrTextOffset;
+  if (!Readable(bytes, (static_cast<size_t>(length) + 1) * unit)) return {};
+  if (encoding)
+    return WideToUtf8(std::wstring_view(reinterpret_cast<const wchar_t*>(bytes), length));
+  return std::string(bytes, length);
+}
+
+std::string TrimLowerLabel(std::string_view s) {
+  std::string out;
+  for (char c : s) {
+    if (c == ' ' && out.empty()) continue;
+    out += (c >= 'A' && c <= 'Z') ? char(c + 32) : c;
+  }
+  while (!out.empty() && out.back() == ' ') out.pop_back();
+  return out;
 }
 
 bool HideOtherChatWindow() {
-  // Quarm stage 4c TODO: ChatWindowManager layout differs; do not walk it yet.
-  return false;
+  if (g_otherChatWindow) {
+    BYTE shown = 0;
+    if (Read(g_otherChatWindow, 0x50, shown) && !shown) return true; // BasicWnd.IsVisible
+    g_otherChatWindow = nullptr;
+  }
+  void* chatManager = ResolvePointer(g_module, g_validation,
+      addresses::ChatWindowManager, kChatWindowCount * sizeof(void*));
+  if (!chatManager) return false;
+  DWORD maxWindows = 0;
+  Read(chatManager, 0x80, maxWindows); // CChatManager.MaxChatWindows
+  if (!maxWindows || maxWindows > kChatWindowCount) maxWindows = kChatWindowCount;
+  void* fallback = nullptr;
+  void* found = nullptr;
+  for (size_t i = 0; i < maxWindows && !found; ++i) {
+    void* window = nullptr;
+    if (!Read(chatManager, i * sizeof(void*), window) || !window) continue;
+    if (i == 1) fallback = window;
+    if (TrimLowerLabel(ReadLabelAt(window, 0x60)) == "other chat") found = window; // BasicWnd.Text CXSTR
+  }
+  void* target = found ? found : fallback;
+  if (!target) return false;
+  BYTE shown = 0;
+  if (!Read(target, 0x50, shown)) return false;
+  if (shown) {
+    using ShowFn = void(__thiscall*)(void*, int, bool);
+    const auto showAddr = ResolvePreferredVA(g_module, 0x572310, 1); // CXWnd::Show (Zeal BasicWnd::show)
+    if (!showAddr) return false;
+    reinterpret_cast<ShowFn>(showAddr)(target, 0, false);
+  }
+  g_otherChatWindow = target;
+  return true;
 }
 
 bool RestoreOtherChatWindow() {
-  return false; // see HideOtherChatWindow
+  void* window = g_otherChatWindow;
+  g_otherChatWindow = nullptr;
+  if (!window) return false;
+  BYTE shown = 1;
+  if (!Read(window, 0x50, shown) || shown) return false;
+  const auto showAddr = ResolvePreferredVA(g_module, 0x572310, 1);
+  if (!showAddr) return false;
+  using ShowFn = void(__thiscall*)(void*, int, bool);
+  reinterpret_cast<ShowFn>(showAddr)(window, 1, true);
+  return true;
 }
 
 bool ReadMainChannelMap(int outMap[57]) {
-  constexpr size_t kChannelMapOffset = 0x8c; // CChatWindowManager::ChannelMap (57 ints)
+  // Quarm CChatManager.ChannelMapWnd: ChatWnd*[41] at +0x90 (Zeal
+  // game_ui.h). outMap values are window indices (0=main,1=other,
+  // -1=null, 2=leave unchanged) to keep the hud_overlay apply logic.
   void* manager = ResolvePointer(g_module, g_validation,
       addresses::ChatWindowManager, kChatWindowCount * sizeof(void*));
   if (!manager) return false;
-  void* second = nullptr;
-  if (!Read(manager, sizeof(void*), second) || !second) return false;
-  for (int i = 0; i < 57; ++i)
-    if (!Read(manager, kChannelMapOffset + i * sizeof(int), outMap[i])) return false;
+  DWORD maxWindows = 0;
+  if (!Read(manager, 0x80, maxWindows) || maxWindows < 2 || maxWindows > kChatWindowCount) return false;
+  void* windows[32]{};
+  for (DWORD i = 0; i < maxWindows; ++i)
+    if (!Read(manager, i * sizeof(void*), windows[i])) return false;
+  for (int c = 0; c < 57; ++c) {
+    if (c >= 41) { outMap[c] = 2; continue; }
+    void* mapped = nullptr;
+    if (!Read(manager, 0x90 + c * sizeof(void*), mapped)) return false;
+    int idx = 2;
+    if (!mapped) idx = -1;
+    else for (DWORD i = 0; i < maxWindows; ++i) if (windows[i] == mapped) { idx = int(i); break; }
+    outMap[c] = idx;
+  }
   return true;
 }
 
 bool WriteMainChannelMap(const int map[57]) {
-  constexpr size_t kChannelMapOffset = 0x8c;
   void* manager = ResolvePointer(g_module, g_validation,
       addresses::ChatWindowManager, kChatWindowCount * sizeof(void*));
   if (!manager) return false;
-  void* second = nullptr;
-  if (!Read(manager, sizeof(void*), second) || !second) return false;
-  for (int i = 0; i < 57; ++i)
-    if (!Write(manager, kChannelMapOffset + i * sizeof(int), map[i])) return false;
+  DWORD maxWindows = 0;
+  if (!Read(manager, 0x80, maxWindows) || maxWindows < 2 || maxWindows > kChatWindowCount) return false;
+  void* windows[32]{};
+  for (DWORD i = 0; i < maxWindows; ++i)
+    if (!Read(manager, i * sizeof(void*), windows[i])) return false;
+  for (int c = 0; c < 41; ++c) {
+    const int idx = map[c];
+    if (idx == 2) continue; // leave unchanged (unknown/other targets preserved)
+    void* target = nullptr;
+    if (idx >= 0) {
+      if (idx >= int(maxWindows) || !windows[idx]) continue;
+      target = windows[idx];
+    }
+    if (!Write(manager, 0x90 + c * sizeof(void*), target)) return false;
+  }
   return true;
 }
 
@@ -544,7 +676,7 @@ bool NativeChatFocusReadback(void*& focused, void*& input, BYTE& editable) {
   focused = nullptr;
   input = nullptr;
   editable = 0;
-  void* manager = ResolvePointer(g_module, g_validation, addresses::WindowManager, 0x178);
+  void* manager = ResolvePointer(g_module, g_validation, addresses::WindowManager, 0xD0);
   if (!manager) return false;
   if (!Read(manager, kFocusWindowOffset, focused)) return false;
   void* chatManager = ResolvePointer(g_module, g_validation,
@@ -557,7 +689,7 @@ bool NativeChatFocusReadback(void*& focused, void*& input, BYTE& editable) {
       break;
     input = nullptr;
   }
-  if (input) Read(input, kEditableOffset, editable);
+  if (input) editable = 1; // no known editable-flag offset on Quarm; focus identity is the check
   return focused != nullptr;
 }
 

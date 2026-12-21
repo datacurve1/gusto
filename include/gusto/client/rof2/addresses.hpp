@@ -73,7 +73,7 @@ namespace gusto::client::rof2::addresses
     };
 
     inline constexpr Global ChatWindowManager{
-        0x0063D5CC, Storage::PointerStorage // placeholder until the Quarm manager layout is mapped (stage 4)
+        0x0063D5D0, Storage::PointerStorage // pInstWindows+4: CChatManager* field (Zeal game_ui.h)
     };
 
     // Additional Quarm globals used by the port (not in the RoF2 table).
