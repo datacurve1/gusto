@@ -14,6 +14,8 @@ std::uintptr_t ResolvePreferredVA(HMODULE,std::uintptr_t,std::size_t){return 0;}
 bool InstallDetour(HMODULE,const ValidatedClient&,std::uintptr_t,const BYTE*,std::size_t,const void*,void**){return false;}
 float HudTickCycleFraction(){return -1.f;}
 float HudExpPerHour(){return 0.f;}
+float HudAaExpPerHourPct(){return 0.f;}
+bool HudZealGaugeOverride(int,std::int32_t&,std::string&){return false;}
 }
 using namespace gusto::client::rof2;
 int checks=0;

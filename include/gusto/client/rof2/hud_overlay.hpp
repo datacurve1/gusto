@@ -11,6 +11,8 @@ void TickHudHooks();
 void ReadHudLocalResources(int& mana,int& maxMana,int& endurance,int& maxEndurance);
 float HudTickCycleFraction(); // Zeal server-tick gauge source; -1 until learned
 float HudExpPerHour(); // Zeal experience gauge source (raw exp points/hour)
+float HudAaExpPerHourPct(); // Zeal AA exp/hr percent (0..999)
+bool HudZealGaugeOverride(int id,int& value,std::string& text); // Zeal labels.cpp gauges 23-26,34,35
 bool HudAssistIncoming(unsigned opcode,const char* buffer,unsigned len); // Zeal AssistTarget packets; true=consumed
 void HudFloatingPacket(unsigned opcode,const char* buffer,unsigned len); // Zeal HPUpdate heals
 void HudCameraZonePacket(); // ZealCam zone reset (RequestClientZoneChange)

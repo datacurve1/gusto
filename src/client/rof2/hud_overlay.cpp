@@ -199,6 +199,7 @@ struct HudSpawn {
 };
 std::vector<HudSpawn> hudSpawns;
 hud::ExpRateTracker expTracker;
+hud::ExpRateTracker aaExpTracker; // Zeal AA exp rate (AA window total points)
 hud::TickTracker tickTracker;
 struct BuffTimerInfo { int spellId=0, durationTicks=0; };
 std::vector<BuffTimerInfo> localBuffs;
@@ -2524,6 +2525,14 @@ void RefreshHudSpawns(ULONGLONG now) {
         if(localPc&&Read(localPc,0x94,rawExp32)){ rawExp=rawExp32;
           if(expResetPending){expTracker.Reset(now,rawExp,e.level);expResetPending=false;}
           else expTracker.Add(now,rawExp,e.level);
+        }
+        { // Zeal Experience AA tracking: AA-window total points + CharInfo AA exp
+          int aaTotal=-1;void* aaWnd=nullptr;
+          if(const auto a=VA(0x63d604,sizeof(void*)))Read(reinterpret_cast<void*>(a),0,aaWnd);
+          if(aaWnd){int unspent=0,spent=0;if(Read(aaWnd,0x980,unspent)&&Read(aaWnd,0x984,spent))aaTotal=unspent+spent;}
+          std::int32_t aaExp=0;
+          if(aaTotal>=0&&aaTotal<=1000&&localPc&&Read(localPc,0x1528,aaExp)&&aaExp>=0&&aaExp<=330)
+            aaExpTracker.Add(now,aaExp,aaTotal);
         }
         tickTracker.Sample(now,e.mana,e.manaMax,e.level);
         { // Zeal check_autoswitch: hysteresis AA share 0/100 at level thresholds
@@ -6437,6 +6446,180 @@ int __fastcall EditWndKeyHook(void* edit,int u,unsigned int key,int modifier,cha
   }
   return originalEditWndKey?originalEditWndKey(edit,u,key,modifier,keydown):0;
 }
+// Zeal labels.cpp GetLabel/GetGauge detours: EQ UI label overrides
+// (28/29/80-89/124/125/134), with gauges sharing HudZealGaugeOverride.
+using GetLabelFn=bool(__cdecl*)(int,ZealCxStrView*,bool*,unsigned long*);
+using GetGaugeFn=int(__cdecl*)(int,ZealCxStrView*);
+GetLabelFn originalGetLabel=nullptr;
+GetGaugeFn originalGetGauge=nullptr;
+void ZealLabelPrint(ZealCxStrView* str,const std::string& text){
+  using Fn=int(__cdecl*)(ZealCxStrView*,const char*,...);
+  static Fn fn=nullptr;static bool tried=false;
+  if(!tried){tried=true;fn=reinterpret_cast<Fn>(VA(0x578110,5));}
+  if(fn)fn(str,"%s",text.c_str());
+}
+void ZealLabelDefaultEmpty(ZealCxStrView* str,bool* overrideColor,unsigned long* color){
+  if(overrideColor)*overrideColor=true;
+  if(color)*color=0xffc0c0c0;
+  ZealLabelPrint(str,"");
+}
+void ZealInventoryCounts(int& empty,int& total){
+  empty=0;total=0;
+  void* ci=Global(LocalPC);if(!ci)return;
+  for(int i=0;i<8;++i){
+    void* pack=nullptr;Read(ci,0xDD0+i*4,pack);
+    if(!pack){empty++;total++;continue;}
+    BYTE type=255,cap=0;Read(pack,0xB2,type);Read(pack,0x10D,cap);
+    if(type==1){
+      total+=cap;
+      if(cap<=10)for(int j=0;j<cap;++j){void* item=nullptr;Read(pack,0xE4+j*4,item);if(!item)empty++;}
+    }else total++;
+  }
+}
+float ZealTargetDistance2D(){
+  const auto* state=GetClientState();
+  void* self=state?state->GetLocalPlayer():nullptr;
+  void* tgt=state?state->GetTarget():nullptr;
+  if(!self||!tgt||self==tgt)return -1;
+  float sx=0,sy=0,tx=0,ty=0;
+  if(!Read(self,0x48,sx)||!Read(self,0x4c,sy)||!Read(tgt,0x48,tx)||!Read(tgt,0x4c,ty))return -1;
+  return std::hypot(tx-sx,ty-sy);
+}
+bool __cdecl GetLabelHook(int type,ZealCxStrView* str,bool* overrideColor,unsigned long* color){
+  auto noOverride=[&](){if(overrideColor)*overrideColor=false;};
+  switch(type){
+    case 28: {
+      const auto* state=GetClientState();
+      void* tgt=state?state->GetTarget():nullptr;
+      if(str&&tgt){
+        bool showId=false,showDist=false;
+        {const auto po=GetPipeOptions();showId=po.showTargetSpawnId;showDist=po.showTargetDistance;}
+        int dist=0;
+        if(showDist){const float d=ZealTargetDistance2D();dist=d>=0&&d<250?int(d):0;showDist=dist>0;}
+        if(showId||showDist){
+          std::uint16_t sid=0;Read(tgt,0x94,sid);
+          char nameBuf[64]{};Read(tgt,0x01,nameBuf);
+          char buf[256];
+          if(showId&&showDist)std::snprintf(buf,sizeof(buf),"%s (%d, %d)",nameBuf,int(sid),dist);
+          else if(showId)std::snprintf(buf,sizeof(buf),"%s (%d)",nameBuf,int(sid));
+          else std::snprintf(buf,sizeof(buf),"%s (%d)",nameBuf,dist);
+          ZealLabelPrint(str,buf);noOverride();return true;
+        }
+      }
+      break;
+    }
+    case 29: {
+      const auto* state=GetClientState();
+      void* tgt=state?state->GetTarget():nullptr;
+      BYTE tt=255;const bool has=tgt&&Read(tgt,0xa8,tt);
+      if(str&&(!has||tt>1)){
+        ZealLabelPrint(str,"");noOverride();
+        if(const auto a=VA(0x630984,4)){const int zero=0;SIZE_T w=0;WriteProcessMemory(GetCurrentProcess(),reinterpret_cast<void*>(a),&zero,4,&w);}
+        return true;
+      }
+      break;
+    }
+    case 80: {
+      int mana=0,maxMana=0;
+      if(LocalMana(mana,maxMana))ZealLabelPrint(str,std::to_string(mana)+"/"+std::to_string(maxMana));
+      noOverride();return true;
+    }
+    case 81: {
+      char buf[64];std::snprintf(buf,sizeof(buf),"%.0f",double(std::clamp(HudExpPerHour()/330.0*100.0,0.0,999.0)));
+      ZealLabelPrint(str,buf);noOverride();return true;
+    }
+    case 82: {
+      const auto* state=GetClientState();
+      void* tgt=state?state->GetTarget():nullptr;
+      std::uint16_t owner=0;
+      if(tgt&&Read(tgt,0x96,owner)&&owner){
+        void* ownEnt=Spawn(owner);
+        if(ownEnt){char buf[64]{};Read(ownEnt,0x01,buf);ZealLabelPrint(str,buf);noOverride();return true;}
+      }
+      ZealLabelDefaultEmpty(str,overrideColor,color);return true;
+    }
+    case 83: case 85: {
+      int empty=0,total=0;ZealInventoryCounts(empty,total);
+      const int val=type==83?empty:total-empty;
+      ZealLabelPrint(str,std::to_string(val));
+      if(overrideColor)*overrideColor=true;
+      if(color)*color=empty<=0?0xffff0000:empty==1?0xffffff00:0xffc0c0c0;
+      return true;
+    }
+    case 84: {
+      int empty=0,total=0;ZealInventoryCounts(empty,total);
+      ZealLabelPrint(str,std::to_string(total));noOverride();return true;
+    }
+    case 86: {
+      char buf[64];std::snprintf(buf,sizeof(buf),"%.0f",double(HudAaExpPerHourPct()));
+      ZealLabelPrint(str,buf);noOverride();return true;
+    }
+    case 87: {
+      const float d=ZealTargetDistance2D();
+      if(d<0||d>=250){ZealLabelDefaultEmpty(str,overrideColor,color);return true;}
+      char buf[64];std::snprintf(buf,sizeof(buf),"%.0f",double(d));
+      ZealLabelPrint(str,buf);noOverride();return true;
+    }
+    case 88: case 89: {
+      const auto* state=GetClientState();
+      void* tgt=state?state->GetTarget():nullptr;
+      BYTE tt=255;unsigned anon=0;
+      const bool has=tgt&&Read(tgt,0xa8,tt);
+      if(has&&tt==0)Read(tgt,0x114,anon);
+      if(!has||tt>1||(tt==0&&anon!=0)){ZealLabelDefaultEmpty(str,overrideColor,color);return true;}
+      if(type==88){
+        BYTE lvl=0;Read(tgt,0xAD,lvl);
+        ZealLabelPrint(str,std::to_string(int(lvl)));
+      }else{
+        BYTE cls=0;Read(tgt,0xA9,cls);
+        int c=cls;if(c>16&&c<32)c-=16;
+        ZealLabelPrint(str,hud::ClassShortName(c));
+      }
+      noOverride();return true;
+    }
+    case 124: {
+      int mana=0,maxMana=0;
+      if(LocalMana(mana,maxMana))ZealLabelPrint(str,std::to_string(mana));
+      noOverride();return true;
+    }
+    case 125: {
+      int mana=0,maxMana=0;
+      if(LocalMana(mana,maxMana))ZealLabelPrint(str,std::to_string(maxMana));
+      noOverride();return true;
+    }
+    case 134: {
+      void* controlled=Global(addresses::ControlledPlayer);
+      void* actor=nullptr;
+      if(controlled&&Read(controlled,0x84,actor)&&actor){
+        void* rider=nullptr;Read(actor,0x198,rider);
+        std::uint16_t race=0;Read(controlled,0xAA,race);
+        if(rider&&race==216){void* rai=nullptr;if(Read(rider,0x84,rai)&&rai)actor=rai;}
+        std::uint16_t sid=0;Read(actor,0x27C,sid);
+        if(sid==0xFFFF)sid=0;
+        if(sid>0&&sid<4000){
+          void* mgr=nullptr;const auto ma=VA(0x805cb0,sizeof(void*));
+          if(ma)Read(reinterpret_cast<void*>(ma),0,mgr);
+          void* spell=nullptr;
+          if(mgr&&Read(mgr,std::size_t(sid)*sizeof(void*),spell)&&spell){
+            const char* namePtr=nullptr;Read(spell,0xD0,namePtr);
+            if(namePtr){char buf[128]{};SIZE_T got=0;ReadProcessMemory(GetCurrentProcess(),namePtr,buf,sizeof(buf)-1,&got);ZealLabelPrint(str,buf);noOverride();}
+          }
+        }
+      }
+      return true;
+    }
+    default: break;
+  }
+  return originalGetLabel?originalGetLabel(type,str,overrideColor,color):false;
+}
+int __cdecl GetGaugeHook(int type,ZealCxStrView* str){
+  int value=0;std::string text;
+  if(HudZealGaugeOverride(type,value,text)){
+    if(type==24||type==25||(type>=26&&type<=34))ZealLabelPrint(str,text);
+    return value;
+  }
+  return originalGetGauge?originalGetGauge(type,str):0;
+}
 void __fastcall CameraHook(void *camera, void *) {
   // With camera enhancements off (and no owned FOV to restore) the hook
   // only needs to call through; skip its per-frame memory reads.
@@ -6521,6 +6704,131 @@ void HudToggleCam(){
   ZealSetCameraView(update);
 }
 void HudCameraZonePacket(){camResetPending=true;} // Zeal RequestClientZoneChange -> deferred callback_zone
+bool HudZealGaugeOverride(int id,int& value,std::string& text){
+  value=0;text.clear();
+  if(id==23){ // Zeal experience gauge: permille of %(330xp=100%)/hr
+    value=int(std::clamp(HudExpPerHour()*1000.f/330.f,0.f,1000.f));return true;
+  }
+  if(id==24){ // Zeal tick gauge: drains 1000->0 over the 6010ms tick
+    const float frac=HudTickCycleFraction();
+    if(frac<0)return false;
+    const long rem=long((1.f-frac)*6010.f);long secs=rem/1000+1;if(secs>6)secs=6;
+    text=std::to_string(secs);value=int(rem*1000/6010);return true;
+  }
+  if(id==35){ // Zeal AA exp/hr gauge (labels.cpp case 35)
+    value=int(std::clamp(HudAaExpPerHourPct()*10.f,0.f,1000.f));return true;
+  }
+  void* charInfo=Global(LocalPC);
+   const auto* st=GetClientState();
+   void* selfEnt=st?st->GetLocalPlayer():nullptr;
+   void* actorInfo=nullptr;if(selfEnt)Read(selfEnt,0x84,actorInfo);
+   unsigned gameTime=0;if(void* disp=Global(addresses::Display))Read(disp,0xC8,gameTime);
+      if(id==25){
+    unsigned rec=0;
+    if(actorInfo){unsigned timeout=0;Read(actorInfo,0x160,timeout);if(timeout>gameTime)rec=timeout-gameTime;}
+    text=std::to_string(int((rec+500)/1000));value=int(std::clamp(rec*1000/2500,0u,1000u));return true;
+   }
+   if(id>=26&&id<=33){
+    const int idx=id-26;int val2=0;std::string txt="0";
+    std::int16_t spellId=0;
+    bool valid=charInfo&&Read(charInfo,0xB32+idx*2,spellId)&&spellId>0&&spellId<4000;
+    void* spellPtr=nullptr;
+    if(valid){void* mgr=nullptr;if(const auto ma2=VA(0x805cb0,sizeof(void*)))Read(reinterpret_cast<void*>(ma2),0,mgr);valid=mgr&&Read(mgr,std::size_t(spellId)*sizeof(void*),spellPtr)&&spellPtr!=nullptr;}
+    std::uint16_t casting=0;
+    if(valid&&actorInfo)Read(actorInfo,0x27C,casting);
+    unsigned timeout=0;
+    if(valid&&actorInfo)Read(actorInfo,0xD8+idx*4,timeout);
+    if(valid&&casting!=spellId&&timeout>gameTime){
+     const int timeLeft=int(timeout-gameTime);
+     txt=std::to_string((timeLeft+500)/1000);
+     std::int32_t full=0;if(spellPtr)Read(spellPtr,0x1C,full);
+     full=std::max(1000,full);
+     val2=int(std::clamp(1000*timeLeft/full,0,1000));
+    }
+    text=txt;value=val2;return true;
+   }
+   if(id==34){
+    std::string txt="";int val2=0;
+    BYTE ready=1;const auto ra=VA(0x7cd844,1);
+    if(ra)Read(reinterpret_cast<const void*>(ra),0,ready);
+    if(selfEnt&&actorInfo&&charInfo&&!ready){
+     auto itemDelay=[&](int slot)->unsigned{
+      void* item=nullptr;Read(charInfo,0xD7C+slot*4,item);if(!item)return 0;
+      BYTE delay=0,skill=0;Read(item,0x1DD,delay);Read(item,0x1E1,skill);
+      if(!delay)return 0;
+      if(skill<6)return unsigned(delay)*100;
+      if(skill==0x16){
+       void* base=nullptr;if(const auto ba=VA(0x7f7aec,sizeof(void*)))Read(reinterpret_cast<void*>(ba),0,base);void* row=nullptr;unsigned v=0;
+       if(base&&Read(base,std::size_t(delay)*sizeof(void*),row)&&row)Read(row,sizeof(unsigned),v);
+       return v;
+      }
+      return 0;
+     };
+     BYTE lastAtk=0;Read(actorInfo,0x91,lastAtk);
+     unsigned attackDelay=0;bool isBow=false;
+     if(lastAtk==11){
+      attackDelay=itemDelay(10);
+      BYTE skill=0;void* ri=nullptr;Read(charInfo,0xD7C+10*4,ri);
+      if(ri)Read(ri,0x1E1,skill);
+      if(skill==0x16){
+       // Zeal ranged skilldict lookup uses the ranged item delay index directly
+       BYTE d=0;if(ri)Read(ri,0x1DD,d);
+       void* base=nullptr;if(const auto ba=VA(0x7f7aec,sizeof(void*)))Read(reinterpret_cast<void*>(ba),0,base);void* row=nullptr;unsigned v=0;
+       if(base&&d&&Read(base,std::size_t(d)*sizeof(void*),row)&&row)Read(row,sizeof(unsigned),v);
+       attackDelay=v;
+      }
+      isBow=attackDelay>0&&skill==5;
+     }
+     if(!attackDelay){
+      void* prim=nullptr;Read(charInfo,0xD7C+12*4,prim);
+      BYTE delay=0,skill=0;
+      if(prim){Read(prim,0x1DD,delay);Read(prim,0x1E1,skill);}
+      if(!prim||!delay){
+       // Zeal get_hand_to_hand_delay (monk/beastlord tables, default 35)
+       static const BYTE kMnkHum[]={99,35,35,35,35,35,35,35,35,35,35,35,35,35,35,35,35,35,35,35,35,35,35,35,35,35,35,35,34,34,34,34,33,33,33,33,32,32,32,32,31,31,31,31,30,30,30,30,29,29,29,29,28,28,28,28,27,27,27,27,26,24,22};
+       static const BYTE kMnkIks[]={99,35,35,35,35,35,35,35,35,35,35,35,35,35,35,35,35,35,35,35,35,35,35,35,35,35,35,35,35,35,34,34,34,34,34,34,33,33,33,33,33,33,32,32,32,32,32,32,31,31,31,31,31,31,30,30,30,30,30,30,29,25,23};
+       static const BYTE kBst[]={99,35,35,35,35,35,35,35,35,35,35,35,35,35,35,35,35,35,35,35,35,35,35,35,35,35,35,35,35,34,34,34,34,34,33,33,33,33,33,32,32,32,32,32,31,31,31,31,31,30,30,30,30,30,29,29,29,29,29,28,28,28,28,28};
+       std::uint16_t lvl16=0,race16=0;BYTE clsB=0;
+       Read(charInfo,0x90,lvl16);Read(charInfo,0x8A,race16);Read(charInfo,0x8C,clsB);
+       const int level=lvl16;
+       int h2h=35;
+       if(clsB==7){ // Monk
+        void* hands=nullptr;Read(charInfo,0xD7C+11*4,hands);
+        std::uint16_t wid=0;
+        if(hands)Read(hands,0xB4,wid);
+        if(hands&&wid==10652&&level>50)h2h=16;
+        else if(level>62)h2h=race16==128?21:20;
+        else if(level>=0)h2h=race16==128?kMnkIks[level]:kMnkHum[level];
+       }else if(clsB==15){ // Beastlord
+        if(level>63)h2h=27;else if(level>=0)h2h=kBst[level];
+       }
+       attackDelay=unsigned(h2h)*100;
+      }else if(skill<6||skill==0x2d){
+       attackDelay=unsigned(delay)*100;
+      }else if(skill==0x16){
+       void* base=nullptr;if(const auto ba=VA(0x7f7aec,sizeof(void*)))Read(reinterpret_cast<void*>(ba),0,base);void* row=nullptr;unsigned v=0;
+       if(base&&Read(base,std::size_t(delay)*sizeof(void*),row)&&row)Read(row,sizeof(unsigned),v);
+       attackDelay=v;
+      }
+     }
+     if(attackDelay){
+      using ModifyFn=unsigned(__thiscall*)(void*,unsigned,unsigned);
+      static ModifyFn fn=nullptr;static bool tried=false;
+      if(!tried){tried=true;fn=reinterpret_cast<ModifyFn>(VA(0x50a039,5));}
+      if(fn)attackDelay=fn(selfEnt,attackDelay,isBow?1:0);
+     }
+     unsigned attackTimer=0;Read(actorInfo,0x68,attackTimer);
+     const unsigned delayTime=gameTime-attackTimer;
+     if(attackDelay&&attackDelay>delayTime){
+      const int timeLeft=int(attackDelay-delayTime);
+      txt=std::to_string((timeLeft+999)/1000);
+      val2=int(std::clamp(1000u*timeLeft/attackDelay,0u,1000u));
+     }
+    }
+    text=txt;value=val2;return true;
+   }
+  return false;
+}
 void HudFloatingPacket(unsigned opcode,const char* buffer,unsigned len){
   // Zeal handle_hp_update_packet (OP 0x40B2): green +percent heals, pre-client-update.
   if(opcode!=0x40B2||!buffer||len<12)return;
@@ -6708,6 +7016,8 @@ bool InstallHudHooks(HMODULE module, const ValidatedClient &validation) {
     };
     // Zeal ui_buff detours (whole-instruction lengths from objdump).
     installRuntime(0x409334,6,reinterpret_cast<void*>(&BuffRefreshHook),reinterpret_cast<void**>(&originalBuffRefresh));
+    installRuntime(0x436680,7,reinterpret_cast<void*>(&GetLabelHook),reinterpret_cast<void**>(&originalGetLabel));
+    installRuntime(0x43600d,5,reinterpret_cast<void*>(&GetGaugeHook),reinterpret_cast<void**>(&originalGetGauge));
     installRuntime(0x4095fe,7,reinterpret_cast<void*>(&BuffPostDrawHook),reinterpret_cast<void**>(&originalBuffPostDraw));
     installRuntime(0x40a2a4,6,reinterpret_cast<void*>(&CastPostDrawHook),reinterpret_cast<void**>(&originalCastPostDraw));
     // Buff click-through: SidlWnd vtable swaps (Zeal hook_type_vtable slots)
@@ -6744,6 +7054,10 @@ float HudTickCycleFraction(){
 }
 float HudExpPerHour(){
   return float(expTracker.PointsPerHour(GetTickCount64()));
+}
+float HudAaExpPerHourPct(){
+  const double pph=aaExpTracker.PointsPerHour(GetTickCount64());
+  return float(std::clamp(pph/330.0*100.0,0.0,999.0));
 }
 // Zeal SetCameraLens override (camera_mods.cpp): in game, the lens FOV
 // parameter is 2x the stored half-angle FOV; on the character select
@@ -8272,7 +8586,7 @@ void ResetHudState() {
   trackedTarget=trackedPrevTarget=nullptr; trackedTargetId=trackedPrevTargetId=0;
   draggingCorpseId=0; draggingCorpseName.clear();
   pendingConsentName.clear(); pendingHudCommands.clear(); expResetPending=true;
-  localBuffs.clear(); tickTracker=hud::TickTracker{};
+  localBuffs.clear(); tickTracker=hud::TickTracker{}; aaExpTracker=hud::ExpRateTracker{};
   externalMapData.reset(); UpdateExternalMap({}); arrowSliding=false;
   map = {};
   mapZone.clear();
