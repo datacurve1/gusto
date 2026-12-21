@@ -157,6 +157,11 @@ float TargetRingInnerRadius(float outer, float innerPercent);
 std::uint32_t ConColorForLevels(int playerLevel, int npcLevel);
 // Triangle-wave fade 0..1 for the auto-attack indicator pulse.
 float AttackFadeFactor(std::uint64_t nowMs, float cyclesPerSecond);
+// Zeal get_target_blink_fade_factor: triangle fade whose cycle time is
+// 300ms * speedFactor (minimum 2ms); returns 1 when auto-attack-only
+// blinking is requested but the client is not auto-attacking.
+float TargetBlinkFadeFactor(std::uint64_t nowMs, float speedFactor,
+                            bool autoAttackOnly, bool attacking);
 // Zeal notification sounds (tell/invite comboboxes): display label ->
 // RoF2 soundassets.txt wav name (lowercase). Index 0 is None.
 struct NotificationSound {

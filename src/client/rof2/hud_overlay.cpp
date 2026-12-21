@@ -248,6 +248,8 @@ using WheelFn = void(__cdecl *)(int);
 using CameraFn = void(__thiscall *)(void *);
 using ProcessMouseFn = void(__cdecl *)();
 ProcessMouseFn originalProcessMouse = nullptr;
+using SetCameraLensFn = int(__cdecl *)(int, float, float, float, float);
+SetCameraLensFn originalSetCameraLens = nullptr; // eqgfx_dx8 t3dSetCameraLens (Zeal)
 MouseFn originalLeftDown = nullptr, originalRightDown = nullptr;
 bool flushNativeMouse = false;
 std::atomic_bool worldLeftHeld{false}, worldRightHeld{false};
@@ -694,19 +696,10 @@ void Load() {
   cfg.maxZoom = number(L"MaxZoom", 100, 5, 200);
 }
 void UpdateZoom() {
-  auto p = reinterpret_cast<void *>(VA(0x9d0de4));
-  float current = 0;
-  if (!Read(p, 0, current))
-    return;
-  float wanted = cfg.camera ? cfg.maxZoom : originalMaxZoom;
-  if (current != lastMaxZoom && current != originalMaxZoom) {
-    lastError = "Camera zoom constant is owned by another modification";
-    return;
-  }
-  if (current != wanted && StoreFloat(p, wanted)) {
-    lastMaxZoom = wanted;
-    zoomOwned = cfg.camera;
-  }
+  // Quarm/Zeal has no RoF2 max-zoom constant to patch: Zeal clamps zoom
+  // inside ZealCam (max_zoom_out=100). cfg.maxZoom is retained as the
+  // ZealCam clamp for the future full camera port; nothing to write here.
+  (void)lastMaxZoom; (void)zoomOwned; (void)originalMaxZoom;
 }
 
 struct Vertex {
@@ -3450,8 +3443,9 @@ void DrawAssistBar(void *render,const D3DVIEWPORT8& view,const PlayerSnapshot& p
     }
   auto state=GetClientState(); void* target=state?state->GetTarget():nullptr;
   if(!target)return;
-  std::uint32_t targetId=0;
-  if(!Read(target,0x148,targetId)||!targetId)return;
+  std::uint16_t targetId16=0;
+  if(!Read(target,0x94,targetId16)||!targetId16)return; // Entity.SpawnId (WORD)
+  const std::uint32_t targetId=targetId16;
   const auto& links=cfg.assistMode==0?lastVictimByAttacker:lastAttackerByVictim;
   const auto found=links.find(targetId);
   if(found==links.end()||now-found->second.born>ULONGLONG(cfg.assistWindowMs))return;
@@ -3763,10 +3757,11 @@ void DrawTargetRing(void* render,const D3DVIEWPORT8& view,const PlayerSnapshot& 
   std::uint32_t base=cfg.targetRingTargetColor?0xffff70c9u
       :hud::ConColorForLevels(int(player.level),found->level);
   BYTE attacking=0;
-  Read(reinterpret_cast<void*>(VA(0xddf618,0x83f9c)),0x83f92,attacking);
+  // Zeal is_autoattacking(): direct byte at 0x7F6FFE in eqgame.
+  Read(reinterpret_cast<void*>(VA(0x7f6ffe,1)),0,attacking);
   float fade=1.f;
-  if(cfg.targetRingIndicator&&attacking)
-    fade=hud::AttackFadeFactor(GetTickCount64(),cfg.targetRingFlash);
+  if(cfg.targetRingIndicator)
+    fade=hud::TargetBlinkFadeFactor(GetTickCount64(),cfg.targetRingFlash,true,attacking!=0);
   if(fade<1.f){
     auto scaled=[&](int shift){return std::uint32_t(((base>>shift)&255)*fade);};
     base=(base&0xFF000000u)|(scaled(16)<<16)|(scaled(8)<<8)|scaled(0);
@@ -3781,14 +3776,14 @@ void DrawTargetRing(void* render,const D3DVIEWPORT8& view,const PlayerSnapshot& 
   // Textures render in their own colors at full opacity (no alpha);
   // the configured transparency applies only to the solid cone walls.
   const std::uint32_t texColorBand=texColor|0xFF000000u;
-  // Ground the ring at the target's feet. RoF2 actor origins sit at
-  // model-center height (live-confirmed: the ring floated at the waist),
-  // so drop half the model height from the actor origin.
+  // Ground the ring at the target's feet. Zeal grounds at ActorInfo.Z
+  // (terrain height under the actor) and draws the band 0.3 above it
+  // (render_ring height=0.3f); the fallback drops half the model height
+  // from the Entity origin to approximate the feet.
   float groundZ=actorFields.position.z;
   if(found->height>0&&found->height<200)
     groundZ-=found->height*.5f; // Entity origin is model-center; drop to feet
-  { // Zeal grounds its ring at ActorInfo.Z (terrain height under the actor)
-    void* actorInfo=nullptr;
+  { void* actorInfo=nullptr;
     float terrainZ=0;
     if(Read(found->object,0x84,actorInfo)&&actorInfo&&Read(actorInfo,0x48,terrainZ)&&std::isfinite(terrainZ))
       groundZ=terrainZ;
@@ -3796,7 +3791,7 @@ void DrawTargetRing(void* render,const D3DVIEWPORT8& view,const PlayerSnapshot& 
   const float cz=groundZ;
   auto proj=[&](float radius,float ang,float z,float& x,float& y,float& d,float& rhw){
     const Point p{actorFields.position.x+std::cos(ang)*radius,
-                  actorFields.position.y+std::sin(ang)*radius,cz+z-1.5f};
+                  actorFields.position.y+std::sin(ang)*radius,cz+z};
     return ScreenHeadPoint(p,0,vp,view,x,y,&d,&rhw);
   };
   RingTexEntry* ringTex=nullptr;
@@ -5244,8 +5239,70 @@ bool InstallHudHooks(HMODULE module, const ValidatedClient &validation) {
 void ReadHudLocalResources(int& mana,int& maxMana,int& endurance,int& maxEndurance){
   LocalMana(mana,maxMana);LocalEndurance(endurance,maxEndurance);
 }
+// Zeal SetCameraLens override (camera_mods.cpp): in game, the lens FOV
+// parameter is 2x the stored half-angle FOV; on the character select
+// screen, widen the horizontal FOV for wide aspect ratios. Gated by
+// Gusto's Camera enhancements toggle (Zeal's MouseSmoothing default-on
+// is not adopted as a default here).
+int __cdecl QuarmSetCameraLens(int a1, float fov, float aspect_ratio,
+                               float a4, float a5) {
+  if (cfg.camera) {
+    int gamestate = -1;
+    if (const auto addr = ResolvePreferredVA(game, 0x809478, sizeof(void *))) {
+      void *gameClass = nullptr;
+      if (Read(reinterpret_cast<void *>(addr), 0, gameClass) && gameClass)
+        Read(gameClass, 0x5ac, gamestate);
+    }
+    if (gamestate == 1) { // GAMESTATE_CHARSELECT (Zeal aspect widening)
+      if (std::isfinite(fov) && std::isfinite(aspect_ratio) && aspect_ratio > 0) {
+        const double pi = 3.14159265358979323846;
+        const double origAspect = 4.0 / 3.0;
+        const double origHor = (pi / 180.0) * double(fov) / 2.0;
+        const double vertFov = std::atan(std::tan(origHor) / origAspect);
+        const float scaleRatio = aspect_ratio +
+            std::max(0.f, (aspect_ratio - float(origAspect)) * aspect_ratio);
+        const double horFov = std::atan(std::tan(vertFov) * double(scaleRatio));
+        const float widened = float(2.0 * horFov * (180.0 / pi));
+        if (std::isfinite(widened) && widened > 0) fov = widened;
+      }
+    } else if (gamestate == 5 || gamestate == 253) { // INGAME / LOGGINGIN
+      fov = 2 * std::clamp(cfg.fov, 45.f, 90.f); // Zeal /fov range; 0.5x in lens
+    }
+  }
+  return originalSetCameraLens ? originalSetCameraLens(a1, fov, aspect_ratio, a4, a5) : 0;
+}
+void SyncZealFov() {
+  // Zeal synchronize_fov: CameraInfo.FieldOfView (+0x20) = stored FOV.
+  if (!cfg.camera || !InGame()) return;
+  void *cam = nullptr;
+  const auto var = VA(0x63b928, sizeof(void *));
+  if (!var || !Read(reinterpret_cast<void *>(var), 0, cam) || !cam) return;
+  StoreFloat(static_cast<BYTE *>(cam) + 0x20, std::clamp(cfg.fov, 45.f, 90.f));
+}
 void TickHudHooks() {
   TickPipes();
+  if (!originalSetCameraLens) {
+    static ULONGLONG nextLensRetry = 0;
+    if (GetTickCount64() >= nextLensRetry) {
+      bool ok = false;
+      if (auto *gfx = GetModuleHandleA("eqgfx_dx8.dll")) {
+        if (FARPROC proc = GetProcAddress(gfx, "t3dSetCameraLens")) {
+          BYTE actual[6]{};
+          // Audited entry: mov ecx,[esp+4]; xor edx,edx (whole instructions).
+          static constexpr BYTE kExpected[6] = {0x8b, 0x4c, 0x24, 0x04, 0x33, 0xd2};
+          if (Read(reinterpret_cast<const void *>(proc), 0, actual) && std::memcmp(actual, kExpected, 6) == 0)
+            ok = InstallModuleDetour(game, token, gfx,
+                reinterpret_cast<std::uintptr_t>(proc) -
+                    reinterpret_cast<std::uintptr_t>(gfx),
+                actual, sizeof(actual),
+                reinterpret_cast<void *>(&QuarmSetCameraLens),
+                reinterpret_cast<void **>(&originalSetCameraLens));
+        }
+      }
+      if (!ok) nextLensRetry = GetTickCount64() + 5000;
+    }
+  }
+  SyncZealFov();
   if (!InGame() || GetInitializationStatus() != InitializationStatus::Ready ||
       originalCamera)
     return;
@@ -6602,7 +6659,8 @@ void DrawHudOverlay(IDirect3DDevice8 *device, void *render) {
     if(curTarget!=trackedTarget){
       trackedPrevTarget=trackedTarget; trackedPrevTargetId=trackedTargetId;
       trackedTarget=curTarget; trackedTargetId=0;
-      if(curTarget)Read(curTarget,0x148,trackedTargetId);
+      if(curTarget){ std::uint16_t id16=0;
+        if(Read(curTarget,0x94,id16))trackedTargetId=id16; } // Entity.SpawnId
     }
     if(!pendingConsentName.empty()){
       SubmitHudCommand(("/consent "+pendingConsentName).c_str());
@@ -7072,56 +7130,43 @@ bool ConsentEligible(const std::string& name){
   return RaidPlayerNames().contains(name);
 }
 std::string ReadSpawnName(void* spawn){
-  char buf[64]{};
-  if(!spawn||!Read(spawn,0xa4,buf))return {};
+  // Quarm Entity.Name (+0x01, 30 bytes); corpses are "Name's_corpse0".
+  char buf[31]{};
+  if(!spawn||!Read(spawn,0x01,buf))return {};
   buf[sizeof(buf)-1]='\0';
   return buf;
 }
 struct CorpseCandidate{void* object=nullptr;std::uint32_t id=0;std::string rawName;};
-std::string ReadDisplayedName(void* spawn){
-  char buf[64]{};
-  if(!spawn||!Read(spawn,0xe4,buf))return {};
-  buf[sizeof(buf)-1]='\0';
-  return buf;
-}
-// PC corpse detection on RoF2: the spawn keeps the player record
-// (type 0, Name = owner only), while DisplayedName (+0xe4) carries the
-// "<Player>'s corpse" label the client itself uses for targeting.
-// Dead StandState (0x78) on a type-0 spawn is the fallback signal.
+// Quarm has no RoF2 DisplayedName field; Entity.Name is the corpse label.
+std::string ReadDisplayedName(void* spawn){ return ReadSpawnName(spawn); }
+// Zeal: player corpses are EntityTypes::PlayerCorpse (3) named
+// "Name's_corpse0" (cf. RaidBars::FindNearestCorpse).
 bool IsPcCorpseSpawnAt(void* spawn){
   BYTE type=255;
-  if(!spawn||!Read(spawn,0x125,type))return false;
-  if(type!=0&&type!=2)return false;
-  if(hud::IsPlayerCorpseName(ReadDisplayedName(spawn)))return true;
-  BYTE stand=255;
-  if(type==0&&Read(spawn,0x35c,stand)&&stand==0x78)return true;
-  if(type==2)return hud::IsPlayerCorpseName(ReadSpawnName(spawn));
-  return false;
+  if(!spawn||!Read(spawn,0xa8,type))return false;
+  return type==3;
 }
 bool NearestPlayerCorpse(float maxDist,CorpseCandidate& out){
   float selfX=0,selfY=0;bool haveSelf=false;
   for(const auto& e:hudSpawns)if(e.id==localId){selfX=e.position.x;selfY=e.position.y;haveSelf=true;break;}
   if(!haveSelf)return false;
-  void* spawn=nullptr;
-  if(!Read(Global(SpawnManager),8,spawn))return false;
+  void* spawn=Global(SpawnManager); // EntListPtr var -> Entity list head
   std::unordered_set<void*> seen;
   float bestSq=maxDist*maxDist;bool found=false;
   while(spawn&&seen.size()<4096&&seen.insert(spawn).second){
-    BYTE type=255;float x=0,y=0;void* next=nullptr;std::uint32_t id=0;
-    Read(spawn,0x125,type);Read(spawn,0x68,x);Read(spawn,0x64,y);Read(spawn,0x148,id);
-    if((type==0||type==2)&&IsPcCorpseSpawnAt(spawn)){
+    BYTE magic=0,type=255;std::uint16_t id16=0;float x=0,y=0;void* next=nullptr;
+    if(!Read(spawn,0,magic)||magic!=0x03)break; // Zeal StructType validity
+    Read(spawn,0xa8,type);Read(spawn,0x94,id16); // Type, SpawnId (WORD)
+    if(type==3){
+      Read(spawn,0x4c,x);Read(spawn,0x48,y); // semantic X,Y (memory Y,X)
       const float dx=x-selfX,dy=y-selfY,distSq=dx*dx+dy*dy;
       if(distSq<bestSq){
-        // Prefer the displayed corpse name for /target (the client
-        // accepts "Amgeon's corpse" verbatim, verified live).
-        std::string dispName=ReadDisplayedName(spawn);
         bestSq=distSq;
-        out={spawn,id,hud::IsPlayerCorpseName(dispName)?std::move(dispName)
-                                                       :ReadSpawnName(spawn)};
+        out={spawn,id16,ReadSpawnName(spawn)};
         found=true;
       }
     }
-    if(!Read(spawn,8,next))break;
+    if(!Read(spawn,0x7c,next))break; // Entity.Next
     spawn=next;
   }
   return found;
@@ -7148,10 +7193,9 @@ std::string DragCommand(const std::string& arg){
   void* target=state?state->GetTarget():nullptr;
   std::uint32_t targetId=0;
   if(target&&IsPcCorpseSpawnAt(target)){
-    Read(target,0x148,targetId);
-    std::string dispName=ReadDisplayedName(target);
-    std::string corpseName=hud::IsPlayerCorpseName(dispName)
-        ? dispName : ReadSpawnName(target);
+    std::uint16_t id16=0;
+    if(Read(target,0x94,id16))targetId=id16; // Entity.SpawnId (WORD)
+    std::string corpseName=ReadSpawnName(target);
     if(targetId&&targetId==draggingCorpseId){
       draggingCorpseId=0;
       draggingCorpseName.clear();
@@ -7606,8 +7650,8 @@ bool HandleHudCommand(std::string_view text, std::string &reply) {
             ", emoticons=" + std::to_string(bubbleEmoticons.size()) +
             ", ringDiag=" + lastRingDiag +
             ", local mana=" + std::to_string(localManaCurrent) + "/" + std::to_string(localManaMaximum) +
-            ", input=" + (originalProcessMouse && originalLeftDown && originalRightDown ? "attached" : "unavailable") +
-            ", camera=" + (originalCamera ? "attached" : "waiting") +
+            ", input=" + (originalProcessMouse ? "attached" : "unavailable") +
+            ", camera=" + (originalSetCameraLens ? "attached" : "waiting") +
             ", settings=" + (settingsPath.empty() ? "unavailable" : "saved");
     if (!lastError.empty())
       reply += "; " + lastError;

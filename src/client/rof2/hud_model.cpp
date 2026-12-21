@@ -1092,6 +1092,19 @@ float AttackFadeFactor(std::uint64_t nowMs, float cyclesPerSecond) {
   const float tri = phase < .5 ? float(phase * 2.) : float(2. - phase * 2.);
   return std::clamp(tri, 0.f, 1.f);
 }
+float TargetBlinkFadeFactor(std::uint64_t nowMs, float speedFactor,
+                            bool autoAttackOnly, bool attacking) {
+  // Zeal::Game::get_target_blink_fade_factor (game_functions.cpp).
+  if (autoAttackOnly && !attacking) return 1.f;
+  const float cycleTimeMs =
+      std::max(2.f, (!std::isfinite(speedFactor) || speedFactor <= 0)
+                        ? 2.f
+                        : 300.f * speedFactor);
+  const float fraction =
+      float(std::fmod(double(nowMs), double(cycleTimeMs))) / cycleTimeMs;
+  const float fade = fraction < .5f ? fraction * 2.f : (1.f - fraction) * 2.f;
+  return std::clamp(fade, 0.f, 1.f);
+}
 std::string LowerAscii(std::string_view text) {
   std::string out;
   for (char c : text)
@@ -1338,6 +1351,14 @@ std::string StripCorpseOwnerName(std::string_view name) {
       owner.erase(owner.begin());
     return owner;
   }
+  // Quarm/Zeal corpse names look like "Name's_corpse0": Zeal's strip_name
+  // drops everything from the apostrophe on.
+  if (const std::size_t apostrophe = lower.find('\'');
+      apostrophe != std::string_view::npos) {
+    const std::string_view suffix = lower.substr(apostrophe);
+    if (suffix.rfind("'s corpse", 0) == 0 || suffix.rfind("'s_corpse", 0) == 0)
+      return trimmed.substr(0, apostrophe);
+  }
   constexpr std::string_view possessive = "'s corpse";
   if (lower.size() >= possessive.size() &&
       lower.compare(lower.size() - possessive.size(), possessive.size(),
@@ -1351,10 +1372,21 @@ std::string StripCorpseOwnerName(std::string_view name) {
 }
 bool IsPlayerCorpseName(std::string_view rawName) {
   const std::string lower = LowerAscii(rawName);
-  const bool hasSuffix =
+  bool hasSuffix =
       lower.rfind("corpse of ", 0) == 0 ||
       (lower.size() >= 9 && lower.compare(lower.size() - 9, 9, "'s corpse") == 0) ||
       (lower.size() >= 7 && lower.compare(lower.size() - 7, 7, " corpse") == 0);
+  if (!hasSuffix) {
+    // Zeal/Quarm form "Name's_corpse0" (optional trailing digits).
+    if (const std::size_t apostrophe = lower.find('\'');
+        apostrophe != std::string_view::npos) {
+      std::string_view suffix = lower.substr(apostrophe);
+      if (suffix.rfind("'s_corpse", 0) == 0) {
+        suffix.remove_prefix(9);
+        hasSuffix = suffix.find_first_not_of("0123456789") == std::string_view::npos;
+      }
+    }
+  }
   if (!hasSuffix)
     return false;
   const std::string owner = StripCorpseOwnerName(rawName);

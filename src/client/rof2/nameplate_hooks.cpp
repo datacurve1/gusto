@@ -700,8 +700,16 @@ namespace gusto::client::rof2
 
         bool IsAttackingTargetNpc(void* self)
         {
-            (void)self;
-            return false; // Quarm: attacking-state fields not mapped yet (attack flash inert)
+            // Zeal: auto-attack is the direct byte is_autoattacking()
+            // (0x7F6FFE); the blink/flash applies to the current target.
+            if (!self) return false;
+            const auto* state = GetClientState();
+            if (!state || state->GetTarget() != self) return false;
+            static std::uintptr_t addr = 0;
+            static bool tried = false;
+            if (!tried) { tried = true; addr = ResolvePreferredVA(g_module, 0x7f6ffe, 1); }
+            BYTE attacking = 0;
+            return addr && ReadValue(reinterpret_cast<const void*>(addr), attacking) && attacking != 0;
         }
 
         void __fastcall ActorNameSetterHook(
@@ -844,21 +852,26 @@ namespace gusto::client::rof2
             return IsAttackingTargetNpc(sprite);
         }
 
+        void* EntityById(std::uint16_t id) {
+            // Zeal get_entity_by_id: Entity*[5000] at 0x78C47C.
+            if (!id || id >= 5000) return nullptr;
+            const auto table = ResolvePreferredVA(g_module, 0x78c47c, 5000 * sizeof(void*));
+            void* ent = nullptr;
+            return table && ReadValue(reinterpret_cast<const void*>(
+                                   table + std::size_t(id) * sizeof(void*)), ent) ? ent : nullptr;
+        }
         std::string PetOwnerFor(void* spawn) {
             if (!nativePetOwners || !g_validation.IsValidFor(g_module)) return {};
-            BYTE type=255; std::uint32_t owner=0;
+            // Zeal Entity: PetOwnerSpawnId WORD +0x96, Name +0x01 (30).
+            BYTE type=255; std::uint16_t owner=0;
             if (!ReadValue(static_cast<const BYTE*>(spawn)+kCharacterTypeOffset,type) || type!=1 ||
-                !ReadValue(static_cast<const BYTE*>(spawn)+0x38c,owner) || !owner || owner>INT_MAX) return {};
-            void* manager=ResolvePointer(g_module,g_validation,{0xe641d0,addresses::Storage::PointerStorage},0x18);
-            const auto address=ResolvePreferredVA(g_module,0x5996e0,5);
-            if (!manager || !address) return {};
-            using LookupFn=void*(__thiscall*)(void*,int);
-            void* player=reinterpret_cast<LookupFn>(address)(manager,int(owner));
+                !ReadValue(static_cast<const BYTE*>(spawn)+0x96,owner) || !owner) return {};
+            void* player=EntityById(owner);
             if (!player || !ReadValue(static_cast<const BYTE*>(player)+kCharacterTypeOffset,type) || type!=0) return {};
-            std::array<char,64> name{};
-            if (!ReadValue(static_cast<const BYTE*>(player)+0xa4,name)) return {};
-            const auto end=std::find(name.begin(),name.end(),'\0');
-            return end==name.end()?std::string{}:std::string(name.begin(),end);
+            std::array<char,31> name{};
+            if (!ReadValue(static_cast<const BYTE*>(player)+0x01,name)) return {};
+            name.back()='\0';
+            return std::string(name.data());
         }
         void __fastcall ChangeBoneStringSpriteHook(void* self,void*,int bone,const char* text) {
             const auto original=g_originalChangeBoneStringSprite;
@@ -948,11 +961,11 @@ namespace gusto::client::rof2
             refreshOne(target);
         }
         if (changed || checkPets) {
-            // Only invoke native code on objects still in the live spawn list.
-            void* manager=ResolvePointer(g_module,g_validation,
-                {0xe641d0,addresses::Storage::PointerStorage},0x18);
+            // Only invoke native code on objects still in the live Entity list
+            // (Zeal: head *(Entity**)0x7F9498, Next +0x7C, magic 0x03).
             void* spawn=nullptr;
-            if (manager) ReadValue(static_cast<const BYTE*>(manager)+8,spawn);
+            if (const auto entListVar=ResolvePreferredVA(g_module,0x7f9498,sizeof(void*)))
+                ReadValue(reinterpret_cast<const void*>(entListVar),spawn);
             static thread_local std::unordered_set<void*> seen;
             seen.clear();
             while (spawn && seen.size()<4096 &&
@@ -962,13 +975,15 @@ namespace gusto::client::rof2
                 // fields below can be copied directly instead of paying a
                 // VirtualQuery per field via ReadValue.
                 const auto* bytes=static_cast<const BYTE*>(spawn);
+                if (bytes[0]!=0x03) break; // Entity StructType magic (Zeal check)
                 void* next=nullptr;
-                std::memcpy(&next,bytes+8,sizeof(next));
+                std::memcpy(&next,bytes+0x7c,sizeof(next)); // Entity.Next
                 BYTE type=255; std::memcpy(&type,bytes+kCharacterTypeOffset,sizeof(type));
-                std::uint32_t id=0,owner=0;
-                std::memcpy(&id,bytes+0x148,sizeof(id));
-                std::memcpy(&owner,bytes+0x38c,sizeof(owner));
-                const auto identity=std::make_pair(id,owner);
+                std::uint16_t id16=0,owner16=0;
+                std::memcpy(&id16,bytes+0x94,sizeof(id16));   // SpawnId (WORD)
+                std::memcpy(&owner16,bytes+0x96,sizeof(owner16)); // PetOwnerSpawnId
+                const std::uint32_t owner=owner16;
+                const std::pair<std::uint32_t,std::uint32_t> identity{id16,owner16};
                 const auto old=owners.find(spawn);
                 const bool ownerChanged=type==kNpcType &&
                     ((owner && (old==owners.end() || old->second!=identity)) ||

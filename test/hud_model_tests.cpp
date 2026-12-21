@@ -139,6 +139,15 @@ int main() {
         "pink-white attack flash changes about 15.5 times per second");
   Check(!AttackFlashWhite(1000,0)&&!AttackFlashWhite(1000,std::numeric_limits<float>::quiet_NaN()),
         "invalid flash rates do not corrupt animation");
+  Check(Near(TargetBlinkFadeFactor(0,1,true,true),0)&&
+            Near(TargetBlinkFadeFactor(150,1,true,true),1)&&
+            Near(TargetBlinkFadeFactor(300,1,true,true),0)&&
+            Near(TargetBlinkFadeFactor(75,1,true,true),.5f),
+        "Zeal blink fade triangle at 300ms*speed cycle");
+  Check(Near(TargetBlinkFadeFactor(150,1,true,false),1)&&
+            Near(TargetBlinkFadeFactor(150,1,false,false),1)&&
+            Near(TargetBlinkFadeFactor(151,0,true,true),1),
+        "Zeal blink fade attack-only gate and degenerate speed");
   click.Cancel(); click.Press(10,20,4000,500,4,4); click.Release(5000);
   Check(!click.Press(10,20,5100,500,4,4),"long first hold cannot become an OS double click");
   Check(!ShowManaBar(false,false,true)&&!ShowStaminaBar(false),"NPCs never receive mana or stamina bars");
@@ -623,13 +632,17 @@ int main() {
   }
   Check(IsPlayerCorpseName("Amgeon's corpse") &&
             IsPlayerCorpseName("Corpse of Bob") &&
+            IsPlayerCorpseName("Bob's_corpse0") &&
+            IsPlayerCorpseName("Bob's_corpse12") &&
             !IsPlayerCorpseName("a larval bleeder's corpse") &&
             !IsPlayerCorpseName("a troll invader's corpse") &&
             !IsPlayerCorpseName("Bob") &&
-            !IsPlayerCorpseName("bob's corpse"),
+            !IsPlayerCorpseName("bob's corpse") &&
+            !IsPlayerCorpseName("Bob's_corpse0x"),
         "player corpse name detection");
   Check(StripCorpseOwnerName("Corpse of Bob") == "Bob" &&
             StripCorpseOwnerName("Bob's corpse") == "Bob" &&
+            StripCorpseOwnerName("Bob's_corpse0") == "Bob" &&
             StripCorpseOwnerName("Bob corpse") == "Bob" &&
             StripCorpseOwnerName("Bob") == "Bob",
         "corpse owner name stripping");

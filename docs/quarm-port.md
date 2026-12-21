@@ -10,6 +10,52 @@ in `../zeal-ref` — Zeal itself does no PE validation, it hardcodes VAs.
 This fork (`port/quarm` branch in `gusto-quarm/gusto`) diverges from the
 RoF2 Gusto in `~/gusto`, which stays untouched.
 
+## Source-of-truth policy: Zeal first
+
+For Quarm, the Zeal source in `../zeal-ref` is the source of truth for
+most features: addresses, struct layouts, coordinate transforms, render
+and input hooks, and feature behavior/defaults. Precedence when sources
+disagree:
+
+1. **Zeal (Quarm)** — client memory layout and any feature Zeal implements.
+2. **Explicit Gusto behavior** the user asked for on Quarm (Crosstalk
+   relay/`/ct`, Gusto Chat tabs and per-tab Main Chat filtering, chat
+   bubbles/external map window, target-ring heading-lock default,
+   `>>Name<<` selected-target marker).
+3. **RoF2 Gusto code** — only as the starting point to adapt, never as
+   evidence for a Quarm offset or convention. RoF2 offsets left in shared
+   code are bugs to remove as they are found, not fallbacks.
+
+Retained Gusto deviations from Zeal: the PE-timestamp/SizeOfImage
+validation gate (Zeal hardcodes VAs with no validation), Gusto's settings
+file/menu, and the ProcessMouseEvent suppression while Gusto UI owns the
+mouse (ZealCam will reconcile this with Zeal's ProcessMouseAndGetKey).
+
+### Parity audit
+
+Aligned to Zeal: Entity/spawn/group/raid snapshots (incl. the Y,X
+position order and 0..512 heading), map transforms and bundled maps,
+nameplate status/class/con colors and target marker, autoattack byte
+(`0x7F6FFE`) and blink fade, player-corpse identification, pet-owner
+lookup/sweep, FOV via `t3dSetCameraLens` + CameraInfo sync, target-ring
+terrain grounding/height/cone layering.
+
+Not yet Zeal-aligned (backlog, in rough priority order):
+
+- Full ZealCam: mouse smoothing/sensitivity (ProcessMouseAndGetKey
+  `0x52437F`, procMouse `0x537707`, DoCamAI `0x4DB384`), wheel zoom
+  transitions/clamp, click-through and left-click-con, dampen-levitation.
+  (Gusto's max-zoom setting is stored only until this lands.)
+- Named-pipe snapshot (`pipe_snapshot.cpp` still reads RoF2 offsets;
+  Zeal `named_pipe.cpp` is the format/source reference).
+- Tag 3D arrows/icons (Zeal `tag_arrows.cpp`); tag text works.
+- Native chat-box enhancements (Zeal `chat.cpp` input handling:
+  tab-completion/clipboard in the native box); Gusto Chat input works.
+- Assist-bar inference thresholds (Zeal `assist_target.cpp` packet logic).
+- Floating damage sources (Zeal `floating_damage.cpp` packet-driven).
+- Zeal target-blink *fade* on nameplate tint (Gusto's white attack-flash
+  toggle is retained and now gated on Zeal's autoattack byte).
+
 ## Key structural differences
 
 | Area | RoF2 (Gusto today) | Quarm/Titanium (Zeal) |
