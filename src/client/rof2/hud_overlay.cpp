@@ -143,6 +143,7 @@ struct Settings {
   int zoom = 2, above = 30, below = 30, bigHit = 100, layers = 15;
   float x = -1, y = 40, scale = 1, smoothing = .12f, fov = 45, maxZoom = 100;
   float sensX=.1f,sensY=.1f,sens3X=.1f,sens3Y=.1f; bool useOldSens=false; // Zeal MouseSensitivity
+  bool camLock=true; // Zeal CamLock
 } cfg;
 hud::MinimapGesture mapGesture;
 bool menu = false, fullMap = false, dragging = false, dragMoved = false,
@@ -465,7 +466,7 @@ void Save() {
   put(L"Y", cfg.y);
   put(L"Scale", cfg.scale);
   put(L"Smoothing", cfg.smoothing);
-  put(L"Fov", cfg.fov); put(L"SensX",cfg.sensX); put(L"SensY",cfg.sensY); put(L"Sens3X",cfg.sens3X); put(L"Sens3Y",cfg.sens3Y); put(L"OldSens",cfg.useOldSens);
+  put(L"Fov", cfg.fov); put(L"SensX",cfg.sensX); put(L"SensY",cfg.sensY); put(L"Sens3X",cfg.sens3X); put(L"Sens3Y",cfg.sens3Y); put(L"OldSens",cfg.useOldSens); put(L"CamLock",cfg.camLock);
   put(L"MaxZoom", cfg.maxZoom);
   section.push_back(L'\0');
   if (!WritePrivateProfileSectionW(L"GustoHUD",section.c_str(),settingsPath.c_str()))
@@ -699,7 +700,7 @@ void Load() {
   cfg.maxZoom = number(L"MaxZoom", 100, 5, 200);
   cfg.sensX=number(L"SensX",.1f,0,2); cfg.sensY=number(L"SensY",.1f,0,2);
   cfg.sens3X=number(L"Sens3X",.1f,0,2); cfg.sens3Y=number(L"Sens3Y",.1f,0,2);
-  cfg.useOldSens=get(L"OldSens",0)!=0;
+  cfg.useOldSens=get(L"OldSens",0)!=0; cfg.camLock=get(L"CamLock",1)!=0;
 }
 void UpdateZoom() {
   // Quarm/Zeal has no RoF2 max-zoom constant to patch: Zeal clamps zoom
@@ -1524,6 +1525,7 @@ void Action(int a) {
   case 242: cfg.sensY=std::clamp(cfg.sensY-.05f,0.f,2.f); break;
   case 243: cfg.sensY=std::clamp(cfg.sensY+.05f,0.f,2.f); break;
   case 244: cfg.useOldSens=!cfg.useOldSens; break;
+  case 245: cfg.camLock=!cfg.camLock; break;
   case 18:
     cfg.above = std::min(1000, cfg.above + 10);
     break;
@@ -3392,6 +3394,7 @@ void DrawMenu(const D3DVIEWPORT8 &view) {
     adjust("Mouse sens X: "+std::to_string(int(cfg.sensX*100)),240,241);
     adjust("Mouse sens Y: "+std::to_string(int(cfg.sensY*100)),242,243);
     row("Old sensitivity scaling",cfg.useOldSens,244);
+    row("Camera lock (chase)",cfg.camLock,245);
     int mode=0; Read(reinterpret_cast<void*>(VA(0xd1fd9c)),0,mode);
     adjust("Native camera mode: "+std::to_string(mode),71,72);
   } else if(menuPage==5) {
@@ -5345,6 +5348,154 @@ bool ZealCanMove(void* controlled){
   BYTE stand=0;
   return Read(ent,0xb1,stand)&&(stand==100||stand==111); // Standing/Ducking
 }
+// ZealCam view replacement (camera_mods.cpp): DoCamAI override, wheel
+// zoom transitions, cam-lock chase. Left-pan/cursor, auto-follow and
+// dampen-levitation remain backlog.
+float zealCamPitch=0,zealCamYaw=0,zealCamZoom=0,zealDesiredZoom=0;
+bool camChaseMode=false,camResetPending=false;
+float ZealMaxZoom(){return std::clamp(cfg.maxZoom,5.f,100.f);} // Zeal max_zoom_out=100 cap
+float ZealPitchToNormal(float gp){float s=(gp/128.f)*90.f;return std::clamp(s,-89.99f,89.99f);}
+float ZealPitchToGame(float zp){float u=(zp/90.f)*128.f;return std::clamp(u,-128.f,128.f);}
+bool ZealKeyDown(int idx){
+  const auto a=VA(0x7ce04c,4);int v=0; // kKeyDownStates
+  return a&&Read(reinterpret_cast<void*>(a+idx*4),0,v)&&v!=0;
+}
+bool ZealCamActiveNow(){return cfg.camera&&ZealUiActive()&&ReadCameraViewInt()==2;}
+void ZealSetCameraView(int v){
+  const auto a=VA(0x63be68,4);SIZE_T w=0;
+  if(a)WriteProcessMemory(GetCurrentProcess(),reinterpret_cast<void*>(a),&v,4,&w);
+}
+void ZealSetCamActive(){
+  if(!cfg.camera)return;
+  ZealSetCameraView(2); // ZealCam index == ThirdPerson2 slot
+  void* controlled=Global(addresses::ControlledPlayer);
+  if(controlled){float h=0;if(Read(controlled,0x54,h))zealCamYaw=h;}
+  void* pitchEnt=ZealPitchControlEntity(controlled);
+  float p=0;if(pitchEnt&&Read(pitchEnt,0x74,p))zealCamPitch=ZealPitchToNormal(p);
+  zealDesiredZoom=std::clamp(zealDesiredZoom,5.f,ZealMaxZoom());
+  zealCamZoom=zealDesiredZoom;
+}
+Point ZealViewActorHeadPos(){
+  void* self=ZealViewActorEntity();Point head{};
+  if(!self)return head;
+  Read(self,0x48,head); // Entity.Position (raw Y,X,Z order)
+  float camOff=0,modelOff=0;
+  Read(self,0x8c,camOff);Read(self,0x90,modelOff);
+  head.z+=(camOff-modelOff)-0.5f;
+  return head;
+}
+Point ZealCamPosBehind(const Point& head,float dist,float yaw,float pitchDeg){
+  static Point lastGood{};
+  const float yawRads=yaw*(2.f*hud::Pi)/512.f;
+  const float pitchRads=pitchDeg*(hud::Pi/180.f);
+  if(pitchRads>-hud::Pi/2&&pitchRads<hud::Pi/2){
+    const float horiz=dist*std::cos(pitchRads);
+    const float vert=dist*std::sin(pitchRads);
+    lastGood={head.x-horiz*std::cos(yawRads),head.y-horiz*std::sin(yawRads),head.z+vert};
+  }
+  return lastGood;
+}
+bool ZealCollideWithWorld(const Point& start,const Point& end,Point& result){
+  void* display=Global(addresses::Display);if(!display)return false;
+  using CollideFn=char(__thiscall*)(void*,float,float,float,float,float,float,float*,float*,float*,char);
+  static CollideFn fn=nullptr;static bool tried=false;
+  if(!tried){tried=true;fn=reinterpret_cast<CollideFn>(VA(0x4b3c45,5));}
+  if(!fn)return false;
+  result=end;
+  fn(display,start.x,start.y,start.z,end.x,end.y,end.z,&result.x,&result.y,&result.z,3);
+  const float dx=result.x-end.x,dy=result.y-end.y,dz=result.z-end.z;
+  return std::hypot(std::hypot(dx,dy),dz)>0.1f;
+}
+bool ZealCalcCameraPositions(Point& head,Point& wanted){
+  head=ZealViewActorHeadPos();
+  wanted=ZealCamPosBehind(head,zealCamZoom,zealCamYaw,-zealCamPitch);
+  Point result=wanted;
+  if(ZealCollideWithWorld(head,wanted,result)){wanted=result;return false;}
+  return true;
+}
+float ZealGetPitch(const Point& camPos,const Point& target){
+  const float dx=target.x-camPos.x,dy=target.y-camPos.y,dz=target.z-camPos.z;
+  const float pitch=std::atan2(dz,std::hypot(dx,dy))*(180.f/hud::Pi);
+  return pitch*(128.f/90.f);
+}
+int ZealRegionFromPos(Point& pos){
+  static int lastGood=0;
+  void* display=Global(addresses::Display);if(!display)return lastGood;
+  void* world=nullptr;Read(display,0x4,world);
+  using RegionFn=int(__cdecl*)(void*,Point*);
+  static RegionFn fn=nullptr;static bool tried=false;
+  if(!tried){tried=true;const auto a=VA(0x7f9a30,sizeof(void*));void* f=nullptr;
+    if(a&&Read(reinterpret_cast<void*>(a),0,f))fn=reinterpret_cast<RegionFn>(f);}
+  if(!fn)return lastGood;
+  const int r=fn(world,&pos);
+  if(r!=-1)lastGood=r;
+  return lastGood;
+}
+void ZealHandleDoCamAI(){
+  if(!ZealCamActiveNow())return;
+  Point head,wanted;
+  ZealCalcCameraPositions(head,wanted);
+  void* camInfo=nullptr;const auto var=VA(0x63b928,sizeof(void*));
+  if(var)Read(reinterpret_cast<void*>(var),0,camInfo);
+  if(!camInfo)return;
+  SIZE_T w=0;
+  WriteProcessMemory(GetCurrentProcess(),static_cast<BYTE*>(camInfo)+0x08,&wanted,sizeof(wanted),&w);
+  StoreFloat(static_cast<BYTE*>(camInfo)+0x14,zealCamYaw);
+  StoreFloat(static_cast<BYTE*>(camInfo)+0x18,ZealGetPitch(wanted,head));
+  const int region=ZealRegionFromPos(wanted);
+  WriteProcessMemory(GetCurrentProcess(),static_cast<BYTE*>(camInfo)+0x04,&region,4,&w);
+}
+void ZealUpdateDesiredZoom(float zoom){
+  zealDesiredZoom+=zoom;
+  const float mx=ZealMaxZoom();
+  if(zealDesiredZoom>mx)zealDesiredZoom=mx;
+  else if(zealDesiredZoom<5&&zoom<0)zealDesiredZoom=0;
+  if(zealDesiredZoom==0&&ZealCamActiveNow()){
+    void* pitchEnt=ZealPitchControlEntity(Global(addresses::ControlledPlayer));
+    if(pitchEnt)StoreFloat(static_cast<BYTE*>(pitchEnt)+0x74,ZealPitchToGame(zealCamPitch));
+    ZealSetCameraView(0);
+  }
+  if(zoom>0&&ZealCamActiveNow()){
+    Point h,w;if(!ZealCalcCameraPositions(h,w))zealDesiredZoom-=zoom;
+  }
+}
+bool ZealHandleMouseWheel(int delta){
+  if(!ZealUiActive()||!cfg.camera)return false;
+  const int view=ReadCameraViewInt();
+  if(view!=0&&view!=2)return false;
+  int hover=0;const auto ha=VA(0x809dd8,4); // mouse_hover_window
+  if(ha)Read(reinterpret_cast<void*>(ha),0,hover);
+  if(hover)return false;
+  if(delta<0&&view==0)ZealSetCamActive();
+  else if(delta&&view==2)ZealUpdateDesiredZoom(delta>0?-5.f:5.f);
+  return true;
+}
+void ZealCallbackZone(){
+  void* controlled=Global(addresses::ControlledPlayer);
+  if(controlled){float h=0;if(Read(controlled,0x54,h))zealCamYaw=h;zealCamPitch=0;}
+  if(zealDesiredZoom>0){zealDesiredZoom=std::clamp(zealDesiredZoom,5.f,ZealMaxZoom());zealCamZoom=zealDesiredZoom;}
+  camChaseMode=false;
+}
+void ZealProcessTimeTick(){
+  if(camResetPending){camResetPending=false;ZealCallbackZone();}
+  const int view=ReadCameraViewInt();
+  bool zoomOut=ZealKeyDown(19); // CMD_ZOOM_OUT
+  if(zoomOut&&view==0){ZealSetCamActive();zoomOut=false;}
+  if(!ZealCamActiveNow())return;
+  if(ZealKeyDown(18))ZealUpdateDesiredZoom(-0.3f); // CMD_ZOOM_IN
+  else if(zoomOut)ZealUpdateDesiredZoom(5>zealDesiredZoom?(5-zealDesiredZoom):0.3f);
+  zealCamZoom+=(zealDesiredZoom-zealCamZoom)*0.3f;
+  void* controlled=Global(addresses::ControlledPlayer);
+  if(camChaseMode&&controlled){float h=0;if(Read(controlled,0x54,h))zealCamYaw=h;}
+  camChaseMode=(ZealKeyDown(5)||ZealKeyDown(6))&&cfg.camLock; // CMD_RIGHT/LEFT
+  if(ZealKeyDown(17))zealCamPitch=0.f; // CMD_CENTER_VIEW
+  void* pitchEnt=ZealPitchControlEntity(controlled);
+  if(pitchEnt){
+    float p=0;Read(pitchEnt,0x74,p);
+    if(ZealKeyDown(17)||(ZealKeyDown(15)&&p<0)||(ZealKeyDown(16)&&p>0)) // PITCH_UP/DOWN keys
+      StoreFloat(static_cast<BYTE*>(pitchEnt)+0x74,0.f);
+  }
+}
 void ZealUpdateFpsSensitivity(){
   const auto now=GetTickCount64();
   if(camSensLastTick){
@@ -5371,18 +5522,23 @@ void ZealHandleProcessMouse(){
   if(ZealUiActive()&&cfg.camera){
     Guard guard;
     ZealUpdateFpsSensitivity();
+    ZealProcessTimeTick();
   }
-  prevView=view; // view-change sync (ZealCam activation) lands with DoCamAI
+  if(prevView!=view&&ZealUiActive()&&cfg.camera&&view==2)ZealSetCamActive();
+  prevView=view;
 }
 bool ZealHandleProcMouse(){
   Guard guard;
   if(!cfg.camera||!ZealUiActive())return false;
   void* controlled=Global(addresses::ControlledPlayer);
   if(!controlled)return false;
-  if(ReadCameraViewInt()!=0)return false; // FirstPerson only (Zeal also handles ZealCam view 2)
-  BYTE rbutton=0;const auto ra=VA(0x7985ea,1);
-  if(ra)Read(reinterpret_cast<void*>(ra),0,rbutton);
-  if(!rbutton)return true; // Zeal: skip native procMouse with no look input
+  const int view=ReadCameraViewInt();
+  const bool isZeal=view==2;
+  if(view!=0&&!isZeal)return false; // FirstPerson + ZealCam view only
+  BYTE rbutton=0,lbutton=0;
+  if(const auto ra=VA(0x7985ea,1))Read(reinterpret_cast<void*>(ra),0,rbutton);
+  if(const auto la=VA(0x798614,1))Read(reinterpret_cast<void*>(la),0,lbutton);
+  if(!rbutton&&!(lbutton&&isZeal))return true; // Zeal: skip native procMouse, nothing to do
   const auto da=VA(0x798586,4);if(!da)return false;
   std::int16_t dx=0,dy=0;
   Read(reinterpret_cast<void*>(da),0,dx);Read(reinterpret_cast<void*>(da),2,dy);
@@ -5397,16 +5553,27 @@ bool ZealHandleProcMouse(){
   BYTE invert=0;const auto ia=VA(0x7985e8,1);
   if(ia)Read(reinterpret_cast<void*>(ia),0,invert);
   if(invert)smoothY=-smoothY;
-  if(ZealCanMove(controlled)){
-    float heading=0;
-    if(Read(controlled,0x54,heading)){
-      StoreFloat(static_cast<BYTE*>(controlled)+0x6C,std::fabs(smoothX)>0.1f?-smoothX/1000.f:0.f); // MovementSpeedHeading
+  if(rbutton&&ZealCanMove(controlled)){
+    float heading=0;Read(controlled,0x54,heading);
+    StoreFloat(static_cast<BYTE*>(controlled)+0x6C,std::fabs(smoothX)>0.1f?-smoothX/1000.f:0.f); // MovementSpeedHeading
+    if(isZeal){
+      zealCamYaw-=smoothX;
+      zealCamYaw=std::fmod(zealCamYaw+512.f,512.f);
+      StoreFloat(static_cast<BYTE*>(controlled)+0x54,zealCamYaw);
+    }else{
       StoreFloat(static_cast<BYTE*>(controlled)+0x54,heading-smoothX);
     }
+  }else if(isZeal){
+    zealCamYaw-=smoothX; // left-button pan independent of heading
   }
   if(std::fabs(smoothY)>0){
     void* pitchEnt=ZealPitchControlEntity(controlled);
-    if(pitchEnt&&pitchEnt==ZealViewActorEntity()){
+    if(isZeal){
+      zealCamPitch=std::clamp(zealCamPitch-smoothY,-89.9f,89.9f);
+      int shift=0;const auto ka=VA(0x799738,4); // KeyMods+Shift
+      if(ka)Read(reinterpret_cast<void*>(ka),0,shift);
+      if(shift&&pitchEnt)StoreFloat(static_cast<BYTE*>(pitchEnt)+0x74,ZealPitchToGame(zealCamPitch));
+    }else if(pitchEnt&&pitchEnt==ZealViewActorEntity()){
       float pitch=0;
       if(Read(pitchEnt,0x74,pitch)){
         pitch=std::clamp(pitch-smoothY,-128.f,128.f);
@@ -5428,6 +5595,18 @@ ProcMouseFn originalProcMouse=nullptr;
 void __fastcall ProcMouseHook(void* game,void* unused,int a1){
   if(ZealHandleProcMouse())return;
   if(originalProcMouse)originalProcMouse(game,unused,a1);
+}
+using DoCamAIFn=void(__fastcall*)(int,int,void*);
+DoCamAIFn originalDoCamAI=nullptr;
+void __fastcall DoCamAIHook(int display,int u,void* player){
+  if(originalDoCamAI)originalDoCamAI(display,u,player);
+  ZealHandleDoCamAI();
+}
+using MouseWheelFn=int(__fastcall*)(void*,int,int);
+MouseWheelFn originalMouseWheel=nullptr;
+int __fastcall MouseWheelHook(void* mgr,int unused,int delta){
+  if(ZealHandleMouseWheel(delta))return 0;
+  return originalMouseWheel?originalMouseWheel(mgr,unused,delta):0;
 }
 void __fastcall CameraHook(void *camera, void *) {
   // With camera enhancements off (and no owned FOV to restore) the hook
@@ -5495,6 +5674,7 @@ void __fastcall CameraHook(void *camera, void *) {
 }
 } // namespace
 
+void HudCameraZonePacket(){camResetPending=true;} // Zeal RequestClientZoneChange -> deferred callback_zone
 void HudFloatingPacket(unsigned opcode,const char* buffer,unsigned len){
   // Zeal handle_hp_update_packet (OP 0x40B2): green +percent heals, pre-client-update.
   if(opcode!=0x40B2||!buffer||len<12)return;
@@ -5631,6 +5811,17 @@ bool InstallHudHooks(HMODULE module, const ValidatedClient &validation) {
       InstallDetour(game, token, 0x537707, actual10, sizeof(actual10),
                     reinterpret_cast<void*>(&ProcMouseHook),
                     reinterpret_cast<void**>(&originalProcMouse));
+    BYTE actual6[6]{};
+    const auto addr3 = ResolvePreferredVA(module, 0x4db384, sizeof(actual6));
+    if (addr3 && Read(reinterpret_cast<void*>(addr3), 0, actual6))
+      InstallDetour(game, token, 0x4db384, actual6, sizeof(actual6),
+                    reinterpret_cast<void*>(&DoCamAIHook),
+                    reinterpret_cast<void**>(&originalDoCamAI));
+    const auto addr4 = ResolvePreferredVA(module, 0x55b2e0, sizeof(actual6));
+    if (addr4 && Read(reinterpret_cast<void*>(addr4), 0, actual6))
+      InstallDetour(game, token, 0x55b2e0, actual6, sizeof(actual6),
+                    reinterpret_cast<void*>(&MouseWheelHook),
+                    reinterpret_cast<void**>(&originalMouseWheel));
   }
   { // Zeal SendMessage hook (0x54E51A): outgoing assist interception
     BYTE actual[5]{};
@@ -8163,6 +8354,8 @@ bool HandleHudCommand(std::string_view text, std::string &reply) {
       cfg.sens3Y = f;
     else if (sub == "oldsens")
       toggle(cfg.useOldSens, value);
+    else if (sub == "camlock")
+      toggle(cfg.camLock, value);
     else if (sub == "mode" && parse(value, f) && f >= 0 && f <= 4 &&
              std::floor(f) == f) {
       auto p = VA(0xd1fd9c);

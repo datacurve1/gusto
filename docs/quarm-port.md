@@ -52,12 +52,10 @@ envelope retained).
 
 Not yet Zeal-aligned (backlog, in rough priority order):
 
-- ZealCam view replacement: DoCamAI `0x4DB384` camera-position override,
-  wheel zoom transitions/clamp, cam-lock chase, left-pan/cursor,
-  click-through and left-click-con, dampen-levitation. (Mouse
-  smoothing/sensitivity for first-person already follows Zeal via
-  ProcessMouseAndGetKey + procMouse; Gusto's max-zoom setting is stored
-  only until ZealCam zoom lands.)
+- ZealCam left-pan/cursor hiding, auto-follow, F9 toggle-view keybind
+  filtering, click-through and left-click-con, dampen-levitation.
+  (Mouse smoothing/sensitivity, DoCamAI override, wheel zoom and
+  cam-lock already follow Zeal; max zoom capped at Zeal's 100.)
 - Tag 3D arrows/icons (Zeal `tag_arrows.cpp`); tag text works.
 - Native chat-box enhancements (Zeal `chat.cpp` input handling:
   tab-completion/clipboard in the native box); Gusto Chat input works.
