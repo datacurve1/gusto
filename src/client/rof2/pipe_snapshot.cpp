@@ -53,6 +53,17 @@ std::optional<PipeEntity> Entity(void* ptr){
   BYTE byte=0;field(0xad,byte);e.level=byte;field(0xa8,byte);e.type=byte;field(0xa9,byte);e.cls=byte;
   field(0xaa,race16);e.race=race16;
   field(0x48,e.x);field(0x4c,e.y);field(0x50,e.z);field(0x54,e.heading);
+  { // Zeal appearance fields (named_pipe.cpp appearanceJson)
+   BYTE gender=0,face=0,texture=0,hairColor=0,beardColor=0,hairStyle=0,beardStyle=0;
+   field(0xac,gender);field(0xb3,face);field(0xec,texture);field(0xf0,e.height);
+   field(0x151,hairColor);field(0x152,beardColor);field(0x155,hairStyle);field(0x156,beardStyle);
+   e.gender=gender;e.face=face;e.texture=texture;e.hairColor=hairColor;e.beardColor=beardColor;e.hairStyle=hairStyle;e.beardStyle=beardStyle;
+   std::uint16_t word=0;
+   for(int i=0;i<7;++i){field(0xb4+std::size_t(i)*2,word);e.equipMaterial[i]=word;}
+   field(0xc2,word);e.equipPrimary=word;field(0xc4,word);e.equipSecondary=word;
+   for(int i=0;i<7;++i)field(0xc8+std::size_t(i)*4,e.equipColor[i]);
+   e.appearance=true;
+  }
   e.position=std::isfinite(e.x)&&std::isfinite(e.y)&&std::isfinite(e.z)&&std::isfinite(e.heading);
   return e;
  }
@@ -63,6 +74,17 @@ std::optional<PipeEntity> Entity(void* ptr){
  BYTE byte=0;if(Read(ptr,0xad,byte))e.level=byte;if(Read(ptr,0xa8,byte))e.type=byte;
  if(Read(ptr,0xa9,byte))e.cls=byte;
  std::uint16_t race16=0;if(Read(ptr,0xaa,race16))e.race=race16;
+ { BYTE gender=0,texture=0;std::uint16_t word=0;
+   if(Read(ptr,0xac,gender)&&Read(ptr,0xec,texture)&&Read(ptr,0xf0,e.height)){
+    e.gender=gender;e.texture=texture;e.appearance=true;
+    BYTE face=0,hc=0,bc=0,hs=0,bs=0;
+    if(Read(ptr,0xb3,face))e.face=face;if(Read(ptr,0x151,hc))e.hairColor=hc;if(Read(ptr,0x152,bc))e.beardColor=bc;
+    if(Read(ptr,0x155,hs))e.hairStyle=hs;if(Read(ptr,0x156,bs))e.beardStyle=bs;
+    for(int i=0;i<7;++i)if(Read(ptr,0xb4+i*2,word))e.equipMaterial[i]=word;
+    if(Read(ptr,0xc2,word))e.equipPrimary=word;if(Read(ptr,0xc4,word))e.equipSecondary=word;
+    for(int i=0;i<7;++i)Read(ptr,0xc8+i*4,e.equipColor[i]);
+   }
+  }
  e.position=Read(ptr,0x48,e.x)&&Read(ptr,0x4c,e.y)&&Read(ptr,0x50,e.z)&&Read(ptr,0x54,e.heading)&&std::isfinite(e.x)&&std::isfinite(e.y)&&std::isfinite(e.z)&&std::isfinite(e.heading);
  return e;
 }
@@ -81,7 +103,7 @@ void Snapshot(){
   { // Zeal GroupInfo (direct 0x7912B0): EntityList +0x148, 5 members
    auto* groupInfo=VA(0x7912b0,0x15c);
    for(int i=0;i<5;++i){void* member=nullptr;
-    if(Read(groupInfo,0x148+i*4,member)&&member)if(auto e=Entity(member);e&&e->id!=s.self.id)s.group.push_back(*e);
+    if(Read(groupInfo,0x148+i*4,member)&&member)if(auto e=Entity(member))s.group.push_back(*e); // Zeal: all slots incl. self
    }
   }
   ReadHudLocalResources(s.mana,s.maxMana,s.endurance,s.maxEndurance);
@@ -91,6 +113,7 @@ void Snapshot(){
   for(int i=0;i<raidCount;++i){
    std::size_t off=0x48+std::size_t(i)*0xd0; // RaidMember stride 0xD0
    PipeRaidMember m;m.entity.name=Name(raid,off);if(m.entity.name.empty())continue;
+   m.classText=Name(raid,off+0x48);{char lt[8]{};if(Read(raid,off+0x40,lt)){lt[sizeof(lt)-1]='\0';m.levelText=lt;}}
    char levelText[8]{};if(Read(raid,off+0x40,levelText)){levelText[sizeof(levelText)-1]='\0';m.entity.level=std::atoi(levelText);}
    std::uint16_t cls16=0;if(Read(raid,off+0xc8,cls16))m.entity.cls=cls16; // ClassValue
    BYTE groupLeader=0;Read(raid,off+0xcb,groupLeader); // IsGroupLeader
