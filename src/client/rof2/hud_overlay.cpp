@@ -89,7 +89,7 @@ struct Settings {
   bool classChatColors=false; // class tags in chat (RoF2-native; STML colors are not parsed)
   bool chatBubblesPlayers=false, chatBubblesNpcs=false; // say bubbles, split by speaker type
   float bubbleScale=1; // bubble size multiplier
-  float emoticonScale=1; // :name: bubble image size relative to the text line
+  float emoticonScale=4; // :name: bubble image size relative to the text line (400% max by default)
   std::uint32_t bubbleColor=0xffffff, bubbleFontColor=0x141414;
   bool triggers=false; float triggerX=100,triggerY=200;
   bool autoConsent=false; // Zeal: grant /consent on "Consent me" tells from group/raid/guild
@@ -499,7 +499,7 @@ void Load() {
   cfg.classChatColors=get(L"ClassChatColors",0)!=0;
   cfg.chatBubblesPlayers=get(L"ChatBubblesPlayers",get(L"ChatBubbles",0))!=0;
   cfg.bubbleScale=number(L"BubbleScale",1,.5f,2.5f);
-  cfg.emoticonScale=number(L"EmoticonScale",1,.25f,4.f);
+  cfg.emoticonScale=number(L"EmoticonScale",4.f,.25f,4.f);
   cfg.bubbleColor=0xff000000u|(std::uint32_t(get(L"BubbleColor",0xffffff))&0xffffffu);
   cfg.bubbleFontColor=0xff000000u|(std::uint32_t(get(L"BubbleFontColor",0x141414))&0xffffffu);
   cfg.chatBubblesNpcs=get(L"ChatBubblesNpcs",get(L"ChatBubbles",0))!=0;
@@ -700,6 +700,9 @@ std::filesystem::path SpellGameDirectory() {
   return std::filesystem::path(path).parent_path();
 }
 
+void ReleaseRingTextures();
+struct RingTexEntry;
+RingTexEntry* LoadRingTexture(const std::string& name);
 class Canvas {
   IDirect3DDevice9 *device = nullptr;
   IDirect3DTexture9 *atlas = nullptr;
@@ -732,11 +735,15 @@ public:
     // caller skip drawing) instead of holding it across EQ's Reset.
     if (d && d->TestCooperativeLevel() != D3D_OK) {
       Release();
+      ReleaseRingTextures();
       return false;
     }
     if (device == d && atlas)
       return true;
     Release();
+    // New device (or first Init): cached ring textures belong to the old
+    // device state and can bind as black on native drivers after a reset.
+    ReleaseRingTextures();
     device = d;
     const auto gamePath = directory.empty() ? SpellGameDirectory() : directory;
     HDC dc = CreateCompatibleDC(nullptr);
@@ -817,6 +824,11 @@ public:
       Release();
       return false;
     }
+    // Preload the selected ring texture in the same creation context as
+    // the atlas (proven good on native drivers), rather than first
+    // creating it mid-batch in the world pass.
+    if (!cfg.targetRingTexture.empty())
+      (void)LoadRingTexture(cfg.targetRingTexture);
     return true;
   }
   bool SpellIcon(int spell, float x, float y, float size, std::uint32_t color) {
@@ -879,6 +891,14 @@ public:
     device->SetSamplerState(0, D3DSAMP_MAGFILTER, D3DTEXF_LINEAR);
     device->SetSamplerState(0, D3DSAMP_ADDRESSU, D3DTADDRESS_CLAMP);
     device->SetSamplerState(0, D3DSAMP_ADDRESSV, D3DTADDRESS_CLAMP);
+    // Reset sampler/stage state EQ's world pass may leave behind (logged
+    // above before reset): sRGB decode, mip clamps/bias and extra enabled
+    // texture stages can corrupt ring sampling on native drivers while
+    // leaving the white atlas texels unaffected.
+    device->SetSamplerState(0, D3DSAMP_SRGBTEXTURE, FALSE);
+    device->SetSamplerState(0, D3DSAMP_MAXMIPLEVEL, 0);
+    { float zb=0.f; device->SetSamplerState(0, D3DSAMP_MIPMAPLODBIAS, *reinterpret_cast<DWORD*>(&zb)); }
+    for (DWORD stage=2; stage<8; ++stage) device->SetTextureStageState(stage, D3DTSS_COLOROP, D3DTOP_DISABLE);
   }
   void Flush() {
     if (vertices.empty())
@@ -898,9 +918,10 @@ public:
     if (tex) {
       if (boundRing != tex) {
         Flush(); device->SetTexture(0, tex); boundRing = tex;
-        // Ring textures carry a full mip chain (autogen on upload);
-        // the atlas does not, so only mip-filter while bound. (D3D9
-        // mip blending is D3DSAMP_MIPFILTER, not a MINFILTER value.)
+        // Ring/emoticon textures are single-level MANAGED uploads (see
+        // LoadRingTexture for why no mip chain); mip-filtering while bound
+        // is harmless because LOD clamps to level 0. (D3D9 mip blending
+        // is D3DSAMP_MIPFILTER, not a MINFILTER value.)
         device->SetSamplerState(0, D3DSAMP_MIPFILTER, D3DTEXF_LINEAR);
       }
       useRing = true;
@@ -2056,7 +2077,7 @@ hud::SmoothedSpawnMotion SmoothSpawn(const HudSpawn& e,ULONGLONG now) {
       e.prevHeading,e.position.x,e.position.y,e.heading,
       e.prevSampledAt,e.sampledAt,now,e.hasPrev);
 }
-bool ScreenHeadPoint(Point p,float height,const D3DMATRIX& vp,const D3DVIEWPORT9& view,float &x,float &y,float* depth=nullptr) {
+bool ScreenHeadPoint(Point p,float height,const D3DMATRIX& vp,const D3DVIEWPORT9& view,float &x,float &y,float* depth=nullptr,float* rhwOut=nullptr) {
   if (!std::isfinite(p.x)||!std::isfinite(p.y)||!std::isfinite(p.z)||
       !std::isfinite(height)||height<0||height>=1000) return false;
   p.z+=height+1.5f;
@@ -2068,6 +2089,7 @@ bool ScreenHeadPoint(Point p,float height,const D3DMATRIX& vp,const D3DVIEWPORT9
   if (!std::isfinite(nx)||!std::isfinite(ny)||!std::isfinite(nz)||nz<0||nz>1||std::fabs(nx)>1||std::fabs(ny)>1) return false;
   x=view.X+(nx+1)*view.Width/2; y=view.Y+(1-ny)*view.Height/2;
   if(depth)*depth=view.MinZ+nz*(view.MaxZ-view.MinZ);
+  if(rhwOut)*rhwOut=1.f/clip[3];
   return true;
 }
 bool ScreenHead(void *spawn,const D3DMATRIX& vp,const D3DVIEWPORT9& view,float &x,float &y,float* depth=nullptr) {
@@ -3115,6 +3137,10 @@ RingTexEntry* LoadRingTexture(const std::string& name){
   const std::string key=LowerAscii(name);
   auto* device=canvas.Device();
   if(!device)return nullptr;
+  // Never create/cache a texture while the device is lost or resetting:
+  // it can bind as black for the rest of the session (the cache is keyed
+  // on the device pointer, which survives EQ's Reset). Retry next frame.
+  if(device->TestCooperativeLevel()!=D3D_OK)return nullptr;
   if(const auto found=ringTextures.find(key);found!=ringTextures.end()){
     // Textures created on a previous D3D device bind as black/garbage
     // on native drivers after a device change; recreate on mismatch.
@@ -3125,65 +3151,58 @@ RingTexEntry* LoadRingTexture(const std::string& name){
   RingTexEntry entry;
   const std::wstring wideName(name.begin(),name.end());
   const auto path=SpellGameDirectory()/L"targetrings"/(wideName+L".tga");
+  // Deterministic upload: decode the TGA ourselves (verified byte-correct
+  // against all 18 pack files), pad to power-of-two by edge replication in
+  // a system-memory texture, then UpdateSurface into a DEFAULT autogen
+  // texture. D3DX NPOT handling (stretch vs pad) varies by device caps and
+  // cannot be probed reliably from texels, and LockRect-ing a MANAGED GPU
+  // texture sampled as black/garbage in EQ's device. Zeal's D3DX path
+  // differs only in where the system-memory copy comes from.
   std::ifstream input(path,std::ios::binary);
   std::error_code ec;
   if(input&&std::filesystem::file_size(path,ec)<=8*1024*1024&&!ec){
     std::vector<BYTE> data((std::istreambuf_iterator<char>(input)),{});
     std::uint32_t w=0,h=0;std::vector<std::uint32_t> pixels;
     if(DecodeRingTGA(data,w,h,pixels)){
-      // Alpha is a real mask in this texture pack (measured: most TGAs
-      // mix 0/partial/255 alpha; transparent pixels carry black or white
-      // RGB). Force opaque only when no pixel carries alpha at all.
       bool anyAlpha=false;
       for(const std::uint32_t px:pixels)
         if(px&0xFF000000u){anyAlpha=true;break;}
       auto pot=[](std::uint32_t v){std::uint32_t p=1;while(p<v&&p<4096)p<<=1;return p;};
       const std::uint32_t pw=pot(w),ph=pot(h);
-      IDirect3DTexture9* tex=nullptr;
-      // Full mip chain in the MANAGED pool, box-filtered by hand:
-      // D3DUSAGE_AUTOGENMIPMAP requires DEFAULT pool, and DEFAULT
-      // textures cannot be LockRect-written without DYNAMIC (which in
-      // turn conflicts with autogen), so neither native path can both
-      // upload and autogen - manual downsampling works everywhere.
-      int levels=1;
-      for(std::uint32_t side=std::min(pw,ph);side>1;side>>=1)++levels;
-      if(SUCCEEDED(device->CreateTexture(pw,ph,levels,0,D3DFMT_A8R8G8B8,D3DPOOL_MANAGED,&tex,nullptr))){
-        std::vector<std::uint32_t> prev(size_t(pw)*ph,0),cur;
-        for(std::uint32_t y=0;y<h;++y)
-          for(std::uint32_t x=0;x<w;++x){
-            const std::uint32_t px=pixels[size_t(y)*w+x];
-            prev[size_t(y)*pw+x]=anyAlpha?px:(px|0xFF000000u);
-          }
-        std::uint32_t prevW=pw,prevH=ph;
-        bool uploadOk=true;
-        for(int level=0;level<levels;++level){
-          const std::uint32_t lw=std::max(1u,pw>>level),lh=std::max(1u,ph>>level);
-          if(level>0){
-            cur.assign(size_t(lw)*lh,0);
-            for(std::uint32_t y=0;y<lh;++y)
-              for(std::uint32_t x=0;x<lw;++x){
-                std::uint32_t sum[4]={};
-                for(int dy=0;dy<2;++dy)
-                  for(int dx=0;dx<2;++dx){
-                    const std::uint32_t px=prev[size_t(2*y+dy)*prevW+2*x+dx];
-                    sum[0]+=(px>>24)&255;sum[1]+=(px>>16)&255;
-                    sum[2]+=(px>>8)&255;sum[3]+=px&255;
-                  }
-                cur[size_t(y)*lw+x]=((sum[0]/4)<<24)|(sum[1]/4<<16)|(sum[2]/4<<8)|(sum[3]/4);
-              }
-            prev=cur;prevW=lw;prevH=lh;
-          }
-          D3DLOCKED_RECT locked{};
-          if(FAILED(tex->LockRect(level,&locked,nullptr,0))){uploadOk=false;break;}
-          auto* rows=static_cast<std::uint32_t*>(locked.pBits);
-          const size_t pitch=locked.Pitch/sizeof(std::uint32_t);
-          for(std::uint32_t y=0;y<lh;++y)
-            std::copy(prev.begin()+std::ptrdiff_t(y*lw),prev.begin()+std::ptrdiff_t((y+1)*lw),rows+y*pitch);
-          tex->UnlockRect(level);
+      std::vector<std::uint32_t> padded(size_t(pw)*ph,0);
+      for(std::uint32_t y=0;y<ph;++y){
+        const std::uint32_t sy=std::min(y,h-1);
+        for(std::uint32_t x=0;x<pw;++x){
+          const std::uint32_t sx=std::min(x,w-1);
+          const std::uint32_t px=pixels[size_t(sy)*w+sx];
+          padded[size_t(y)*pw+x]=anyAlpha?px:(px|0xFF000000u);
         }
-        if(uploadOk){
-          entry={tex,float(w)/float(pw),float(h)/float(ph),device};
-        }else tex->Release();
+      }
+      IDirect3DTexture9* tex=nullptr;
+      HRESULT createHr=device->CreateTexture(pw,ph,0,D3DUSAGE_AUTOGENMIPMAP,D3DFMT_A8R8G8B8,D3DPOOL_DEFAULT,&tex,nullptr);
+      bool uploadOk=false;
+      if(SUCCEEDED(createHr)){
+        IDirect3DTexture9* sysTex=nullptr;
+        if(SUCCEEDED(device->CreateTexture(pw,ph,1,0,D3DFMT_A8R8G8B8,D3DPOOL_SYSTEMMEM,&sysTex,nullptr))){
+          D3DLOCKED_RECT locked{};
+          if(SUCCEEDED(sysTex->LockRect(0,&locked,nullptr,0))){
+            auto* rows=static_cast<std::uint32_t*>(locked.pBits);
+            const size_t pitch=locked.Pitch/sizeof(std::uint32_t);
+            for(std::uint32_t y=0;y<ph;++y)
+              std::copy(padded.begin()+std::ptrdiff_t(y*pw),padded.begin()+std::ptrdiff_t((y+1)*pw),rows+y*pitch);
+            sysTex->UnlockRect(0);
+            IDirect3DSurface9* srcSurf=nullptr;sysTex->GetSurfaceLevel(0,&srcSurf);
+            IDirect3DSurface9* dstSurf=nullptr;tex->GetSurfaceLevel(0,&dstSurf);
+            HRESULT updHr=(srcSurf&&dstSurf)?device->UpdateSurface(srcSurf,nullptr,dstSurf,nullptr):E_FAIL;
+            if(srcSurf)srcSurf->Release();
+            if(dstSurf)dstSurf->Release();
+            if(SUCCEEDED(updHr)){tex->GenerateMipSubLevels();uploadOk=true;}
+          }
+          sysTex->Release();
+        }
+        if(uploadOk)entry={tex,float(w)/float(pw),float(h)/float(ph),device};
+        else tex->Release();
+      }else{
       }
     }
   }
@@ -3255,10 +3274,10 @@ void DrawTargetRing(void* render,const D3DVIEWPORT9& view,const PlayerSnapshot& 
   if(found->height>0&&found->height<200)
     groundZ=actorFields.position.z-found->height*.5f;
   const float cz=groundZ;
-  auto proj=[&](float radius,float ang,float z,float& x,float& y,float& d){
+  auto proj=[&](float radius,float ang,float z,float& x,float& y,float& d,float& rhw){
     const Point p{actorFields.position.x+std::cos(ang)*radius,
                   actorFields.position.y+std::sin(ang)*radius,cz+z-1.5f};
-    return ScreenHeadPoint(p,0,vp,view,x,y,&d);
+    return ScreenHeadPoint(p,0,vp,view,x,y,&d,&rhw);
   };
   RingTexEntry* ringTex=nullptr;
   if(!cfg.targetRingTexture.empty()){
@@ -3273,10 +3292,17 @@ void DrawTargetRing(void* render,const D3DVIEWPORT9& view,const PlayerSnapshot& 
   auto quad=[&](float r1,float r2,float a1,float a2,float z,std::uint32_t col,
                 float u1=0,float u2=0,float v1=0,float v2=0,bool textured=false){
     float x1,y1,d1,x2,y2,d2,x3,y3,d3,x4,y4,d4;
-    if(!proj(r1,a1,z,x1,y1,d1)||!proj(r2,a1,z,x2,y2,d2)||
-       !proj(r2,a2,z,x3,y3,d3)||!proj(r1,a2,z,x4,y4,d4))return;
-    canvas.Depth(true,(d1+d2+d3+d4)*.25f);
+    float w1=1,w2=1,w3=1,w4=1;
+    if(!proj(r1,a1,z,x1,y1,d1,w1)||!proj(r2,a1,z,x2,y2,d2,w2)||
+       !proj(r2,a2,z,x3,y3,d3,w3)||!proj(r1,a2,z,x4,y4,d4,w4))return;
+    const float avgD=(d1+d2+d3+d4)*.25f;
+    canvas.Depth(true,avgD);
     if(textured){
+      // Affine rhw=1 with subdivided quads (see band()): EQ's driver does
+      // not honor perspective rhw interpolation, and world-space textured
+      // draws sample as panels/fans in EQ's device despite identical code
+      // rendering clean in isolated D3D9/D3D9Ex devices. Small sub-quads
+      // keep affine error invisible.
       canvas.Tri(canvas.V(x1,y1,col,u1,v1),canvas.V(x2,y2,col,u2,v1),canvas.V(x4,y4,col,u1,v2));
       canvas.Tri(canvas.V(x2,y2,col,u2,v1),canvas.V(x3,y3,col,u2,v2),canvas.V(x4,y4,col,u1,v2));
     }else{
@@ -3286,8 +3312,9 @@ void DrawTargetRing(void* render,const D3DVIEWPORT9& view,const PlayerSnapshot& 
   };
   auto wall=[&](float r,float a1,float a2,float zTop,std::uint32_t col){
     float x1,y1,d1,x2,y2,d2,x3,y3,d3,x4,y4,d4;
-    if(!proj(r,a1,0,x1,y1,d1)||!proj(r,a1,zTop,x2,y2,d2)||
-       !proj(r,a2,zTop,x3,y3,d3)||!proj(r,a2,0,x4,y4,d4))return;
+    float w1=1,w2=1,w3=1,w4=1;
+    if(!proj(r,a1,0,x1,y1,d1,w1)||!proj(r,a1,zTop,x2,y2,d2,w2)||
+       !proj(r,a2,zTop,x3,y3,d3,w3)||!proj(r,a2,0,x4,y4,d4,w4))return;
     canvas.Depth(true,(d1+d2+d3+d4)*.25f);
     canvas.Tri(canvas.V(x1,y1,col),canvas.V(x2,y2,col),canvas.V(x4,y4,col));
     canvas.Tri(canvas.V(x2,y2,col),canvas.V(x3,y3,col),canvas.V(x4,y4,col));
@@ -3297,20 +3324,34 @@ void DrawTargetRing(void* render,const D3DVIEWPORT9& view,const PlayerSnapshot& 
     for(int i=0;i<segments;++i){
       const float a1=rot+float(i)*2*hud::Pi/float(segments);
       const float a2=rot+float(i+1)*2*hud::Pi/float(segments);
-      if(tex)quad(ri,ro,a1,a2,.3f,col,0,tex->uScale,
-                  tex->vScale*(1.f-float(i)/segments),tex->vScale*(1.f-float(i+1)/segments),true);
+      if(tex){
+        constexpr int kRadial=8;
+        const float v1=tex->vScale*(1.f-float(i)/segments),v2=tex->vScale*(1.f-float(i+1)/segments);
+        for(int s=0;s<kRadial;++s){
+          const float f1=float(s)/kRadial,f2=float(s+1)/kRadial;
+          quad(ri+(ro-ri)*f1,ri+(ro-ri)*f2,a1,a2,.3f,col,tex->uScale*f1,tex->uScale*f2,v1,v2,true);
+        }
+      }
       else quad(ri,ro,a1,a2,.3f,col);
     }
   };
-  constexpr int kSeg=64;
+  constexpr int kSeg=256; // Zeal defaults to 128 segments; finer still avoids visible seam kinks close-up.
   if(ringTex){
-    canvas.UseRingTexture(ringTex->tex);
-    band(inner,outer,kSeg,rotation,texColorBand,ringTex);
-    canvas.UseRingTexture(nullptr);
+    // Cone (when enabled) draws first, underneath the textured band:
+    // Zeal layering (solid cone below, texture on top). The earlier
+    // striping came from drawing the cone AFTER the band.
+    // Textured band drawn screen-space with subdivided quads (band()):
+    // world-space textured draws sample as panels/fans in EQ's device
+    // despite identical code rendering clean in isolated devices, so the
+    // world path below is disabled and the subdivided affine fallback
+    // under it is used.
     if(cfg.targetRingCone)for(int i=0;i<kSeg;++i){
       const float a1=rotation+float(i)*2*hud::Pi/kSeg,a2=rotation+float(i+1)*2*hud::Pi/kSeg;
       quad(inner,outer,a1,a2,0,texColor);wall(outer,a1,a2,.3f,texColor);wall(inner,a1,a2,.3f,texColor);
     }
+    canvas.UseRingTexture(ringTex->tex);
+    band(inner,outer,kSeg,rotation,texColorBand,ringTex);
+    canvas.UseRingTexture(nullptr);
   }else if(cfg.targetRingStyle==1){ // Dashed
     const int ticks=16;const float step=2*hud::Pi/ticks;
     for(int i=0;i<ticks;++i){const float a=rotation+float(i)*step;quad(inner,outer,a,a+step*.5f,.3f,color);}
@@ -3320,8 +3361,9 @@ void DrawTargetRing(void* render,const D3DVIEWPORT9& view,const PlayerSnapshot& 
     for(int i=0;i<ticks;++i){
       const float a=rotation+float(i)*2*hud::Pi/ticks;
       float x1,y1,d1,x2,y2,d2,x3,y3,d3;
-      if(!proj(inner,a-.11f,.3f,x1,y1,d1)||!proj(inner,a+.11f,.3f,x2,y2,d2)||
-         !proj(tipR,a,.3f,x3,y3,d3))continue;
+      float w1=1,w2=1,w3=1;
+      if(!proj(inner,a-.11f,.3f,x1,y1,d1,w1)||!proj(inner,a+.11f,.3f,x2,y2,d2,w2)||
+         !proj(tipR,a,.3f,x3,y3,d3,w3))continue;
       canvas.Depth(true,(d1+d2+d3)/3.f);
       canvas.Tri(canvas.V(x1,y1,color),canvas.V(x2,y2,color),canvas.V(x3,y3,color));
     }

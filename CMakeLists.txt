@@ -191,7 +191,7 @@ add_executable(gusto_bank_tests EXCLUDE_FROM_ALL test/bank_expansion_tests.cpp $
 target_include_directories(gusto_bank_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
 target_compile_features(gusto_bank_tests PRIVATE cxx_std_20)
 target_compile_definitions(gusto_bank_tests PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
-target_link_libraries(gusto_bank_tests PRIVATE bcrypt gdi32 winmm)
+target_link_libraries(gusto_bank_tests PRIVATE bcrypt gdi32 winmm gdiplus)
 if(MINGW)
     # Leave the game's preferred image base free for native instruction tests.
     target_link_options(gusto_bank_tests PRIVATE -Wl,--image-base,0x10000000)
@@ -223,7 +223,7 @@ add_executable(gusto_instance_gate_hook_tests EXCLUDE_FROM_ALL test/instance_gat
 target_include_directories(gusto_instance_gate_hook_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
 target_compile_features(gusto_instance_gate_hook_tests PRIVATE cxx_std_20)
 target_compile_definitions(gusto_instance_gate_hook_tests PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
-target_link_libraries(gusto_instance_gate_hook_tests PRIVATE bcrypt gdi32 winmm)
+target_link_libraries(gusto_instance_gate_hook_tests PRIVATE bcrypt gdi32 winmm gdiplus)
 if(MINGW)
     target_link_options(gusto_instance_gate_hook_tests PRIVATE -Wl,--image-base,0x10000000)
 endif()
