@@ -151,6 +151,7 @@ struct Settings {
   bool recastTimers=false,recastLeftAlign=false,buffClickThru=false; // Zeal ui_buff
   bool zealInput=true; // Zeal UseZealInput (native chat box enhancements)
   bool brownSkeletons=false; // Zeal BrownSkeletons patch
+  bool netstatVisible=true,tooltipAllContainers=false; int tooltipTimeout=500; // Zeal netstat/tooltip
   bool buffPanel=false; // Gusto custom buff panel (opt-in; native timers default)
 } cfg;
 hud::MinimapGesture mapGesture;
@@ -479,7 +480,7 @@ void Save() {
   put(L"Y", cfg.y);
   put(L"Scale", cfg.scale);
   put(L"Smoothing", cfg.smoothing);
-  put(L"Fov", cfg.fov); put(L"SensX",cfg.sensX); put(L"SensY",cfg.sensY); put(L"Sens3X",cfg.sens3X); put(L"Sens3Y",cfg.sens3Y); put(L"OldSens",cfg.useOldSens); put(L"CamLock",cfg.camLock); put(L"SelfClickThru",cfg.selfClickThru); put(L"PlayerClickThru",cfg.playerClickThru); put(L"LeftClickCon",cfg.leftClickCon); put(L"DampenLev",cfg.dampenLev); put(L"ToggleOverheadView",cfg.toggleOverheadView); put(L"ToggleZealView",cfg.toggleZealView); put(L"ToggleFree1View",cfg.toggleFree1View); put(L"ToggleFree2View",cfg.toggleFree2View); put(L"PanDelay",cfg.panDelay); put(L"RecastTimers",cfg.recastTimers); put(L"RecastTimersLeftAlign",cfg.recastLeftAlign); put(L"BuffClickThru",cfg.buffClickThru); put(L"ZealInput",cfg.zealInput); put(L"BrownSkeletons",cfg.brownSkeletons); put(L"BuffPanel",cfg.buffPanel);
+  put(L"Fov", cfg.fov); put(L"SensX",cfg.sensX); put(L"SensY",cfg.sensY); put(L"Sens3X",cfg.sens3X); put(L"Sens3Y",cfg.sens3Y); put(L"OldSens",cfg.useOldSens); put(L"CamLock",cfg.camLock); put(L"SelfClickThru",cfg.selfClickThru); put(L"PlayerClickThru",cfg.playerClickThru); put(L"LeftClickCon",cfg.leftClickCon); put(L"DampenLev",cfg.dampenLev); put(L"ToggleOverheadView",cfg.toggleOverheadView); put(L"ToggleZealView",cfg.toggleZealView); put(L"ToggleFree1View",cfg.toggleFree1View); put(L"ToggleFree2View",cfg.toggleFree2View); put(L"PanDelay",cfg.panDelay); put(L"RecastTimers",cfg.recastTimers); put(L"RecastTimersLeftAlign",cfg.recastLeftAlign); put(L"BuffClickThru",cfg.buffClickThru); put(L"ZealInput",cfg.zealInput); put(L"BrownSkeletons",cfg.brownSkeletons); put(L"NetstatVisibilityState",cfg.netstatVisible); put(L"AltAllContainers",cfg.tooltipAllContainers); put(L"TooltipTime",cfg.tooltipTimeout); put(L"BuffPanel",cfg.buffPanel);
   put(L"MaxZoom", cfg.maxZoom);
   section.push_back(L'\0');
   if (!WritePrivateProfileSectionW(L"GustoHUD",section.c_str(),settingsPath.c_str()))
@@ -718,7 +719,8 @@ void Load() {
   cfg.leftClickCon=get(L"LeftClickCon",0)!=0; cfg.dampenLev=get(L"DampenLev",0)!=0; cfg.toggleOverheadView=get(L"ToggleOverheadView",1)!=0; cfg.toggleZealView=get(L"ToggleZealView",1)!=0;
   cfg.toggleFree1View=get(L"ToggleFree1View",1)!=0; cfg.toggleFree2View=get(L"ToggleFree2View",1)!=0;
   cfg.panDelay=std::clamp(get(L"PanDelay",0),0,5000); cfg.recastTimers=get(L"RecastTimers",0)!=0; cfg.recastLeftAlign=get(L"RecastTimersLeftAlign",0)!=0;
-  cfg.buffClickThru=get(L"BuffClickThru",0)!=0; cfg.zealInput=get(L"ZealInput",1)!=0; cfg.brownSkeletons=get(L"BrownSkeletons",0)!=0; cfg.buffPanel=get(L"BuffPanel",0)!=0;
+  cfg.buffClickThru=get(L"BuffClickThru",0)!=0; cfg.zealInput=get(L"ZealInput",1)!=0; cfg.brownSkeletons=get(L"BrownSkeletons",0)!=0; cfg.netstatVisible=get(L"NetstatVisibilityState",1)!=0; cfg.tooltipAllContainers=get(L"AltAllContainers",0)!=0;
+  cfg.tooltipTimeout=std::clamp(get(L"TooltipTime",500),0,60000); cfg.buffPanel=get(L"BuffPanel",0)!=0;
 }
 void UpdateZoom() {
   // Quarm/Zeal has no RoF2 max-zoom constant to patch: Zeal clamps zoom
@@ -1636,6 +1638,15 @@ void Action(int a) {
   case 273: cfg.zealInput=!cfg.zealInput; break;
   case 185: cfg.buffTimers=!cfg.buffTimers;break;
   case 274: cfg.buffPanel=!cfg.buffPanel; break;
+  case 276: { cfg.netstatVisible=!cfg.netstatVisible; const BYTE v=cfg.netstatVisible?1:0; if(const auto a=VA(0x7985ec,1))WriteProcessMemory(GetCurrentProcess(),reinterpret_cast<void*>(a),&v,1,nullptr); break; }
+  case 277: {
+    cfg.tooltipAllContainers=!cfg.tooltipAllContainers;
+    const bool on=cfg.tooltipAllContainers;
+    auto wp=[&](std::uintptr_t va,const BYTE* b){if(const auto a=VA(va,2))WriteProcessMemory(GetCurrentProcess(),reinterpret_cast<void*>(a),b,2,nullptr);};
+    const BYTE nop2[2]={0x90,0x90},r1[2]={0x74,0x74},r2[2]={0x74,0x6F};
+    wp(0x416d1d,on?nop2:r1);wp(0x416d22,on?nop2:r2);
+    break;
+  }
   case 275: {
     cfg.brownSkeletons=!cfg.brownSkeletons;
     const auto a=VA(0x49f297,1); // Zeal SetBrownSkeletons byte
@@ -3452,6 +3463,8 @@ void DrawMenu(const D3DVIEWPORT8 &view) {
     adjust("Floating text size: "+std::to_string(int(hud::FloatTextScales[std::clamp(cfg.floatSizeIdx,0,4)]*100+.5f))+"%",183,184);
     row("Buff timers",cfg.buffTimers,185);
     row("Custom buff panel",cfg.buffPanel,274);
+    row("Netstat",cfg.netstatVisible,276);
+    row("Alt: all container tooltips",cfg.tooltipAllContainers,277);
     row("Brown skeletons",cfg.brownSkeletons,275);
     row("Spell recast timers",cfg.recastTimers,270);
     row("Recast timers left-aligned",cfg.recastLeftAlign,271);
@@ -6749,6 +6762,15 @@ void ZealApplyClientPatches(){
     }
   }
   add(0x4a14cf,{0x75},{0xEB}); // skip XML-compat warning jump
+  add(0x59e112,{0x86},{0x82}); // tooltip hover: JBE->JB so timeout -1 never reached
+  { // hover timeout immediate (Zeal synchronize_hover_timeout)
+    std::vector<BYTE> rep(4);const std::int32_t v=cfg.tooltipTimeout;std::memcpy(rep.data(),&v,4);
+    add(0x59e10d,{0xF4,0x01,0x00,0x00},rep);
+  }
+  if(cfg.tooltipAllContainers){
+    add(0x416d1d,{0x74,0x74},{0x90,0x90});
+    add(0x416d22,{0x74,0x6f},{0x90,0x90});
+  }
   ApplyCodePatches(game,token,patches);
 }
 void __fastcall CameraHook(void *camera, void *) {
@@ -6833,6 +6855,13 @@ void HudToggleCam(){
     }
   }
   ZealSetCameraView(update);
+}
+void HudToggleNetstat(){
+  Guard guard;
+  cfg.netstatVisible=!cfg.netstatVisible;
+  const BYTE v=cfg.netstatVisible?1:0;
+  if(const auto a=VA(0x7985ec,1))*reinterpret_cast<BYTE*>(a)=v;
+  Save();
 }
 void HudCameraZonePacket(){camResetPending=true;} // Zeal RequestClientZoneChange -> deferred callback_zone
 bool HudZealGaugeOverride(int id,int& value,std::string& text){
@@ -8592,6 +8621,26 @@ void DrawAdvChatWindow(const D3DVIEWPORT8& view) {
 }
 
 
+// Zeal Alarm (alarm.cpp): simple countdown with chat messages.
+bool alarmEnabled=false;
+ULONGLONG alarmStartMs=0,alarmDurationMs=0;
+void AlarmTick(){
+  if(alarmEnabled){
+    if(!alarmStartMs)alarmStartMs=GetTickCount64();
+    if(GetTickCount64()-alarmStartMs>alarmDurationMs){
+      InjectLocalChatLine("[Alarm] COMPLETED!",273);
+      alarmEnabled=false;alarmStartMs=0;
+    }
+  }else alarmStartMs=0;
+}
+bool AlarmSet(int minutes,int seconds){
+  if(alarmEnabled)return false;
+  alarmEnabled=true;
+  alarmStartMs=0;
+  alarmDurationMs=ULONGLONG((minutes*60)+seconds)*1000ULL;
+  return true;
+}
+void AlarmHalt(){alarmEnabled=false;alarmStartMs=0;}
 void DrawHudOverlay(IDirect3DDevice8 *device, void *render) {
   (void)render; // Quarm: viewport matrix comes from g_viewProj (frame entry)
   TickInstanceGate();
@@ -8615,6 +8664,11 @@ void DrawHudOverlay(IDirect3DDevice8 *device, void *render) {
   }
   lifeViewer={player.x,player.y,player.z};lifeViewerValid=true;
   RefreshHudSpawns(GetTickCount64());
+  { // Zeal netstat flag (written every main-loop frame)
+    const BYTE v=cfg.netstatVisible?1:0;
+    if(const auto a=VA(0x7985ec,1))*reinterpret_cast<BYTE*>(a)=v;
+  }
+  AlarmTick();
   { static std::uint64_t lastTickEdges=0;const std::uint64_t edges=tickTracker.Edges();
     if(edges>lastTickEdges){lastTickEdges=edges;PipeChat("Tick",0);} } // Zeal tick callback`
 
@@ -9322,6 +9376,68 @@ bool HandleHudCommand(std::string_view text, std::string &reply) {
         reply="/autoaaswitch is disabled";
       }else{
         reply="Usage: /autoaaswitch <low> <high> where low switches to 0% aa and high to 100% aa; Use /autoaaswitch off to disable";
+      }
+      return true;
+    }
+    if(cmd=="/alarm"||(root&&sub=="alarm")){
+      Guard guard;
+      const auto args=cmd=="/alarm"?rest(1):rest(2);
+      void* alarmWnd=nullptr;
+      if(const auto a=VA(0x63d610,sizeof(void*)))Read(reinterpret_cast<void*>(a),0,alarmWnd);
+      if(alarmWnd){ // Zeal new-UI path: just show the window
+        const BYTE one=1;SIZE_T w=0;
+        WriteProcessMemory(GetCurrentProcess(),static_cast<BYTE*>(alarmWnd)+0x50,&one,1,&w);
+        return true;
+      }
+      if(args.empty()){
+        reply="-- ALARM COMMANDS --; /alarm set #m#s; /alarm halt";
+        return true;
+      }
+      if(args[0]=="set"&&args.size()>=2){
+        const std::string& dur=args[1];
+        const auto dm=dur.find('m');const auto ds=dur.find('s');
+        int minutes=0,seconds=0;bool ok=false;
+        if(dm!=std::string::npos&&ds!=std::string::npos&&ds>dm){
+          const std::string mp=dur.substr(0,dm),sp=dur.substr(dm+1,ds-dm-1);
+          char* e1=nullptr;char* e2=nullptr;
+          const long mv=std::strtol(mp.c_str(),&e1,10);
+          const long sv=std::strtol(sp.c_str(),&e2,10);
+          if(e1&&*e1=='\0'&&e2&&*e2=='\0'){minutes=int(mv);seconds=int(sv);ok=true;}
+        }
+        if(!ok){reply="[Alarm] Failed to parse the specified duration.";return true;}
+        if(AlarmSet(minutes,seconds))reply="[Alarm] SET! ("+std::to_string(minutes)+"m"+std::to_string(seconds)+"s)";
+        else reply="[Alarm] Please halt the active alarm before attempting to set a new one.";
+        return true;
+      }
+      if(args[0]=="halt"){
+        if(alarmEnabled){AlarmHalt();reply="[Alarm] HALT!";}
+        else reply="[Alarm] No active alarm.";
+        return true;
+      }
+      reply="[Alarm] Failed to parse the specified duration.";
+      return true;
+    }
+    if(cmd=="/tooltipall"||cmd=="/ttimer"||cmd=="/tooltiptimer"||(root&&(sub=="tooltipall"||sub=="tooltiptimer"))){
+      Guard guard;
+      if(cmd=="/tooltipall"||(root&&sub=="tooltipall")){
+        cfg.tooltipAllContainers=!cfg.tooltipAllContainers;
+        const bool on=cfg.tooltipAllContainers;
+        auto wp=[&](std::uintptr_t va,const BYTE* b){if(const auto a=VA(va,2))WriteProcessMemory(GetCurrentProcess(),reinterpret_cast<void*>(a),b,2,nullptr);};
+        const BYTE nop2[2]={0x90,0x90},r1[2]={0x74,0x74},r2[2]={0x74,0x6F};
+        wp(0x416d1d,on?nop2:r1);wp(0x416d22,on?nop2:r2);
+        Save();
+        return true;
+      }
+      const auto args=cmd=="/autoaaswitch"?rest(1):rest(2);
+      int timeout=0;
+      if(args.size()>=1&&ParseIntArg(args[0],timeout)){
+        cfg.tooltipTimeout=std::clamp(timeout,0,60000);
+        if(const auto a=VA(0x59e10d,4)){
+          const std::int32_t v=cfg.tooltipTimeout;SIZE_T w=0;
+          WriteProcessMemory(GetCurrentProcess(),reinterpret_cast<void*>(a),&v,4,&w);
+        }
+        Save();
+        reply="Tooltip hover timer now set to "+std::to_string(cfg.tooltipTimeout);
       }
       return true;
     }

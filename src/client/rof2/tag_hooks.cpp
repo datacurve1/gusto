@@ -1157,6 +1157,9 @@ void __cdecl QuarmExecuteCmd(unsigned int cmd, int isdown, int unk2) {
   } else if (cmd == 20 && isdown) { // CMD_TOGGLE_CAM keydown
     HudToggleCam();
   }
+  else if (cmd == 30 && isdown) { // Zeal netstat toggle bind (falls through to original)
+    HudToggleNetstat();
+  }
   if (g_origExecuteCmd) g_origExecuteCmd(cmd, isdown, unk2);
 }
 void InstallQuarmExecuteCmdHook() {
