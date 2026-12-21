@@ -1136,6 +1136,17 @@ using QuarmExecuteCmdFn = void(__cdecl*)(unsigned int, int, int);
 QuarmExecuteCmdFn g_origExecuteCmd = nullptr;
 void __cdecl QuarmExecuteCmd(unsigned int cmd, int isdown, int unk2) {
   if (g_advChatSuppressKeys) return;
+  // Zeal CameraMods bind replacements (camera_mods.cpp): center-view key
+  // state is not cleared by the client on release; toggle-cam parks the
+  // view so the native increment lands on the next enabled slot.
+  if (cmd == 17 && !isdown) { // CMD_CENTER_VIEW keyup: clear stuck state
+    if (const auto addr = ResolvePreferredVA(module, 0x7ce04c + 17 * 4, 4)) {
+      const int zero = 0; SIZE_T written = 0;
+      WriteProcessMemory(GetCurrentProcess(), reinterpret_cast<void*>(addr), &zero, 4, &written);
+    }
+  } else if (cmd == 20 && isdown) { // CMD_TOGGLE_CAM keydown
+    HudToggleCam();
+  }
   if (g_origExecuteCmd) g_origExecuteCmd(cmd, isdown, unk2);
 }
 void InstallQuarmExecuteCmdHook() {

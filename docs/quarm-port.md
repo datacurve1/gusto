@@ -37,7 +37,10 @@ Aligned to Zeal: Entity/spawn/group/raid snapshots (incl. the Y,X
 position order and 0..512 heading), map transforms and bundled maps,
 nameplate status/class/con colors and target marker, autoattack byte
 (`0x7F6FFE`) and blink fade, player-corpse identification, pet-owner
-lookup/sweep, FOV via `t3dSetCameraLens` + CameraInfo sync, target-ring
+lookup/sweep, FOV via `t3dSetCameraLens` + CameraInfo sync, full
+ZealCam (smoothing/sensitivity, DoCamAI override, wheel zoom, cam-lock,
+left-pan cursor, auto-follow, F9 toggle filtering, click-through,
+left-click-con, dampen-levitation), target-ring
 terrain grounding/height/cone layering, NPC/pet overhead HP-bar
 eligibility (`is_hp_updated`: target and self/group pets only),
 named-pipe snapshot reads (Entity/GroupInfo/RaidInfo/PetID/autoattack),
@@ -52,10 +55,6 @@ envelope retained).
 
 Not yet Zeal-aligned (backlog, in rough priority order):
 
-- ZealCam left-pan/cursor hiding, auto-follow, and F9 toggle-view
-  keybind filtering. (Mouse smoothing/sensitivity, DoCamAI override,
-  wheel zoom, cam-lock, click-through, left-click-con and
-  dampen-levitation already follow Zeal; max zoom capped at Zeal's 100.)
 - Tag 3D arrows/icons (Zeal `tag_arrows.cpp`); tag text works.
 - Native chat-box enhancements (Zeal `chat.cpp` input handling:
   tab-completion/clipboard in the native box); Gusto Chat input works.

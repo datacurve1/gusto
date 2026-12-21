@@ -145,6 +145,7 @@ struct Settings {
   float sensX=.1f,sensY=.1f,sens3X=.1f,sens3Y=.1f; bool useOldSens=false; // Zeal MouseSensitivity
   bool camLock=true; // Zeal CamLock
   bool selfClickThru=false,playerClickThru=false,leftClickCon=false,dampenLev=false; // Zeal camera_mods
+  bool toggleOverheadView=true,toggleZealView=true,toggleFree1View=true,toggleFree2View=true; int panDelay=0; // Zeal toggle-cam slots + pan
 } cfg;
 hud::MinimapGesture mapGesture;
 bool menu = false, fullMap = false, dragging = false, dragMoved = false,
@@ -468,7 +469,7 @@ void Save() {
   put(L"Y", cfg.y);
   put(L"Scale", cfg.scale);
   put(L"Smoothing", cfg.smoothing);
-  put(L"Fov", cfg.fov); put(L"SensX",cfg.sensX); put(L"SensY",cfg.sensY); put(L"Sens3X",cfg.sens3X); put(L"Sens3Y",cfg.sens3Y); put(L"OldSens",cfg.useOldSens); put(L"CamLock",cfg.camLock); put(L"SelfClickThru",cfg.selfClickThru); put(L"PlayerClickThru",cfg.playerClickThru); put(L"LeftClickCon",cfg.leftClickCon); put(L"DampenLev",cfg.dampenLev);
+  put(L"Fov", cfg.fov); put(L"SensX",cfg.sensX); put(L"SensY",cfg.sensY); put(L"Sens3X",cfg.sens3X); put(L"Sens3Y",cfg.sens3Y); put(L"OldSens",cfg.useOldSens); put(L"CamLock",cfg.camLock); put(L"SelfClickThru",cfg.selfClickThru); put(L"PlayerClickThru",cfg.playerClickThru); put(L"LeftClickCon",cfg.leftClickCon); put(L"DampenLev",cfg.dampenLev); put(L"ToggleOverheadView",cfg.toggleOverheadView); put(L"ToggleZealView",cfg.toggleZealView); put(L"ToggleFree1View",cfg.toggleFree1View); put(L"ToggleFree2View",cfg.toggleFree2View); put(L"PanDelay",cfg.panDelay);
   put(L"MaxZoom", cfg.maxZoom);
   section.push_back(L'\0');
   if (!WritePrivateProfileSectionW(L"GustoHUD",section.c_str(),settingsPath.c_str()))
@@ -703,7 +704,9 @@ void Load() {
   cfg.sensX=number(L"SensX",.1f,0,2); cfg.sensY=number(L"SensY",.1f,0,2);
   cfg.sens3X=number(L"Sens3X",.1f,0,2); cfg.sens3Y=number(L"Sens3Y",.1f,0,2);
   cfg.useOldSens=get(L"OldSens",0)!=0; cfg.camLock=get(L"CamLock",1)!=0; cfg.selfClickThru=get(L"SelfClickThru",0)!=0; cfg.playerClickThru=get(L"PlayerClickThru",0)!=0;
-  cfg.leftClickCon=get(L"LeftClickCon",0)!=0; cfg.dampenLev=get(L"DampenLev",0)!=0;
+  cfg.leftClickCon=get(L"LeftClickCon",0)!=0; cfg.dampenLev=get(L"DampenLev",0)!=0; cfg.toggleOverheadView=get(L"ToggleOverheadView",1)!=0; cfg.toggleZealView=get(L"ToggleZealView",1)!=0;
+  cfg.toggleFree1View=get(L"ToggleFree1View",1)!=0; cfg.toggleFree2View=get(L"ToggleFree2View",1)!=0;
+  cfg.panDelay=std::clamp(get(L"PanDelay",0),0,5000);
 }
 void UpdateZoom() {
   // Quarm/Zeal has no RoF2 max-zoom constant to patch: Zeal clamps zoom
@@ -1533,6 +1536,10 @@ void Action(int a) {
   case 247: cfg.playerClickThru=!cfg.playerClickThru; break;
   case 248: cfg.leftClickCon=!cfg.leftClickCon; break;
   case 249: cfg.dampenLev=!cfg.dampenLev; ZealSynchronizeLev(); break;
+  case 250: cfg.toggleOverheadView=!cfg.toggleOverheadView; break;
+  case 251: cfg.toggleZealView=!cfg.toggleZealView; break;
+  case 252: cfg.toggleFree1View=!cfg.toggleFree1View; break;
+  case 253: cfg.toggleFree2View=!cfg.toggleFree2View; break;
   case 18:
     cfg.above = std::min(1000, cfg.above + 10);
     break;
@@ -3406,6 +3413,10 @@ void DrawMenu(const D3DVIEWPORT8 &view) {
     row("Player click-through",cfg.playerClickThru,247);
     row("Left-click consider",cfg.leftClickCon,248);
     row("Dampen levitation",cfg.dampenLev,249);
+    row("Toggle overhead view (F9)",cfg.toggleOverheadView,250);
+    row("Toggle ZealCam view (F9)",cfg.toggleZealView,251);
+    row("Toggle free1 view (F9)",cfg.toggleFree1View,252);
+    row("Toggle free2 view (F9)",cfg.toggleFree2View,253);
     int mode=0; Read(reinterpret_cast<void*>(VA(0xd1fd9c)),0,mode);
     adjust("Native camera mode: "+std::to_string(mode),71,72);
   } else if(menuPage==5) {
@@ -5511,12 +5522,110 @@ void ZealCallbackZone(){
   camChaseMode=false;
   ZealSynchronizeLev();
 }
+bool ZealHandleProcMouse();
+ULONGLONG camLmouseTime=0;
+POINT camLmousePos{32767,32767};
+bool camHideCursor=false;
+bool ZealOverClientRect(){
+  if(!window||!IsWindowVisible(window))return false;
+  POINT cursor{};GetCursorPos(&cursor);
+  POINT offset{0,0};ClientToScreen(window,&offset);
+  cursor.x-=offset.x;cursor.y-=offset.y;
+  RECT rect{};GetClientRect(window,&rect);
+  return PtInRect(&rect,cursor)!=FALSE;
+}
+bool ZealGameUiHovered(){
+  void* mgr=nullptr;const auto a=VA(0x809db4,sizeof(void*));
+  if(a)Read(reinterpret_cast<void*>(a),0,mgr);
+  void* hov=nullptr;
+  return mgr&&Read(mgr,0x3c,hov)&&hov!=nullptr; // CXWndManager.Hovered
+}
+void ZealSetInternalCursorEnable(bool enable){
+  const auto a=VA(0x53edef,1);if(!a)return;
+  const BYTE want=enable?0x75:0xEB;
+  BYTE cur=0;if(!Read(reinterpret_cast<void*>(a),0,cur)||cur==want)return;
+  DWORD old=0;
+  if(VirtualProtect(reinterpret_cast<void*>(a),1,PAGE_EXECUTE_READWRITE,&old)){
+    *reinterpret_cast<BYTE*>(a)=want;
+    DWORD ignored=0;VirtualProtect(reinterpret_cast<void*>(a),1,old,&ignored);
+  }
+}
+void ZealSetGameMousePosition(int x,int y){
+  SIZE_T w=0;
+  auto put32=[&](std::uintptr_t va,int v){const auto a=VA(va,4);if(a)WriteProcessMemory(GetCurrentProcess(),reinterpret_cast<void*>(a),&v,4,&w);};
+  put32(0x8092e8,x);put32(0x8092ec,y);put32(0x8090a8,x);put32(0x8090ac,y);
+  const std::int16_t sx=std::int16_t(x),sy=std::int16_t(y);
+  if(const auto a=VA(0x798580,2))WriteProcessMemory(GetCurrentProcess(),reinterpret_cast<void*>(a),&sx,2,&w);
+  if(const auto a=VA(0x798582,2))WriteProcessMemory(GetCurrentProcess(),reinterpret_cast<void*>(a),&sy,2,&w);
+}
+void ZealSetWin32CursorToClientPosition(POINT pt){
+  POINT offset{0,0};RECT rect{0,640,0,480};
+  if(!window||!ClientToScreen(window,&offset)||!GetClientRect(window,&rect))return;
+  int resX=640,resY=480;
+  if(const auto a=VA(0x798564,4))Read(reinterpret_cast<void*>(a),0,resX);
+  if(const auto a=VA(0x798568,4))Read(reinterpret_cast<void*>(a),0,resY);
+  const int width=std::max(resX,640),height=std::max(resY,480);
+  static int eqwType=0;
+  if(!eqwType){
+    HMODULE dll=GetModuleHandleA("eqw.dll");
+    eqwType=(dll&&GetProcAddress(dll,"GetVersionStr"))?2:1;
+  }
+  const bool scaled=(width!=rect.right-rect.left)||(height!=rect.bottom-rect.top);
+  if(eqwType==2&&scaled){
+    pt.x=pt.x*(rect.right-rect.left)/width;
+    pt.y=pt.y*(rect.bottom-rect.top)/height;
+  }
+  SetCursorPos(pt.x+offset.x,pt.y+offset.y);
+}
+void ZealUpdateLeftPan(){
+  BYTE rdown=0,ldown=0;
+  if(const auto a=VA(0x7985ea,1))Read(reinterpret_cast<void*>(a),0,rdown);
+  if(const auto a=VA(0x798614,1))Read(reinterpret_cast<void*>(a),0,ldown);
+  if(!rdown&&ldown&&ZealCamActiveNow()&&(camLmouseTime||ZealOverClientRect())&&!ZealGameUiHovered()){
+    if(!camLmouseTime){
+      camLmouseTime=GetTickCount64();
+      camLmousePos={32767,32767};
+      camHideCursor=true;
+    }
+    if(GetTickCount64()-camLmouseTime>unsigned(std::max(0,cfg.panDelay))){
+      if(camHideCursor){
+        camHideCursor=false;
+        std::int32_t ax=0,ay=0;
+        if(const auto a=VA(0x8092e8,4))Read(reinterpret_cast<void*>(a),0,ax);
+        if(const auto a=VA(0x8092ec,4))Read(reinterpret_cast<void*>(a),0,ay);
+        camLmousePos={ax,ay};
+        ZealSetInternalCursorEnable(false);
+      }
+      if(camLmousePos.x!=32767){
+        ZealHandleProcMouse();
+        ZealSetGameMousePosition(camLmousePos.x,camLmousePos.y);
+        ZealSetWin32CursorToClientPosition(camLmousePos);
+      }
+    }
+  }else if(camLmouseTime){
+    camLmouseTime=0;
+    ZealSetInternalCursorEnable(true);
+    camHideCursor=false;
+  }
+}
+void ZealUpdateAutofollow(){
+  if(!ZealCamActiveNow()||camLmouseTime)return;
+  void* self=Global(addresses::LocalPlayer);if(!self)return;
+  void* ai=nullptr;if(!Read(self,0x84,ai)||!ai)return;
+  void* leader=nullptr;Read(ai,0x2e4,leader);if(!leader)return; // ActorInfo.Following
+  void* controlled=Global(addresses::ControlledPlayer);
+  void* mount=nullptr;Read(ai,0x194,mount);
+  if(!controlled||(controlled!=self&&controlled!=mount))return;
+  float h=0;if(Read(self,0x54,h))zealCamYaw=h;
+}
 void ZealProcessTimeTick(){
   if(camResetPending){camResetPending=false;ZealCallbackZone();}
   const int view=ReadCameraViewInt();
   bool zoomOut=ZealKeyDown(19); // CMD_ZOOM_OUT
   if(zoomOut&&view==0){ZealSetCamActive();zoomOut=false;}
+  ZealUpdateLeftPan();
   if(!ZealCamActiveNow())return;
+  ZealUpdateAutofollow();
   if(ZealKeyDown(18))ZealUpdateDesiredZoom(-0.3f); // CMD_ZOOM_IN
   else if(zoomOut)ZealUpdateDesiredZoom(5>zealDesiredZoom?(5-zealDesiredZoom):0.3f);
   zealCamZoom+=(zealDesiredZoom-zealCamZoom)*0.3f;
@@ -5781,6 +5890,23 @@ void __fastcall CameraHook(void *camera, void *) {
 }
 } // namespace
 
+void HudToggleCam(){
+  // Zeal handle_toggle_cam: park the view on the previous enabled slot so
+  // the client's own ToggleView increment lands on the next enabled one.
+  Guard guard;
+  int next=ReadCameraViewInt();int update=-1;
+  while(update<0){
+    ++next;
+    switch(next){
+      case 1: if(cfg.toggleOverheadView)update=0; break;
+      case 2: if(cfg.toggleZealView)update=1; break;
+      case 3: if(cfg.toggleFree1View)update=2; break;
+      case 4: if(cfg.toggleFree2View)update=3; break;
+      default: update=4; break;
+    }
+  }
+  ZealSetCameraView(update);
+}
 void HudCameraZonePacket(){camResetPending=true;} // Zeal RequestClientZoneChange -> deferred callback_zone
 void HudFloatingPacket(unsigned opcode,const char* buffer,unsigned len){
   // Zeal handle_hp_update_packet (OP 0x40B2): green +percent heals, pre-client-update.
@@ -8395,6 +8521,7 @@ bool HandleHudCommand(std::string_view text, std::string &reply) {
             ", local mana=" + std::to_string(localManaCurrent) + "/" + std::to_string(localManaMaximum) +
             ", input=" + (originalProcessMouse ? "attached" : "unavailable") +
             ", camera=" + (originalSetCameraLens ? "attached" : "waiting") +
+            ", zealcam=" + (originalDoCamAI&&originalProcMouse&&originalMouseWheel ? "attached" : "waiting") +
             ", settings=" + (settingsPath.empty() ? "unavailable" : "saved");
     if (!lastError.empty())
       reply += "; " + lastError;
@@ -8491,6 +8618,16 @@ bool HandleHudCommand(std::string_view text, std::string &reply) {
       toggle(cfg.dampenLev, value);
       ZealSynchronizeLev();
     }
+    else if (sub == "pandelay" && parse(value, f) && f >= 0 && f <= 5000)
+      cfg.panDelay = int(f);
+    else if (sub == "toggleoverhead")
+      toggle(cfg.toggleOverheadView, value);
+    else if (sub == "togglezeal")
+      toggle(cfg.toggleZealView, value);
+    else if (sub == "togglefree1")
+      toggle(cfg.toggleFree1View, value);
+    else if (sub == "togglefree2")
+      toggle(cfg.toggleFree2View, value);
     else if (sub == "mode" && parse(value, f) && f >= 0 && f <= 4 &&
              std::floor(f) == f) {
       auto p = VA(0xd1fd9c);
