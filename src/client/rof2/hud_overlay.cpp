@@ -146,6 +146,7 @@ struct Settings {
   bool camLock=true; // Zeal CamLock
   bool selfClickThru=false,playerClickThru=false,leftClickCon=false,dampenLev=false; // Zeal camera_mods
   bool toggleOverheadView=true,toggleZealView=true,toggleFree1View=true,toggleFree2View=true; int panDelay=0; // Zeal toggle-cam slots + pan
+  bool recastTimers=false,recastLeftAlign=false,buffClickThru=false; // Zeal ui_buff
 } cfg;
 hud::MinimapGesture mapGesture;
 bool menu = false, fullMap = false, dragging = false, dragMoved = false,
@@ -470,7 +471,7 @@ void Save() {
   put(L"Y", cfg.y);
   put(L"Scale", cfg.scale);
   put(L"Smoothing", cfg.smoothing);
-  put(L"Fov", cfg.fov); put(L"SensX",cfg.sensX); put(L"SensY",cfg.sensY); put(L"Sens3X",cfg.sens3X); put(L"Sens3Y",cfg.sens3Y); put(L"OldSens",cfg.useOldSens); put(L"CamLock",cfg.camLock); put(L"SelfClickThru",cfg.selfClickThru); put(L"PlayerClickThru",cfg.playerClickThru); put(L"LeftClickCon",cfg.leftClickCon); put(L"DampenLev",cfg.dampenLev); put(L"ToggleOverheadView",cfg.toggleOverheadView); put(L"ToggleZealView",cfg.toggleZealView); put(L"ToggleFree1View",cfg.toggleFree1View); put(L"ToggleFree2View",cfg.toggleFree2View); put(L"PanDelay",cfg.panDelay);
+  put(L"Fov", cfg.fov); put(L"SensX",cfg.sensX); put(L"SensY",cfg.sensY); put(L"Sens3X",cfg.sens3X); put(L"Sens3Y",cfg.sens3Y); put(L"OldSens",cfg.useOldSens); put(L"CamLock",cfg.camLock); put(L"SelfClickThru",cfg.selfClickThru); put(L"PlayerClickThru",cfg.playerClickThru); put(L"LeftClickCon",cfg.leftClickCon); put(L"DampenLev",cfg.dampenLev); put(L"ToggleOverheadView",cfg.toggleOverheadView); put(L"ToggleZealView",cfg.toggleZealView); put(L"ToggleFree1View",cfg.toggleFree1View); put(L"ToggleFree2View",cfg.toggleFree2View); put(L"PanDelay",cfg.panDelay); put(L"RecastTimers",cfg.recastTimers); put(L"RecastTimersLeftAlign",cfg.recastLeftAlign); put(L"BuffClickThru",cfg.buffClickThru);
   put(L"MaxZoom", cfg.maxZoom);
   section.push_back(L'\0');
   if (!WritePrivateProfileSectionW(L"GustoHUD",section.c_str(),settingsPath.c_str()))
@@ -708,7 +709,8 @@ void Load() {
   cfg.useOldSens=get(L"OldSens",0)!=0; cfg.camLock=get(L"CamLock",1)!=0; cfg.selfClickThru=get(L"SelfClickThru",0)!=0; cfg.playerClickThru=get(L"PlayerClickThru",0)!=0;
   cfg.leftClickCon=get(L"LeftClickCon",0)!=0; cfg.dampenLev=get(L"DampenLev",0)!=0; cfg.toggleOverheadView=get(L"ToggleOverheadView",1)!=0; cfg.toggleZealView=get(L"ToggleZealView",1)!=0;
   cfg.toggleFree1View=get(L"ToggleFree1View",1)!=0; cfg.toggleFree2View=get(L"ToggleFree2View",1)!=0;
-  cfg.panDelay=std::clamp(get(L"PanDelay",0),0,5000);
+  cfg.panDelay=std::clamp(get(L"PanDelay",0),0,5000); cfg.recastTimers=get(L"RecastTimers",0)!=0; cfg.recastLeftAlign=get(L"RecastTimersLeftAlign",0)!=0;
+  cfg.buffClickThru=get(L"BuffClickThru",0)!=0;
 }
 void UpdateZoom() {
   // Quarm/Zeal has no RoF2 max-zoom constant to patch: Zeal clamps zoom
@@ -1607,6 +1609,9 @@ void Action(int a) {
   case 177: cfg.expRateShow=!cfg.expRateShow;break;
   case 183: cfg.floatSizeIdx=std::max(0,cfg.floatSizeIdx-1);break;
   case 184: cfg.floatSizeIdx=std::min(4,cfg.floatSizeIdx+1);break;
+  case 270: cfg.recastTimers=!cfg.recastTimers; break;
+  case 271: cfg.recastLeftAlign=!cfg.recastLeftAlign; break;
+  case 272: cfg.buffClickThru=!cfg.buffClickThru; break;
   case 185: cfg.buffTimers=!cfg.buffTimers;break;
   case 186: cfg.tickBar=!cfg.tickBar;break;
   case 178: cfg.mapWindowed=!cfg.mapWindowed;break;
@@ -3351,6 +3356,9 @@ void DrawMenu(const D3DVIEWPORT8 &view) {
     adjust("Big hit threshold: "+std::to_string(cfg.bigHit),22,23);
     adjust("Floating text size: "+std::to_string(int(hud::FloatTextScales[std::clamp(cfg.floatSizeIdx,0,4)]*100+.5f))+"%",183,184);
     row("Buff timers",cfg.buffTimers,185);
+    row("Spell recast timers",cfg.recastTimers,270);
+    row("Recast timers left-aligned",cfg.recastLeftAlign,271);
+    row("Buff window click-through",cfg.buffClickThru,272);
     row("Approx tick bar",cfg.tickBar,186);
     canvas.Text(x+14*s,y+12*s,"Green healing uses received HP changes.",TextColor,0,s); y+=26*s;
     header("Overlays");
@@ -5842,6 +5850,188 @@ void __fastcall MountEQPlayerHook(void* thisPtr,int unused,void* horse){
   { Guard guard; dampen=cfg.dampenLev; }
   ZealSetMountLev(mount,dampen);
 }
+// Zeal ui_buff: buff timer tooltips/overlays in the native buff windows,
+// spell-gem recast tooltips, and buff-window click-through (vtable swaps).
+struct ZealRect{int l=0,t=0,r=0,b=0;};
+using ZealCxSetFn=void(__thiscall*)(void*,const char*);
+using ZealCxAppendFn=void(__thiscall*)(void*,const char*);
+using ZealValidSpellFn=bool(__cdecl*)(int);
+using ZealMaxBuffsFn=unsigned char(__thiscall*)(void*);
+using ZealGetRectFn=ZealRect(__thiscall*)(const void*);
+using ZealDrawTipFn=void(__thiscall*)(const void*,int,int);
+void* ZealCxPtr(void* wnd){void* d=nullptr;if(wnd)Read(wnd,0x64,d);return d;}
+std::string ZealCxText(void* wnd){
+  void* rep=ZealCxPtr(wnd);if(!rep)return {};
+  char buf[256]{};Read(rep,0x10,buf);
+  return std::string(buf);
+}
+bool ZealValidSpell(int sid){
+  static ZealValidSpellFn fn=nullptr;static bool tried=false;
+  if(!tried){tried=true;fn=reinterpret_cast<ZealValidSpellFn>(VA(0x4d79ea,5));}
+  return fn&&fn(sid);
+}
+int ZealMaxBuffs(void* charInfo){
+  using Fn=ZealMaxBuffsFn;static Fn fn=nullptr;static bool tried=false;
+  if(!tried){tried=true;fn=reinterpret_cast<Fn>(VA(0x4c4637,5));}
+  return fn?int(fn(charInfo)):30;
+}
+void ZealCxSet(void* cxstr,const char* text){
+  static ZealCxSetFn fn=nullptr;static bool tried=false;
+  if(!tried){tried=true;fn=reinterpret_cast<ZealCxSetFn>(VA(0x576190,5));}
+  if(fn)fn(cxstr,text);
+}
+void ZealCxAppend(void* cxstr,const char* text){
+  static ZealCxAppendFn fn=nullptr;static bool tried=false;
+  if(!tried){tried=true;fn=reinterpret_cast<ZealCxAppendFn>(VA(0x577310,5));}
+  if(fn)fn(cxstr,text);
+}
+ZealRect ZealGetScreenRect(const void* wnd){
+  static ZealGetRectFn fn=nullptr;static bool tried=false;
+  if(!tried){tried=true;fn=reinterpret_cast<ZealGetRectFn>(VA(0x5751c0,5));}
+  ZealRect r{};
+  if(fn&&wnd)r=fn(wnd);
+  return r;
+}
+void ZealDrawTooltipAtPoint(const void* wnd,int x,int y){
+  static ZealDrawTipFn fn=nullptr;static bool tried=false;
+  if(!tried){tried=true;fn=reinterpret_cast<ZealDrawTipFn>(VA(0x574800,5));}
+  if(fn)fn(wnd,x,y);
+}
+std::string ZealShortTickTime(int ticks){
+  int secs=ticks*6;
+  if(secs<=0)return {};
+  const int h=secs/3600;secs%=3600;
+  const int m=secs/60;secs%=60;
+  if(h>0)return std::to_string(h)+"h";
+  if(m>0)return std::to_string(m)+"m";
+  return std::to_string(secs)+"s";
+}
+bool ZealBuffSlotInfo(void* charInfo,int slot,int& ticksOut){
+  const std::size_t base=slot<15?0x264+std::size_t(slot)*0xA:0xDF2+std::size_t(slot-15)*0xA;
+  BYTE bt=0;std::uint16_t sid=0,ticks=0;
+  if(!Read(charInfo,base,bt)||!bt)return false;
+  if(!Read(charInfo,base+4,sid)||!ZealValidSpell(sid))return false;
+  if(!Read(charInfo,base+6,ticks)||!ticks)return false;
+  ticksOut=ticks;return true;
+}
+void* ZealBuffWindowNormal(){
+  void* w=nullptr;const auto a=VA(0x63d638,sizeof(void*));
+  if(a)Read(reinterpret_cast<void*>(a),0,w);
+  return w;
+}
+using BuffHookFn=int(__fastcall*)(void*,void*);
+BuffHookFn originalBuffRefresh=nullptr,originalBuffPostDraw=nullptr,originalCastPostDraw=nullptr;
+int __fastcall BuffRefreshHook(void* self,void* unused){
+  const int result=originalBuffRefresh?originalBuffRefresh(self,unused):0;
+  bool on=false;{Guard guard;on=cfg.buffTimers;}
+  if(!on)return result;
+  void* ci=Global(LocalPC);if(!ci)return result;
+  const int maxBuffs=ZealMaxBuffs(ci);
+  const int start=self==ZealBuffWindowNormal()?0:15;
+  for(int i=0;i<15;++i){
+    const int slot=i+start;
+    if(slot>=maxBuffs)break;
+    int ticks=0;if(!ZealBuffSlotInfo(ci,slot,ticks))continue;
+    void* btn=nullptr;if(!Read(self,0x17C+std::size_t(i)*4,btn)||!btn)continue;
+    if(!ZealCxPtr(btn))continue;
+    ZealCxAppend(static_cast<BYTE*>(btn)+0x64,(" "+ZealShortTickTime(ticks)).c_str());
+  }
+  return result;
+}
+int __fastcall BuffPostDrawHook(void* self,void* unused){
+  const int result=originalBuffPostDraw?originalBuffPostDraw(self,unused):0;
+  bool on=false;{Guard guard;on=cfg.buffTimers;}
+  if(!on)return result;
+  void* ci=Global(LocalPC);if(!ci)return result;
+  const int maxBuffs=ZealMaxBuffs(ci);
+  const int start=self==ZealBuffWindowNormal()?0:15;
+  for(int i=0;i<15;++i){
+    const int slot=i+start;
+    if(slot>=maxBuffs)break;
+    int ticks=0;if(!ZealBuffSlotInfo(ci,slot,ticks))continue;
+    void* btn=nullptr;if(!Read(self,0x17C+std::size_t(i)*4,btn)||!btn)continue;
+    if(!ZealCxPtr(btn))continue;
+    const std::string orig=ZealCxText(btn);
+    void* tip=static_cast<BYTE*>(btn)+0x64;
+    ZealCxSet(tip,ZealShortTickTime(ticks).c_str());
+    const ZealRect rect=ZealGetScreenRect(btn);
+    ZealDrawTooltipAtPoint(btn,rect.l,rect.t);
+    ZealCxSet(tip,orig.c_str());
+  }
+  return result;
+}
+int __fastcall CastPostDrawHook(void* self,void* unused){
+  const int result=originalCastPostDraw?originalCastPostDraw(self,unused):0;
+  bool on=false,leftAlign=false;
+  {Guard guard;on=cfg.recastTimers;leftAlign=cfg.recastLeftAlign;}
+  if(!on)return result;
+  void* mgr=nullptr;const auto ma=VA(0x809db4,sizeof(void*));
+  if(ma)Read(reinterpret_cast<void*>(ma),0,mgr);
+  BYTE alt=0;if(mgr)Read(mgr,0x57,alt);
+  if(alt)return result; // Zeal: skip while alt tooltip key pressed
+  void* selfEnt=Global(addresses::LocalPlayer);
+  void* ai=nullptr;void* ci=Global(LocalPC);
+  void* disp=Global(addresses::Display);
+  if(!selfEnt||!Read(selfEnt,0x84,ai)||!ai||!ci||!disp)return result;
+  unsigned gameTime=0;Read(disp,0xC8,gameTime);
+  for(int i=0;i<8;++i){
+    std::int16_t spellId=0;
+    if(!Read(ci,0xB32+i*2,spellId)||!ZealValidSpell(spellId))continue;
+    std::uint16_t casting=0;Read(ai,0x27C,casting);
+    if(casting==std::uint16_t(spellId))continue;
+    unsigned timeout=0;Read(ai,0xD8+i*4,timeout);
+    if(timeout<=gameTime)continue;
+    const int timeLeft=int(timeout-gameTime);
+    const int secs=(timeLeft+500)/1000;
+    if(secs<=0)continue;
+    const std::string timeText=secs>11?ZealShortTickTime((secs+5)/6):std::to_string(secs)+"s";
+    void* gem=nullptr;if(!Read(self,0x13C+std::size_t(i)*4,gem)||!gem)continue;
+    if(!ZealCxPtr(gem))continue;
+    const std::string orig=ZealCxText(gem);
+    void* tip=static_cast<BYTE*>(gem)+0x64;
+    ZealCxSet(tip,timeText.c_str());
+    const ZealRect rect=ZealGetScreenRect(gem);
+    ZealDrawTooltipAtPoint(gem,(leftAlign?rect.l:rect.r)+2,rect.t+2);
+    ZealCxSet(tip,orig.c_str());
+  }
+  return result;
+}
+using BuffClickFn=int(__fastcall*)(void*,int,std::int32_t,std::int32_t,std::uint32_t);
+BuffClickFn originalBuffDown=nullptr,originalBuffUp=nullptr;
+bool ZealBuffClickThru(void* wnd){
+  BYTE locked=0;if(!wnd||!Read(wnd,0x12,locked)||!locked)return false;
+  Guard guard;return cfg.buffClickThru;
+}
+int __fastcall BuffDownHook(void* wnd,int unused,std::int32_t x,std::int32_t y,std::uint32_t u3){
+  if(ZealBuffClickThru(wnd))return -100;
+  return originalBuffDown?originalBuffDown(wnd,unused,x,y,u3):0;
+}
+int __fastcall BuffUpHook(void* wnd,int unused,std::int32_t x,std::int32_t y,std::uint32_t u3){
+  if(ZealBuffClickThru(wnd))return -100;
+  return originalBuffUp?originalBuffUp(wnd,unused,x,y,u3):0;
+}
+using BuffHitTestFn=int(__fastcall*)(void*,int,std::int32_t,std::int32_t,std::uint32_t*);
+BuffHitTestFn originalBuffHitTest=nullptr;
+int __fastcall BuffHitTestHook(void* wnd,int unused,std::int32_t x,std::int32_t y,std::uint32_t* hitcode){
+  bool clickThru=ZealBuffClickThru(wnd);
+  BYTE ctrl=0;
+  void* mgr=nullptr;const auto ma=VA(0x809db4,sizeof(void*));
+  if(ma)Read(reinterpret_cast<void*>(ma),0,mgr);
+  if(mgr)Read(mgr,0x56,ctrl);
+  const BYTE disable=(clickThru&&!ctrl)?1:0;
+  SIZE_T w=0;WriteProcessMemory(GetCurrentProcess(),static_cast<BYTE*>(wnd)+0x14,&disable,1,&w); // DisableRightClick
+  return originalBuffHitTest?originalBuffHitTest(wnd,unused,x,y,hitcode):0;
+}
+bool SwapZealVTableSlot(std::uintptr_t va,void* ours,void** origOut){
+  const auto a=VA(va,sizeof(void*));if(!a)return false;
+  void* orig=nullptr;if(!Read(reinterpret_cast<void*>(a),0,orig))return false;
+  DWORD old=0;
+  if(!VirtualProtect(reinterpret_cast<void*>(a),sizeof(void*),PAGE_READWRITE,&old))return false;
+  *reinterpret_cast<void**>(a)=ours;
+  DWORD ignored=0;VirtualProtect(reinterpret_cast<void*>(a),sizeof(void*),old,&ignored);
+  if(origOut)*origOut=orig;
+  return true;
+}
 void __fastcall CameraHook(void *camera, void *) {
   // With camera enhancements off (and no owned FOV to restore) the hook
   // only needs to call through; skip its per-frame memory reads.
@@ -6091,6 +6281,25 @@ bool InstallHudHooks(HMODULE module, const ValidatedClient &validation) {
       InstallDetour(game, token, 0x51fd83, actualMount, sizeof(actualMount),
                     reinterpret_cast<void*>(&MountEQPlayerHook),
                     reinterpret_cast<void**>(&originalMountEQPlayer));
+  { // Zeal ui_buff: buff refresh/postdraw + cast-window recast tooltips (detours, whole-instruction prologues)
+    BYTE b6[6]{},b7[7]{};
+    if (const auto a = ResolvePreferredVA(module, 0x409334, sizeof(b6)); a && Read(reinterpret_cast<void*>(a), 0, b6))
+      InstallDetour(game, token, 0x409334, b6, sizeof(b6),
+                    reinterpret_cast<void*>(&BuffRefreshHook),
+                    reinterpret_cast<void**>(&originalBuffRefresh));
+    if (const auto a = ResolvePreferredVA(module, 0x4095fe, sizeof(b7)); a && Read(reinterpret_cast<void*>(a), 0, b7))
+      InstallDetour(game, token, 0x4095fe, b7, sizeof(b7),
+                    reinterpret_cast<void*>(&BuffPostDrawHook),
+                    reinterpret_cast<void**>(&originalBuffPostDraw));
+    if (const auto a = ResolvePreferredVA(module, 0x40a2a4, sizeof(b6)); a && Read(reinterpret_cast<void*>(a), 0, b6))
+      InstallDetour(game, token, 0x40a2a4, b6, sizeof(b6),
+                    reinterpret_cast<void*>(&CastPostDrawHook),
+                    reinterpret_cast<void**>(&originalCastPostDraw));
+    // Buff click-through: SidlWnd vtable swaps (Zeal hook_type_vtable slots)
+    SwapZealVTableSlot(0x5e3ed4, reinterpret_cast<void*>(&BuffDownHook), reinterpret_cast<void**>(&originalBuffDown));
+    SwapZealVTableSlot(0x5e3ed8, reinterpret_cast<void*>(&BuffUpHook), reinterpret_cast<void**>(&originalBuffUp));
+    SwapZealVTableSlot(0x5e3f6c, reinterpret_cast<void*>(&BuffHitTestHook), reinterpret_cast<void**>(&originalBuffHitTest));
+  }
   }
   { // Zeal SendMessage hook (0x54E51A): outgoing assist interception
     BYTE actual[5]{};
@@ -8650,6 +8859,12 @@ bool HandleHudCommand(std::string_view text, std::string &reply) {
       toggle(cfg.useOldSens, value);
     else if (sub == "camlock")
       toggle(cfg.camLock, value);
+    else if (sub == "recasttimers")
+      toggle(cfg.recastTimers, value);
+    else if (sub == "recastalign")
+      toggle(cfg.recastLeftAlign, value);
+    else if (sub == "buffclickthru")
+      toggle(cfg.buffClickThru, value);
     else if (sub == "selfclickthru")
       toggle(cfg.selfClickThru, value);
     else if (sub == "playerclickthru")

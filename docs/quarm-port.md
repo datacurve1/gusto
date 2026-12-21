@@ -51,7 +51,8 @@ hook fallthrough, with Zeal's label-29 clear, buff meta ticks, and
 exp/tick gauge overrides; death/spell/consider packet writers and
 auto-consider via the HandleWorldMessage hook; Tick chat messages;
 item writes from Gusto's item tip; Gusto transport with identical
-envelope retained).
+envelope retained), native buff-window timers/recast tooltips and
+buff click-through (`ui_buff.cpp`).
 
 Not yet Zeal-aligned (backlog, in rough priority order):
 
