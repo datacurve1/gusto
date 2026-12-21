@@ -1166,6 +1166,7 @@ void __cdecl QuarmExecuteCmd(unsigned int cmd, int isdown, int unk2) {
   } else if (cmd == 30 && isdown) { // Zeal netstat toggle bind (falls through to original)
     HudToggleNetstat();
   }
+  if (HudMovementBind(cmd, isdown)) return; // Zeal movement/spellcast binds (cmd 1 may consume)
   if (g_origExecuteCmd) g_origExecuteCmd(cmd, isdown, unk2);
 }
 void InstallQuarmExecuteCmdHook() {

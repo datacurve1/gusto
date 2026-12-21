@@ -151,6 +151,7 @@ struct Settings {
   bool recastTimers=false,recastLeftAlign=false,buffClickThru=false; // Zeal ui_buff
   bool zealInput=true; // Zeal UseZealInput (native chat box enhancements)
   bool brownSkeletons=false; // Zeal BrownSkeletons patch
+  bool castAutoStand=true,spellBookAutoStand=true,enhancedAutoRun=false,autoFollowEnable=false; float autoFollowDistance=15.f; // Zeal player_movement
   bool netstatVisible=true,tooltipAllContainers=false; int tooltipTimeout=500; // Zeal netstat/tooltip
   bool buffPanel=false; // Gusto custom buff panel (opt-in; native timers default)
 } cfg;
@@ -277,6 +278,7 @@ bool ownedFov = false;
 Point smoothPos{}, smoothAngles{};
 ULONGLONG cameraTick = 0;
 void ZealSynchronizeLev();
+void ZealSyncAutoFollow(bool firstBoot);
 float g_barCamExtra = 0; // camera-distance bar-range extension (status diag)
 std::unique_ptr<TagArrows> g_tagArrows; // Zeal tag shapes renderer (lazy, released on reset)
 std::size_t g_tagArrowQueued=0;
@@ -480,7 +482,8 @@ void Save() {
   put(L"Y", cfg.y);
   put(L"Scale", cfg.scale);
   put(L"Smoothing", cfg.smoothing);
-  put(L"Fov", cfg.fov); put(L"SensX",cfg.sensX); put(L"SensY",cfg.sensY); put(L"Sens3X",cfg.sens3X); put(L"Sens3Y",cfg.sens3Y); put(L"OldSens",cfg.useOldSens); put(L"CamLock",cfg.camLock); put(L"SelfClickThru",cfg.selfClickThru); put(L"PlayerClickThru",cfg.playerClickThru); put(L"LeftClickCon",cfg.leftClickCon); put(L"DampenLev",cfg.dampenLev); put(L"ToggleOverheadView",cfg.toggleOverheadView); put(L"ToggleZealView",cfg.toggleZealView); put(L"ToggleFree1View",cfg.toggleFree1View); put(L"ToggleFree2View",cfg.toggleFree2View); put(L"PanDelay",cfg.panDelay); put(L"RecastTimers",cfg.recastTimers); put(L"RecastTimersLeftAlign",cfg.recastLeftAlign); put(L"BuffClickThru",cfg.buffClickThru); put(L"ZealInput",cfg.zealInput); put(L"BrownSkeletons",cfg.brownSkeletons); put(L"NetstatVisibilityState",cfg.netstatVisible); put(L"AltAllContainers",cfg.tooltipAllContainers); put(L"TooltipTime",cfg.tooltipTimeout); put(L"BuffPanel",cfg.buffPanel);
+  put(L"Fov", cfg.fov); put(L"SensX",cfg.sensX); put(L"SensY",cfg.sensY); put(L"Sens3X",cfg.sens3X); put(L"Sens3Y",cfg.sens3Y); put(L"OldSens",cfg.useOldSens); put(L"CamLock",cfg.camLock); put(L"SelfClickThru",cfg.selfClickThru); put(L"PlayerClickThru",cfg.playerClickThru); put(L"LeftClickCon",cfg.leftClickCon); put(L"DampenLev",cfg.dampenLev); put(L"ToggleOverheadView",cfg.toggleOverheadView); put(L"ToggleZealView",cfg.toggleZealView); put(L"ToggleFree1View",cfg.toggleFree1View); put(L"ToggleFree2View",cfg.toggleFree2View); put(L"PanDelay",cfg.panDelay); put(L"RecastTimers",cfg.recastTimers); put(L"RecastTimersLeftAlign",cfg.recastLeftAlign); put(L"BuffClickThru",cfg.buffClickThru); put(L"ZealInput",cfg.zealInput); put(L"BrownSkeletons",cfg.brownSkeletons); put(L"CastAutoStand",cfg.castAutoStand); put(L"SpellBookAutoStand",cfg.spellBookAutoStand); put(L"EnhancedAutoRun",cfg.enhancedAutoRun);
+  put(L"AutoFollowEnable",cfg.autoFollowEnable); put(L"AutoFollowDistance",cfg.autoFollowDistance); put(L"NetstatVisibilityState",cfg.netstatVisible); put(L"AltAllContainers",cfg.tooltipAllContainers); put(L"TooltipTime",cfg.tooltipTimeout); put(L"BuffPanel",cfg.buffPanel);
   put(L"MaxZoom", cfg.maxZoom);
   section.push_back(L'\0');
   if (!WritePrivateProfileSectionW(L"GustoHUD",section.c_str(),settingsPath.c_str()))
@@ -719,7 +722,9 @@ void Load() {
   cfg.leftClickCon=get(L"LeftClickCon",0)!=0; cfg.dampenLev=get(L"DampenLev",0)!=0; cfg.toggleOverheadView=get(L"ToggleOverheadView",1)!=0; cfg.toggleZealView=get(L"ToggleZealView",1)!=0;
   cfg.toggleFree1View=get(L"ToggleFree1View",1)!=0; cfg.toggleFree2View=get(L"ToggleFree2View",1)!=0;
   cfg.panDelay=std::clamp(get(L"PanDelay",0),0,5000); cfg.recastTimers=get(L"RecastTimers",0)!=0; cfg.recastLeftAlign=get(L"RecastTimersLeftAlign",0)!=0;
-  cfg.buffClickThru=get(L"BuffClickThru",0)!=0; cfg.zealInput=get(L"ZealInput",1)!=0; cfg.brownSkeletons=get(L"BrownSkeletons",0)!=0; cfg.netstatVisible=get(L"NetstatVisibilityState",1)!=0; cfg.tooltipAllContainers=get(L"AltAllContainers",0)!=0;
+  cfg.buffClickThru=get(L"BuffClickThru",0)!=0; cfg.zealInput=get(L"ZealInput",1)!=0; cfg.brownSkeletons=get(L"BrownSkeletons",0)!=0; cfg.castAutoStand=get(L"CastAutoStand",1)!=0; cfg.spellBookAutoStand=get(L"SpellBookAutoStand",1)!=0;
+  cfg.enhancedAutoRun=get(L"EnhancedAutoRun",0)!=0; cfg.autoFollowEnable=get(L"AutoFollowEnable",0)!=0;
+  cfg.autoFollowDistance=number(L"AutoFollowDistance",15.f,1,50); cfg.netstatVisible=get(L"NetstatVisibilityState",1)!=0; cfg.tooltipAllContainers=get(L"AltAllContainers",0)!=0;
   cfg.tooltipTimeout=std::clamp(get(L"TooltipTime",500),0,60000); cfg.buffPanel=get(L"BuffPanel",0)!=0;
 }
 void UpdateZoom() {
@@ -1653,6 +1658,10 @@ void Action(int a) {
     if(a){const BYTE v=cfg.brownSkeletons?0xEB:0x75;SIZE_T w=0;WriteProcessMemory(GetCurrentProcess(),reinterpret_cast<void*>(a),&v,1,&w);}
     break;
   }
+  case 278: cfg.castAutoStand=!cfg.castAutoStand; break;
+  case 279: cfg.spellBookAutoStand=!cfg.spellBookAutoStand; break;
+  case 280: cfg.enhancedAutoRun=!cfg.enhancedAutoRun; break;
+  case 281: cfg.autoFollowEnable=!cfg.autoFollowEnable; ZealSyncAutoFollow(false); break;
   case 186: cfg.tickBar=!cfg.tickBar;break;
   case 178: cfg.mapWindowed=!cfg.mapWindowed;break;
   case 179: cfg.mapFrame=!cfg.mapFrame;break;
@@ -3466,6 +3475,10 @@ void DrawMenu(const D3DVIEWPORT8 &view) {
     row("Netstat",cfg.netstatVisible,276);
     row("Alt: all container tooltips",cfg.tooltipAllContainers,277);
     row("Brown skeletons",cfg.brownSkeletons,275);
+    row("Cast auto-stand",cfg.castAutoStand,278);
+    row("Spellbook auto-stand",cfg.spellBookAutoStand,279);
+    row("Enhanced auto-run",cfg.enhancedAutoRun,280);
+    row("Auto-follow patches",cfg.autoFollowEnable,281);
     row("Spell recast timers",cfg.recastTimers,270);
     row("Recast timers left-aligned",cfg.recastLeftAlign,271);
     row("Buff window click-through",cfg.buffClickThru,272);
@@ -6923,6 +6936,108 @@ void ZealApplyClientPatches(){
   }
   ApplyCodePatches(game,token,patches);
 }
+// Zeal PlayerMovement: autostand, spellbook close-on-move, slow-turn
+// patches, enhanced auto-run, auto-follow patches + pitch control.
+// (Strafe custom binds await the Zeal binds-system port.)
+bool ZealWriteGameBytes(std::uintptr_t va,const BYTE* data,std::size_t len){
+  const auto a=VA(va,len);if(!a)return false;
+  DWORD old=0;
+  if(!VirtualProtect(reinterpret_cast<void*>(a),len,PAGE_EXECUTE_READWRITE,&old))return false;
+  std::memcpy(reinterpret_cast<void*>(a),data,len);
+  DWORD ign=0;VirtualProtect(reinterpret_cast<void*>(a),len,old,&ign);
+  FlushInstructionCache(GetCurrentProcess(),reinterpret_cast<void*>(a),len);
+  return true;
+}
+void ZealChangeStance(void* ent,BYTE stance){
+  using Fn=void(__thiscall*)(void*,BYTE);
+  static Fn fn=nullptr;static bool tried=false;
+  if(!tried){tried=true;fn=reinterpret_cast<Fn>(VA(0x50be3c,5));}
+  if(fn&&ent)fn(ent,stance);
+}
+void* ZealWindowPtr(std::uintptr_t fieldVa){
+  void* w=nullptr;const auto a=VA(fieldVa,sizeof(void*));
+  if(a)Read(reinterpret_cast<void*>(a),0,w);
+  return w;
+}
+void ZealCloseSpellbook(){
+  void* self=Global(addresses::LocalPlayer);
+  if(self)ZealChangeStance(self,100); // Stance::Stand
+  void* sb=ZealWindowPtr(0x63d64c); // Windows->SpellBook
+  if(!sb)return;
+  BYTE act=0;Read(sb,0x134,act);
+  if(act){
+    using Fn=void(__thiscall*)(const void*);
+    static Fn fn=nullptr;static bool tried=false;
+    if(!tried){tried=true;fn=reinterpret_cast<Fn>(VA(0x43450a,5));}
+    if(fn)fn(sb);
+  }
+}
+void ZealSetSlowTurnRightMode(bool slow){
+  const auto a=VA(0x53fb60,1);BYTE cur=0;if(a)Read(reinterpret_cast<void*>(a),0,cur);
+  if(cur==(slow?4:12))return;
+  const BYTE b1=slow?4:8,b2=slow?4:12;
+  ZealWriteGameBytes(0x53fb43,&b1,1);ZealWriteGameBytes(0x53fb49,&b1,1);
+  ZealWriteGameBytes(0x53fb60,&b2,1);ZealWriteGameBytes(0x53fb66,&b2,1);
+}
+void ZealSetSlowTurnLeftMode(bool slow){
+  const auto a=VA(0x53f758,1);BYTE cur=0;if(a)Read(reinterpret_cast<void*>(a),0,cur);
+  if(cur==(slow?4:12))return;
+  const BYTE b1=slow?4:8,b2=slow?4:12;
+  ZealWriteGameBytes(0x53f73b,&b1,1);ZealWriteGameBytes(0x53f741,&b1,1);
+  ZealWriteGameBytes(0x53f758,&b2,1);ZealWriteGameBytes(0x53f75e,&b2,1);
+}
+float autoFollowModifiedDistance=15.f;
+void ZealSyncAutoFollow(bool firstBoot){
+  const std::uintptr_t distOperandVa=0x507d92+2;
+  const BYTE runOff[3]={0xEB,0x43,0x90},runOn[3]={0xD9,0x45,0xFC};
+  const BYTE turnOff[2]={0x90,0x90},turnOn[2]={0x73,0x0E};
+  if(cfg.autoFollowEnable){
+    autoFollowModifiedDistance=std::clamp(cfg.autoFollowDistance,1.f,50.f);
+    const std::uint32_t ptr=std::uint32_t(reinterpret_cast<std::uintptr_t>(&autoFollowModifiedDistance));
+    ZealWriteGameBytes(distOperandVa,reinterpret_cast<const BYTE*>(&ptr),4);
+    ZealWriteGameBytes(0x507db0,runOff,3);
+    ZealWriteGameBytes(0x507cb1,turnOff,2);
+  }else if(!firstBoot){
+    BYTE def[4]{};const auto a=VA(0x5e44d4,4);
+    const std::uint32_t defPtr=std::uint32_t(a?a:0x5e44d4);
+    std::memcpy(def,&defPtr,4);
+    ZealWriteGameBytes(distOperandVa,def,4);
+    ZealWriteGameBytes(0x507db0,runOn,3);
+    ZealWriteGameBytes(0x507cb1,turnOn,2);
+  }
+}
+void ZealHandleAutofollow(){
+  if(!cfg.autoFollowEnable)return;
+  void* self=Global(addresses::LocalPlayer);
+  void* controlled=Global(addresses::ControlledPlayer);
+  if(!self||self!=controlled)return;
+  void* ai=nullptr;if(!Read(self,0x84,ai)||!ai)return;
+  void* leader=nullptr;Read(ai,0x2E4,leader);if(!leader)return;
+  Point sp{},lp{};
+  if(!Read(self,0x48,sp)||!Read(leader,0x48,lp))return;
+  float pitch=ZealGetPitch(sp,lp);
+  if(pitch<0)pitch*=0.75f;
+  static unsigned lastFollowMs=0;
+  float coeff=0.1f;
+  const unsigned now=AssistGameTime();
+  int dt=int(now-lastFollowMs);lastFollowMs=now;
+  dt=std::clamp(dt,2,100);
+  coeff*=dt/(1000.f/60.f);
+  float cur=0;Read(self,0x74,cur);
+  const float np=std::clamp(cur+coeff*(pitch-cur),-64.f,64.f);
+  StoreFloat(static_cast<BYTE*>(self)+0x74,np);
+}
+using CastSpellFn=int(__fastcall*)(void*,void*,unsigned char,short,void**,short);
+CastSpellFn originalCastSpell=nullptr;
+int __fastcall CastSpellHook(void* thisPtr,void* notUsed,unsigned char a1,short a2,void** a3,short a4){
+  bool on=false;
+  {Guard guard;on=cfg.castAutoStand;}
+  if(on){
+    void* self=Global(addresses::LocalPlayer);
+    if(self){BYTE st=0;if(Read(self,0xb1,st)&&st==110)ZealChangeStance(self,100);}
+  }
+  return originalCastSpell?originalCastSpell(thisPtr,notUsed,a1,a2,a3,a4):0;
+}
 void __fastcall CameraHook(void *camera, void *) {
   // With camera enhancements off (and no owned FOV to restore) the hook
   // only needs to call through; skip its per-frame memory reads.
@@ -7168,6 +7283,52 @@ void HudToggleLastTwo(bool skipInputCheck){
     if(void* e=Spawn(cycleLastTargets.first))ZealSetTargetEnt(e);
   }
 }
+bool HudMovementBind(unsigned cmd,int isdown){
+  Guard guard;
+  if(cmd==1){ // EnhancedAutoRun replace (Zeal binds.cpp cmd 1)
+    if(!isdown||!cfg.enhancedAutoRun)return false;
+    int autoRun=0;
+    if(const auto a=VA(0x798600,4))Read(reinterpret_cast<void*>(a),0,autoRun);
+    if(ZealKeyDown(3))return autoRun!=0; // forward held: keep lock-on, consume if already running
+    return false;
+  }
+  if(cmd>=51&&cmd<=58){ // spellcast binds: cast autostand (falls through)
+    if(!ZealChatInputActive()&&cfg.castAutoStand){
+      void* self=Global(addresses::LocalPlayer);
+      if(self){BYTE st=0;if(Read(self,0xb1,st)&&st==110)ZealChangeStance(self,100);}
+    }
+    return false;
+  }
+  if(cmd==3||cmd==4||cmd==5||cmd==6){
+    if(ZealChatInputActive()||!isdown)return false;
+    if(cmd==5)ZealSetSlowTurnRightMode(false); // no slow-turn binds ported: normal speed
+    if(cmd==6)ZealSetSlowTurnLeftMode(false);
+    if(!ZealKeyMod(0)&&!ZealKeyMod(4)&&!ZealKeyMod(8)){ // no Shift/Ctrl/Alt
+      void* loot=ZealWindowPtr(0x63d65c);
+      BYTE lootOpen=0,lootVis=0;
+      const bool lootShown=loot&&Read(loot,0x54,lootOpen)&&lootOpen&&Read(loot,0x50,lootVis)&&lootVis;
+      if(lootShown){
+        using Fn=int(__fastcall*)(int,int);
+        static Fn fn=nullptr;static bool tried=false;
+        if(!tried){tried=true;fn=reinterpret_cast<Fn>(VA(0x42651f,5));}
+        if(fn)fn(int(std::uintptr_t(loot)),0);
+        return false;
+      }
+      void* sb=ZealWindowPtr(0x63d64c);
+      BYTE sbAct=0;
+      if(sb&&Read(sb,0x134,sbAct)&&sbAct){
+        if(cmd==3)ZealCloseSpellbook();
+        else{
+          if(!cfg.spellBookAutoStand)return false;
+          ZealCloseSpellbook();
+        }
+      }
+      void* controlled=Global(addresses::ControlledPlayer);
+      if(controlled){BYTE st=0;if(Read(controlled,0xb1,st)&&st==110)ZealChangeStance(controlled,100);}
+    }
+  }
+  return false;
+}
 void HudFloatingPacket(unsigned opcode,const char* buffer,unsigned len){
   // Zeal handle_hp_update_packet (OP 0x40B2): green +percent heals, pre-client-update.
   if(opcode!=0x40B2||!buffer||len<12)return;
@@ -7279,6 +7440,7 @@ bool InstallHudHooks(HMODULE module, const ValidatedClient &validation) {
   InitializePipes(game,token);
   Load();
   ZealApplyClientPatches();
+  ZealSyncAutoFollow(true);
   LoadSkeletonLaugh();
   // Quarm stage 5d: ProcessMouseEvent detour (Zeal 0x525DB4) so the game
   // doesn't poll mouse/camera input while Gusto UI owns the mouse. The
@@ -7357,6 +7519,7 @@ bool InstallHudHooks(HMODULE module, const ValidatedClient &validation) {
     // Zeal ui_buff detours (whole-instruction lengths from objdump).
     installRuntime(0x409334,6,reinterpret_cast<void*>(&BuffRefreshHook),reinterpret_cast<void**>(&originalBuffRefresh));
     installRuntime(0x436680,7,reinterpret_cast<void*>(&GetLabelHook),reinterpret_cast<void**>(&originalGetLabel));
+    installRuntime(0x4c483b,9,reinterpret_cast<void*>(&CastSpellHook),reinterpret_cast<void**>(&originalCastSpell));
     installRuntime(0x53d026,9,reinterpret_cast<void*>(&GetZoneInfoHook),reinterpret_cast<void**>(&originalGetZoneInfo));
     installRuntime(0x528e16,9,reinterpret_cast<void*>(&ProcessDeathHook),reinterpret_cast<void**>(&originalProcessDeath));
     installRuntime(0x4c0dab,9,reinterpret_cast<void*>(&CanIBreatheHook),reinterpret_cast<void**>(&originalCanIBreathe));
@@ -8836,6 +8999,7 @@ void DrawHudOverlay(IDirect3DDevice8 *device, void *render) {
   lifeViewer={player.x,player.y,player.z};lifeViewerValid=true;
   RefreshHudSpawns(GetTickCount64());
   ZealCycleMainLoop();
+  ZealHandleAutofollow();
   { // Zeal netstat flag (written every main-loop frame)
     const BYTE v=cfg.netstatVisible?1:0;
     if(const auto a=VA(0x7985ec,1))*reinterpret_cast<BYTE*>(a)=v;
@@ -9611,6 +9775,41 @@ bool HandleHudCommand(std::string_view text, std::string &reply) {
         Save();
         reply="Tooltip hover timer now set to "+std::to_string(cfg.tooltipTimeout);
       }
+      return true;
+    }
+    if(cmd=="/autostand"||(root&&sub=="autostand")){
+      Guard guard;
+      const auto args=cmd=="/autostand"?rest(1):rest(2);
+      if(args.size()==1&&args[0]=="spellbook"){
+        cfg.spellBookAutoStand=!cfg.spellBookAutoStand;Save();
+        reply=std::string("[Autostand] spellbook autostand has been ")+(cfg.spellBookAutoStand?"enabled.":"disabled.");
+        return true;
+      }
+      if(args.empty()||args.size()>1){reply="usage: /autostand spellbook";return true;}
+      return false;
+    }
+    if(cmd=="/follow"||(root&&sub=="follow")){
+      Guard guard;
+      const auto args=cmd=="/follow"?rest(1):rest(2);
+      if(args.empty())return false; // native /follow handles it
+      if(args.size()==2&&args[0]=="zeal"&&args[1]=="on"){
+        cfg.autoFollowEnable=true;ZealSyncAutoFollow(false);Save();
+        reply="Setting /follow mode to use Zeal patches";return true;
+      }
+      if(args.size()==2&&args[0]=="zeal"&&args[1]=="off"){
+        cfg.autoFollowEnable=false;ZealSyncAutoFollow(false);Save();
+        reply="Setting /follow mode to use default client behavior";return true;
+      }
+      if(args.size()==2&&args[0]=="distance"){
+        float d=0;
+        if(ParseFloatArg(args[1],d)){
+          cfg.autoFollowDistance=std::clamp(d,1.f,50.f);
+          ZealSyncAutoFollow(false);Save();
+          char buf[96];std::snprintf(buf,sizeof(buf),"Setting /follow distance in zeal mode to: %f",double(cfg.autoFollowDistance));
+          reply=buf;return true;
+        }
+      }
+      reply="Usage: /follow: Enable / disable auto-follow.; Usage: /follow zeal on, /follow zeal off: Enable / disable zeal follow mode.; Usage: /follow distance <value>: Sets the follow distance in zeal mode.";
       return true;
     }
     if(cmd=="/assistbar"||cmd=="/raidbars"||cmd=="/timestamp"||cmd=="/triggers"){
