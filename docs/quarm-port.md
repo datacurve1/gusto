@@ -61,7 +61,8 @@ Not yet Zeal-aligned (backlog, in rough priority order):
   tab-completion/clipboard in the native box); Gusto Chat input works.
 - Zeal label-28 spawn-id/distance override, label-80 override, and
   cast/recast gauge overrides (25–34; need CharInfo gem/cast data).
-- Assist-bar inference thresholds (Zeal `assist_target.cpp` packet logic).
+- Assist-bar rendering uses Gusto's canvas (Zeal uses bitmap sprite
+  fonts); inference/request machinery follows `assist_target.cpp`.
 - Floating damage sources (Zeal `floating_damage.cpp` packet-driven).
 - Zeal target-blink *fade* on nameplate tint (Gusto's white attack-flash
   toggle is retained and now gated on Zeal's autoattack byte).

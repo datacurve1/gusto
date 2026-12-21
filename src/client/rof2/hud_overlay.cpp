@@ -91,7 +91,7 @@ struct Settings {
   bool playerBarsOverlay = false;
   // Zeal assist bar (target-of-target), raid bars and target ring.
   bool assistBar=false; int assistMode=0; float assistX=-1,assistY=-1;
-  int assistWindowMs=10000;
+  int assistWindowMs=10000; bool assistAutoRefresh=false; int assistRefreshMs=10000;
   bool raidBars=false, raidBarsClickable=false;
   hud::RaidBarOptions raidOptions;
   float raidBarX=5, raidBarY=40; int raidBarRows=18;
@@ -369,7 +369,7 @@ void Save() {
   put(L"BarSelf",cfg.barSelf); put(L"BarsTargetOnly",cfg.barsTargetOnly); put(L"BarRange",cfg.barRange);
   put(L"PlayerBarsOverlay",cfg.playerBarsOverlay);
   put(L"AssistBar",cfg.assistBar); put(L"AssistMode",cfg.assistMode);
-  put(L"AssistX",cfg.assistX); put(L"AssistY",cfg.assistY); put(L"AssistWindowMs",cfg.assistWindowMs);
+  put(L"AssistX",cfg.assistX); put(L"AssistY",cfg.assistY); put(L"AssistWindowMs",cfg.assistWindowMs); put(L"AssistAutoRefresh",cfg.assistAutoRefresh); put(L"AssistRefreshMs",cfg.assistRefreshMs);
   put(L"RaidBars",cfg.raidBars); put(L"RaidBarsClickable",cfg.raidBarsClickable);
   put(L"RaidByGroup",cfg.raidOptions.byGroup); put(L"RaidShowAll",cfg.raidOptions.showAll);
   put(L"RaidThreshold",cfg.raidOptions.threshold);
@@ -519,7 +519,8 @@ void Load() {
   cfg.barRange=number(L"BarRange",250,10,1000);
   cfg.assistBar=get(L"AssistBar",0)!=0; cfg.assistMode=std::clamp(get(L"AssistMode",0),0,1);
   cfg.assistX=number(L"AssistX",-1,-1,16000); cfg.assistY=number(L"AssistY",-1,-1,16000);
-  cfg.assistWindowMs=std::clamp(get(L"AssistWindowMs",10000),500,60000);
+  cfg.assistWindowMs=std::clamp(get(L"AssistWindowMs",10000),1000,60000);
+  cfg.assistAutoRefresh=get(L"AssistAutoRefresh",0)!=0; {int r=get(L"AssistRefreshMs",10000);cfg.assistRefreshMs=r==0?0:std::clamp(r,1000,60000);}
   cfg.raidBars=get(L"RaidBars",0)!=0; cfg.raidBarsClickable=get(L"RaidBarsClickable",0)!=0;
   cfg.raidOptions.byGroup=get(L"RaidByGroup",0)!=0; cfg.raidOptions.showAll=get(L"RaidShowAll",0)!=0;
   cfg.raidOptions.threshold=std::clamp(get(L"RaidThreshold",100),0,100);
@@ -3445,36 +3446,118 @@ void DrawMenu(const D3DVIEWPORT8 &view) {
 
 // Zeal assist bar: name + HP of the spawn inferred to be fighting your
 // target (last victim/attacker from combat packets), for assistWindowMs.
+// Zeal AssistTarget (assist_target.cpp): PassiveTargetTracker observations
+// from assist responses, melee damage and animation packets, plus the
+// assist request/response state machine (deferral + internal refresh).
+struct AssistObservation{unsigned timestamp=0;unsigned target=0;};
+std::unordered_map<unsigned,AssistObservation> assistObservations;
+bool assistInternalSend=false,assistPendingInternal=false,assistTriggerRefresh=false;
+unsigned assistPendingId=0,assistRefreshTargetId=0,assistDeferredId=0;
+unsigned assistPendingAt=0,assistRefreshAt=0,assistDeferredAt=0;
+unsigned AssistGameTime(){
+  void* display=Global(addresses::Display);unsigned t=0;
+  if(display)Read(display,0xC8,t); // Display.GameTimeMs (Zeal get_game_time)
+  return t;
+}
+bool AssistValidLiving(unsigned id){
+  if(!id||id==0xffff)return false;
+  void* ent=Spawn(id);if(!ent)return false;
+  BYTE magic=0,type=255;
+  if(!Read(ent,0,magic)||magic!=0x03||!Read(ent,0xa8,type))return false;
+  return type<2; // not NPCCorpse/PlayerCorpse
+}
+void AssistClean(){
+  assistInternalSend=assistPendingInternal=assistTriggerRefresh=false;
+  assistPendingId=assistRefreshTargetId=assistDeferredId=0;
+  assistPendingAt=assistRefreshAt=assistDeferredAt=0;
+  assistObservations.clear();
+}
+void AssistRecord(unsigned actor,unsigned victim){
+  if(!actor||!victim||actor==victim||actor==0xffff||victim==0xffff)return;
+  if(!AssistValidLiving(actor)||!AssistValidLiving(victim))return;
+  assistObservations[actor]={AssistGameTime(),victim};
+}
+void AssistSendRequest(unsigned id,bool internal){
+  using SendMsgFn=void(__cdecl*)(int*,unsigned int,char*,unsigned int,int);
+  static SendMsgFn fn=nullptr;static bool tried=false;
+  if(!tried){tried=true;fn=reinterpret_cast<SendMsgFn>(VA(0x54e51a,5));}
+  std::int16_t eid=static_cast<std::int16_t>(id);
+  assistInternalSend=internal;
+  if(fn)fn(reinterpret_cast<int*>(VA(0x7952fc,4)),0x4200,reinterpret_cast<char*>(&eid),2,1);
+  assistInternalSend=false;
+}
+void AssistProcessRequests(unsigned targetId){
+  const unsigned now=AssistGameTime();
+  if(assistPendingId&&(now-assistPendingAt>=1000)){assistPendingId=0;assistPendingInternal=false;}
+  if(assistDeferredId&&(now-assistDeferredAt>=1000))assistDeferredId=0;
+  if(assistPendingId)return;
+  if(assistDeferredId){AssistSendRequest(assistDeferredId,false);return;}
+  const bool allow=assistTriggerRefresh||cfg.assistAutoRefresh;
+  if(!allow||cfg.assistMode==1||!AssistValidLiving(targetId)){assistTriggerRefresh=false;return;}
+  const unsigned elapsed=now-assistRefreshAt;
+  const unsigned threshold=unsigned(std::max(1000,cfg.assistRefreshMs));
+  const bool intervalTrigger=cfg.assistRefreshMs&&(elapsed>=threshold);
+  if(assistTriggerRefresh||assistRefreshTargetId!=targetId||intervalTrigger){
+    assistTriggerRefresh=false;assistRefreshTargetId=targetId;assistRefreshAt=now;
+    AssistSendRequest(targetId,true);
+  }
+}
+const HudSpawn* AssistLatestCandidate(unsigned targetId,unsigned& candidateId){
+  candidateId=0;
+  AssistProcessRequests(targetId);
+  if(!targetId)return nullptr;
+  const unsigned now=AssistGameTime();
+  const unsigned freshness=unsigned(std::max(1000,cfg.assistWindowMs));
+  if(cfg.assistMode==0){
+    const auto it=assistObservations.find(targetId);
+    if(it==assistObservations.end())return nullptr;
+    if(now-it->second.timestamp>freshness)return nullptr;
+    candidateId=it->second.target;
+  }else{
+    unsigned newestAge=0;bool have=false;
+    for(const auto& [actor,obs]:assistObservations){
+      if(obs.target!=targetId)continue;
+      const unsigned age=now-obs.timestamp;
+      if(age>freshness||(have&&age>=newestAge))continue;
+      candidateId=actor;newestAge=age;have=true;
+    }
+  }
+  if(!candidateId)return nullptr;
+  for(const auto& e:hudSpawns)if(e.id==candidateId)return &e;
+  return nullptr;
+}
+using SendMessageFn=void(__cdecl*)(int*,unsigned int,char*,unsigned int,int);
+SendMessageFn originalSendMessage=nullptr;
+void __cdecl SendMessageHook(int* conn,unsigned int opcode,char* buffer,unsigned int len,int unknown){
+  if(buffer&&HudAssistOutgoing(opcode,buffer,len))return;
+  if(originalSendMessage)originalSendMessage(conn,opcode,buffer,len,unknown);
+}
 void DrawAssistBar(void *render,const D3DVIEWPORT8& view,const PlayerSnapshot& player){
   (void)render;(void)player;
   if(!cfg.assistBar)return;
-  const auto now=GetTickCount64();
-  for(auto* links:{&lastAttackerByVictim,&lastVictimByAttacker})
-    for(auto it=links->begin();it!=links->end();){
-      if(now-it->second.born>ULONGLONG(cfg.assistWindowMs)*2)it=links->erase(it);
-      else ++it;
-    }
   auto state=GetClientState(); void* target=state?state->GetTarget():nullptr;
   if(!target)return;
   std::uint16_t targetId16=0;
   if(!Read(target,0x94,targetId16)||!targetId16)return; // Entity.SpawnId (WORD)
-  const std::uint32_t targetId=targetId16;
-  const auto& links=cfg.assistMode==0?lastVictimByAttacker:lastAttackerByVictim;
-  const auto found=links.find(targetId);
-  if(found==links.end()||now-found->second.born>ULONGLONG(cfg.assistWindowMs))return;
-  const HudSpawn* spawn=nullptr;
-  for(const auto& e:hudSpawns)if(e.id==found->second.other){spawn=&e;break;}
+  const unsigned targetId=targetId16;
+  static unsigned lastAssistTarget=0;
+  if(targetId!=lastAssistTarget){lastAssistTarget=targetId;assistTriggerRefresh=true;} // Zeal TriggerAssistRequest on target change
+  unsigned candidate=0;
+  const HudSpawn* spawn=AssistLatestCandidate(targetId,candidate);
   if(!spawn)return;
   float ratio=hud::ResourceRatio(spawn->hp,spawn->hpMax);
   if(ratio<0)ratio=0;
   const float s=cfg.scale,w=210*s,h=34*s;
   const float x=cfg.assistX>=0?cfg.assistX:view.Width/2-w/2;
   const float y=cfg.assistY>=0?cfg.assistY:64*s;
+  // Zeal CallbackRender: ToT:/HitBy: label, white within anim range else light red.
+  const float dx=spawn->position.x-player.x,dy=spawn->position.y-player.y;
+  const std::uint32_t color=std::hypot(dx,dy)<=135?0xffffffffu:0xffff8080u;
   canvas.Rect(x-2*s,y-2*s,w+4*s,h+4*s,0xe8000000);
-  const std::string label=(cfg.assistMode==0?"Assist: ":"Defend: ")+
+  const std::string label=(cfg.assistMode==0?"ToT: ":"HitBy: ")+
     canvas.Fit(hud::StripMercSuffix(spawn->name),std::max(10.f,w-70*s),0,s);
-  canvas.Text(x+6*s,y+3*s,label,TextColor,0,s);
-  canvas.Text(x+w-6*s,y+3*s,std::to_string(int(ratio*100))+"%",TextColor,0,s,true);
+  canvas.Text(x+6*s,y+3*s,label,color,0,s);
+  canvas.Text(x+w-6*s,y+3*s,std::to_string(int(ratio*100))+"%",color,0,s,true);
   canvas.Rect(x+6*s,y+20*s,w-12*s,7*s,0xd92e394c);
   if(ratio>0)canvas.Rect(x+6*s,y+20*s,(w-12*s)*ratio,7*s,spawn->type==0?cfg.hpColor:cfg.npcHpColor);
 }
@@ -4791,10 +4874,10 @@ std::string AssistBarCommand(const std::vector<std::string>& args){
   if(args.empty()||args[0]=="status")
     return "Assist bar "+std::string(cfg.assistBar?"on":"off")+" mode="+
       (cfg.assistMode?"defend":"assist")+" window="+std::to_string(cfg.assistWindowMs)+
-      "ms at "+(cfg.assistX>=0?std::to_string(int(cfg.assistX))+","+std::to_string(int(cfg.assistY)):"auto");
+      "ms refresh="+(cfg.assistAutoRefresh?"on ":"off ")+std::to_string(cfg.assistRefreshMs)+"ms at "+(cfg.assistX>=0?std::to_string(int(cfg.assistX))+","+std::to_string(int(cfg.assistY)):"auto");
   bool value=false;
   if(ParseBoolArg(args[0],cfg.assistBar,value)){
-    cfg.assistBar=value;Save();
+    cfg.assistBar=value;AssistClean();Save();
     return std::string("Assist bar ")+(value?"on":"off");
   }
   if(args[0]=="position"&&args.size()>=3){
@@ -4811,11 +4894,25 @@ std::string AssistBarCommand(const std::vector<std::string>& args){
   if(args[0]=="window"&&args.size()>=2){
     int ms=0;
     if(ParseIntArg(args[1],ms)){
-      cfg.assistWindowMs=std::clamp(ms,500,60000);Save();
+      cfg.assistWindowMs=std::clamp(ms,1000,60000);Save();
       return "Assist bar window "+std::to_string(cfg.assistWindowMs)+"ms";
     }
   }
-  return "Usage: assistbar [on|off|toggle|status|position X Y|mode assist|defend|window MS]";
+  if(args[0]=="refresh"&&args.size()>=2){
+    if(args[1]=="off"){cfg.assistAutoRefresh=false;Save();return "Assist bar auto-refresh off";}
+    if(args[1]=="on"){
+      cfg.assistAutoRefresh=true;
+      if(args.size()>=3){int ms=0;if(ParseIntArg(args[2],ms))cfg.assistRefreshMs=ms==0?0:std::clamp(ms,1000,60000);}
+      Save();
+      return "Assist bar auto-refresh on ("+std::to_string(cfg.assistRefreshMs)+" ms)";
+    }
+    int ms=0;
+    if(ParseIntArg(args[1],ms)){
+      cfg.assistRefreshMs=ms==0?0:std::clamp(ms,1000,60000);Save();
+      return "Assist bar refresh interval "+std::to_string(cfg.assistRefreshMs)+"ms";
+    }
+  }
+  return "Usage: assistbar [on|off|toggle|status|position X Y|mode assist|defend|window MS|refresh on [MS]|off|MS]";
 }
 // Caller holds Guard. Mirrors Zeal /raidbars (font/barsize/background use
 // the HUD scale instead of bitmap fonts; grid sets rows, columns flow to
@@ -5221,6 +5318,63 @@ void __fastcall CameraHook(void *camera, void *) {
 }
 } // namespace
 
+bool HudAssistIncoming(unsigned opcode,const char* buffer,unsigned len){
+  if(!cfg.assistBar||!buffer)return false;
+  if(opcode==0x4200&&len>=2){ // Assist response
+    if(!assistPendingId)return false;
+    const unsigned now=AssistGameTime();
+    if(now-assistPendingAt>=1000){assistPendingId=0;assistPendingInternal=false;return false;}
+    std::int16_t entityId=0;std::memcpy(&entityId,buffer,2);
+    const bool deferredMatch=assistDeferredId==assistPendingId;
+    const bool swallow=assistPendingInternal&&!deferredMatch;
+    if(deferredMatch)assistDeferredId=0;
+    const unsigned targetId=entityId!=-1?unsigned(std::uint16_t(entityId)):0;
+    AssistRecord(assistPendingId,targetId);
+    assistPendingId=0;assistPendingInternal=false;
+    return swallow;
+  }
+  if(opcode==0x4058&&len>=8){ // Damage: melee only (spellid<0, type!=231)
+    std::uint16_t type=0;std::int16_t spellid=-1;
+    std::memcpy(&type,buffer+4,2);std::memcpy(&spellid,buffer+6,2);
+    if(spellid>=0||type==231)return false;
+    std::uint16_t source=0,target=0;
+    std::memcpy(&target,buffer,2);std::memcpy(&source,buffer+2,2);
+    AssistRecord(source,target);
+    return false;
+  }
+  if(opcode==0x40A1&&len>=12){ // Animation: DoAnim melee actions
+    std::uint16_t spawnid=0,target=0,unk10=0;BYTE action=0;
+    std::memcpy(&spawnid,buffer,2);std::memcpy(&target,buffer+2,2);
+    std::memcpy(&action,buffer+4,1);std::memcpy(&unk10,buffer+10,2);
+    if(unk10!=16256)return false;
+    if(!((action>=1&&action<=11)||(action>=45&&action<=47)))return false;
+    AssistRecord(spawnid,target);
+    return false;
+  }
+  if(opcode==0x426C&&len>=4){ // TargetHoTT
+    std::uint16_t source=0,target=0;
+    std::memcpy(&source,buffer,2);std::memcpy(&target,buffer+2,2);
+    AssistRecord(source,target);
+    return false;
+  }
+  return false;
+}
+bool HudAssistOutgoing(unsigned opcode,const char* buffer,unsigned len){
+  if(!cfg.assistBar||!buffer)return false;
+  if(opcode!=0x4200||len!=2)return false; // Assist request, EntityId_Struct
+  std::int16_t entityId=0;std::memcpy(&entityId,buffer,2);
+  const unsigned now=AssistGameTime();
+  if(!assistInternalSend){
+    const bool busy=assistPendingId!=0;
+    const bool timedout=busy&&((now-assistPendingAt)>=1000);
+    if(busy&&!timedout){assistDeferredId=unsigned(std::uint16_t(entityId));assistDeferredAt=now;return true;}
+    assistDeferredId=0;
+  }
+  assistPendingInternal=assistInternalSend;
+  assistPendingId=unsigned(std::uint16_t(entityId));
+  assistPendingAt=now;
+  return false;
+}
 void __cdecl QuarmProcessMouseHook() {
   if (OwnNativeMouse()) return; // skip the poll: no camera/mouse processing this frame
   if (originalProcessMouse) originalProcessMouse();
@@ -5239,6 +5393,14 @@ bool InstallHudHooks(HMODULE module, const ValidatedClient &validation) {
   // doesn't poll mouse/camera input while Gusto UI owns the mouse. The
   // RoF2 button/wheel detours stay dormant (WndProc consumption covers
   // clicks; wheel goes through WM_MOUSEWHEEL).
+  { // Zeal SendMessage hook (0x54E51A): outgoing assist interception
+    BYTE actual[5]{};
+    const auto addr = ResolvePreferredVA(module, 0x54e51a, sizeof(actual));
+    if (addr && Read(reinterpret_cast<void*>(addr), 0, actual))
+      InstallDetour(game, token, 0x54e51a, actual, sizeof(actual),
+                    reinterpret_cast<void*>(&SendMessageHook),
+                    reinterpret_cast<void**>(&originalSendMessage));
+  }
   {
     BYTE actual[5]{};
     const auto addr = ResolvePreferredVA(module, 0x525db4, sizeof(actual));
@@ -6780,7 +6942,7 @@ void ResetHudState() {
   ShutdownPipes();
   Guard guard;
   ResetLifeEffects();lifeViewerValid=false;
-  effects.clear(); lastAttackerByVictim.clear(); lastVictimByAttacker.clear();
+  effects.clear(); lastAttackerByVictim.clear(); lastVictimByAttacker.clear(); AssistClean();
   triggerEvents.clear(); rollPlayerState.clear();
   hudSpawns.clear(); previousHealth.clear(); spawnTick=0; mapGesture.Cancel();
   trackedTarget=trackedPrevTarget=nullptr; trackedTargetId=trackedPrevTargetId=0;

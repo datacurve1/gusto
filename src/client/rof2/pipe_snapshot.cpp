@@ -164,6 +164,7 @@ void AutoConsider(){
  if(fn)fn(target," "); // Zeal do_consider
 }
 char __fastcall ZealWorldMessageHook(int* conn,int unused,unsigned int unk,unsigned int opcode,char* buffer,unsigned int len){
+ if(buffer&&len&&HudAssistIncoming(opcode,buffer,len))return 1; // Zeal AssistTarget may swallow assist replies
  if(buffer&&len&&options.enabled){
   if(opcode==0x404A&&len>=20&&PipeClientCount()>0)WriteDeath(buffer); // DeathDamage
   else if(opcode==0x4046&&len>=36&&PipeClientCount()>0){BYTE t=0;std::memcpy(&t,buffer+24,1);if(t==231)WriteSpellAction(buffer);} // Action, spell type
