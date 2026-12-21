@@ -16,6 +16,8 @@ bool HudZealGaugeOverride(int id,int& value,std::string& text); // Zeal labels.c
 bool HudAssistIncoming(unsigned opcode,const char* buffer,unsigned len); // Zeal AssistTarget packets; true=consumed
 void HudFloatingPacket(unsigned opcode,const char* buffer,unsigned len); // Zeal HPUpdate heals
 void HudCameraZonePacket(); // ZealCam zone reset (RequestClientZoneChange)
+void HudNoteCombatDamage(unsigned otherId); // bracket combat recency
+bool HudRecentCombat(unsigned otherId,unsigned windowMs);
 void HudToggleCam(); // Zeal F9 toggle-view slot filtering (ExecuteCmd cmd 20)
 bool HudAssistOutgoing(unsigned opcode,const char* buffer,unsigned len);
 // Quarm frame entries: world pass inside the game's scene (BeginScene

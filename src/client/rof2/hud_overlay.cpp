@@ -4911,10 +4911,13 @@ void CaptureZealDamage(const void* dmg){
   std::uint16_t target=0,source=0,type=0;std::int16_t spellid=0,damage=0;
   if(!dmg||!Read(dmg,0,target)||!Read(dmg,2,source)||!Read(dmg,4,type)||
      !Read(dmg,6,spellid)||!Read(dmg,8,damage))return;
-  if(!target||damage<=0)return; // Zeal add_damage guard (heals via HPUpdate)
+  if(!target)return;
   const bool isSpell=spellid>0;
   const bool mine=source==localId||(petId&&source==petId);
   const bool toMe=target==localId;
+  if(mine)HudNoteCombatDamage(target); // bracket recency (incl. misses below)
+  else if(toMe)HudNoteCombatDamage(source);
+  if(damage<=0)return; // Zeal add_damage guard (heals via HPUpdate)
   Guard guard;
   if(!cfg.floating||!(mine||(toMe&&cfg.self)||cfg.others))return;
   if(isSpell?!cfg.spells:!cfg.melee)return;
@@ -5947,27 +5950,14 @@ void ZealCxAppend(void* cxstr,const char* text){
   if(fn)fn(cxstr,text);
 }
 ZealRect ZealGetScreenRect(const void* wnd){
-  // Compute from the Location chain instead of calling the client
-  // GetScreenRect: its MSVC struct-return ABI differs under MinGW and
-  // corrupted the stack (crash on entering world). BasicWnd.Location
-  // at +0x30, ParentWnd at +0x1C; sum ancestors' Left/Top.
+  // Client GetScreenRect via explicit MSVC hidden-return-pointer ABI
+  // (the E9-aware detour fix removed the actual crash cause; calling
+  // the client function keeps rects exact vs. manual Location chains).
+  static ZealGetRectFn fn=nullptr;static bool tried=false;
+  if(!tried){tried=true;fn=reinterpret_cast<ZealGetRectFn>(VA(0x5751c0,5));}
   ZealRect r{};
-  if(!wnd)return r;
-  if(!Read(wnd,0x30,r))return ZealRect{};
-  const int w=r.r-r.l,h=r.b-r.t;
-  if(w<=0||h<=0)return ZealRect{};
-  int x=r.l,y=r.t;
-  const void* cur=wnd;
-  for(int depth=0;depth<32;++depth){
-    void* parent=nullptr;
-    if(!Read(cur,0x1C,parent)||!parent)break;
-    ZealRect pl{};
-    if(!Read(parent,0x30,pl))break;
-    x+=pl.l;y+=pl.t;
-    cur=parent;
-  }
-  r.l=x;r.t=y;r.r=x+w;r.b=y+h;
-  if(r.l<-4096||r.t<-4096||r.r>16384||r.b>16384)return ZealRect{};
+  if(fn&&wnd)fn(wnd,&r);
+  if(r.r<=r.l||r.b<=r.t||r.l<-4096||r.t<-4096||r.r>16384||r.b>16384)return ZealRect{};
   return r;
 }
 void ZealDrawTooltipAtPoint(const void* wnd,int x,int y){
@@ -6844,6 +6834,14 @@ bool HudZealGaugeOverride(int id,int& value,std::string& text){
     text=txt;value=val2;return true;
    }
   return false;
+}
+std::unordered_map<unsigned,ULONGLONG> g_lastCombatByTarget;
+void HudNoteCombatDamage(unsigned otherId){
+  if(otherId)g_lastCombatByTarget[otherId]=GetTickCount64();
+}
+bool HudRecentCombat(unsigned otherId,unsigned windowMs){
+  const auto it=g_lastCombatByTarget.find(otherId);
+  return it!=g_lastCombatByTarget.end()&&(GetTickCount64()-it->second<=windowMs);
 }
 void HudFloatingPacket(unsigned opcode,const char* buffer,unsigned len){
   // Zeal handle_hp_update_packet (OP 0x40B2): green +percent heals, pre-client-update.
