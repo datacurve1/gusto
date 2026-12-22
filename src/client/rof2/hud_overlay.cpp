@@ -21,6 +21,7 @@
 #include "gusto/client/rof2/initialization.hpp"
 #include <algorithm>
 #include <array>
+#include <list>
 #include <atomic>
 #include <charconv>
 #include <climits>
@@ -57,6 +58,7 @@ extern bool mainChatFiltersApplied;
 extern IDirect3DDevice8* g_dxDevice; // tag_hooks.cpp: latest device from BeginScene
 extern std::string g_mainFilterDiag;
 bool ApplyMainChatFilters(); // defined with the crosstalk glue below
+bool TellHandleTabKey(int key,bool down,int modifier); // tell windows (below)
 namespace {
 using hud::Point;
 HMODULE game = nullptr;
@@ -154,6 +156,7 @@ struct Settings {
   bool lootHideLooted=false, lootCtrlRightClick=true, lootCompactLinkAll=true, lootAltDelimiter=false; // Zeal looting.cpp
   int lootLastItem=0, protectValue=10;
   bool protectEnabled=false;
+  bool tellWindowsEnabled=false, tellWindowsHistory=false; // Zeal tellwindows.cpp
   bool castAutoStand=true,spellBookAutoStand=true,enhancedAutoRun=false,autoFollowEnable=false; float autoFollowDistance=15.f; // Zeal player_movement
   bool netstatVisible=true,tooltipAllContainers=false; int tooltipTimeout=500; // Zeal netstat/tooltip
   bool buffPanel=false; // Gusto custom buff panel (opt-in; native timers default)
@@ -485,7 +488,7 @@ void Save() {
   put(L"Y", cfg.y);
   put(L"Scale", cfg.scale);
   put(L"Smoothing", cfg.smoothing);
-  put(L"Fov", cfg.fov); put(L"SensX",cfg.sensX); put(L"SensY",cfg.sensY); put(L"Sens3X",cfg.sens3X); put(L"Sens3Y",cfg.sens3Y); put(L"OldSens",cfg.useOldSens); put(L"CamLock",cfg.camLock); put(L"SelfClickThru",cfg.selfClickThru); put(L"PlayerClickThru",cfg.playerClickThru); put(L"LeftClickCon",cfg.leftClickCon); put(L"DampenLev",cfg.dampenLev); put(L"ToggleOverheadView",cfg.toggleOverheadView); put(L"ToggleZealView",cfg.toggleZealView); put(L"ToggleFree1View",cfg.toggleFree1View); put(L"ToggleFree2View",cfg.toggleFree2View); put(L"PanDelay",cfg.panDelay); put(L"RecastTimers",cfg.recastTimers); put(L"RecastTimersLeftAlign",cfg.recastLeftAlign); put(L"BuffClickThru",cfg.buffClickThru); put(L"ZealInput",cfg.zealInput); put(L"BrownSkeletons",cfg.brownSkeletons); put(L"LootHideLooted",cfg.lootHideLooted); put(L"LootCtrlRightClick",cfg.lootCtrlRightClick); put(L"LootCompactLinkAll",cfg.lootCompactLinkAll); put(L"LootAltDelimiter",cfg.lootAltDelimiter); put(L"LootLastItem",cfg.lootLastItem); put(L"ProtectEnabled",cfg.protectEnabled); put(L"ProtectValue",cfg.protectValue); put(L"CastAutoStand",cfg.castAutoStand); put(L"SpellBookAutoStand",cfg.spellBookAutoStand); put(L"EnhancedAutoRun",cfg.enhancedAutoRun);
+  put(L"Fov", cfg.fov); put(L"SensX",cfg.sensX); put(L"SensY",cfg.sensY); put(L"Sens3X",cfg.sens3X); put(L"Sens3Y",cfg.sens3Y); put(L"OldSens",cfg.useOldSens); put(L"CamLock",cfg.camLock); put(L"SelfClickThru",cfg.selfClickThru); put(L"PlayerClickThru",cfg.playerClickThru); put(L"LeftClickCon",cfg.leftClickCon); put(L"DampenLev",cfg.dampenLev); put(L"ToggleOverheadView",cfg.toggleOverheadView); put(L"ToggleZealView",cfg.toggleZealView); put(L"ToggleFree1View",cfg.toggleFree1View); put(L"ToggleFree2View",cfg.toggleFree2View); put(L"PanDelay",cfg.panDelay); put(L"RecastTimers",cfg.recastTimers); put(L"RecastTimersLeftAlign",cfg.recastLeftAlign); put(L"BuffClickThru",cfg.buffClickThru); put(L"ZealInput",cfg.zealInput); put(L"BrownSkeletons",cfg.brownSkeletons); put(L"LootHideLooted",cfg.lootHideLooted); put(L"LootCtrlRightClick",cfg.lootCtrlRightClick); put(L"LootCompactLinkAll",cfg.lootCompactLinkAll); put(L"LootAltDelimiter",cfg.lootAltDelimiter); put(L"LootLastItem",cfg.lootLastItem); put(L"ProtectEnabled",cfg.protectEnabled); put(L"ProtectValue",cfg.protectValue); put(L"TellWindowsEnabled",cfg.tellWindowsEnabled); put(L"TellWindowsHistory",cfg.tellWindowsHistory); put(L"CastAutoStand",cfg.castAutoStand); put(L"SpellBookAutoStand",cfg.spellBookAutoStand); put(L"EnhancedAutoRun",cfg.enhancedAutoRun);
   put(L"AutoFollowEnable",cfg.autoFollowEnable); put(L"AutoFollowDistance",cfg.autoFollowDistance); put(L"NetstatVisibilityState",cfg.netstatVisible); put(L"AltAllContainers",cfg.tooltipAllContainers); put(L"TooltipTime",cfg.tooltipTimeout); put(L"BuffPanel",cfg.buffPanel);
   put(L"MaxZoom", cfg.maxZoom);
   section.push_back(L'\0');
@@ -725,7 +728,7 @@ void Load() {
   cfg.leftClickCon=get(L"LeftClickCon",0)!=0; cfg.dampenLev=get(L"DampenLev",0)!=0; cfg.toggleOverheadView=get(L"ToggleOverheadView",1)!=0; cfg.toggleZealView=get(L"ToggleZealView",1)!=0;
   cfg.toggleFree1View=get(L"ToggleFree1View",1)!=0; cfg.toggleFree2View=get(L"ToggleFree2View",1)!=0;
   cfg.panDelay=std::clamp(get(L"PanDelay",0),0,5000); cfg.recastTimers=get(L"RecastTimers",0)!=0; cfg.recastLeftAlign=get(L"RecastTimersLeftAlign",0)!=0;
-  cfg.buffClickThru=get(L"BuffClickThru",0)!=0; cfg.zealInput=get(L"ZealInput",1)!=0; cfg.brownSkeletons=get(L"BrownSkeletons",0)!=0; cfg.lootHideLooted=get(L"LootHideLooted",0)!=0; cfg.lootCtrlRightClick=get(L"LootCtrlRightClick",1)!=0; cfg.lootCompactLinkAll=get(L"LootCompactLinkAll",1)!=0; cfg.lootAltDelimiter=get(L"LootAltDelimiter",0)!=0; cfg.lootLastItem=int(get(L"LootLastItem",0)); cfg.protectEnabled=get(L"ProtectEnabled",0)!=0; cfg.protectValue=int(get(L"ProtectValue",10)); cfg.castAutoStand=get(L"CastAutoStand",1)!=0; cfg.spellBookAutoStand=get(L"SpellBookAutoStand",1)!=0;
+  cfg.buffClickThru=get(L"BuffClickThru",0)!=0; cfg.zealInput=get(L"ZealInput",1)!=0; cfg.brownSkeletons=get(L"BrownSkeletons",0)!=0; cfg.lootHideLooted=get(L"LootHideLooted",0)!=0; cfg.lootCtrlRightClick=get(L"LootCtrlRightClick",1)!=0; cfg.lootCompactLinkAll=get(L"LootCompactLinkAll",1)!=0; cfg.lootAltDelimiter=get(L"LootAltDelimiter",0)!=0; cfg.lootLastItem=int(get(L"LootLastItem",0)); cfg.protectEnabled=get(L"ProtectEnabled",0)!=0; cfg.protectValue=int(get(L"ProtectValue",10)); cfg.tellWindowsEnabled=get(L"TellWindowsEnabled",0)!=0; cfg.tellWindowsHistory=get(L"TellWindowsHistory",0)!=0; cfg.castAutoStand=get(L"CastAutoStand",1)!=0; cfg.spellBookAutoStand=get(L"SpellBookAutoStand",1)!=0;
   cfg.enhancedAutoRun=get(L"EnhancedAutoRun",0)!=0; cfg.autoFollowEnable=get(L"AutoFollowEnable",0)!=0;
   cfg.autoFollowDistance=number(L"AutoFollowDistance",15.f,1,50); cfg.netstatVisible=get(L"NetstatVisibilityState",1)!=0; cfg.tooltipAllContainers=get(L"AltAllContainers",0)!=0;
   cfg.tooltipTimeout=std::clamp(get(L"TooltipTime",500),0,60000); cfg.buffPanel=get(L"BuffPanel",0)!=0;
@@ -6625,6 +6628,7 @@ bool ZealCheckTabCompletion(void* edit,unsigned key,int modifier,char keydown){
   return false;
 }
 int __fastcall EditWndKeyHook(void* edit,int u,unsigned int key,int modifier,char keydown){
+  if(keydown&&key==0x0F&&TellHandleTabKey(key,true,modifier))return 0;
   bool zealOn=false;
   {Guard guard;zealOn=cfg.zealInput;}
   if(!zealOn)return originalEditWndKey?originalEditWndKey(edit,u,key,modifier,keydown):0;
@@ -7556,6 +7560,13 @@ bool InstallHudHooks(HMODULE module, const ValidatedClient &validation) {
   extern void(__fastcall* originalDropHeldMoney)(void*,int,int);
   extern void(__fastcall* originalClickedTrade)(void*,int);
   extern void(__fastcall* originalRequestSell)(void*,int,int);
+  void __fastcall TellAddOutputTextHook(void*,int,ZealCxStrView,short);
+  void __fastcall TellDeactivateMgrHook(void*,int);
+  int __fastcall TellChatNotifHook(void*,int,void*,int,int);
+  void TellInstallActiveChatPatch();
+  extern void(__fastcall* originalAddOutputText)(void*,int,ZealCxStrView,short);
+  extern void(__fastcall* originalDeactivateChatMgr)(void*,int);
+  extern int(__fastcall* originalChatWndNotif)(void*,int,void*,int,int);
   {
     // Runtime-read detour install: if the entry already starts with an
     // eqw E9 jmp, patch length must be 5 (Gusto's trampoline relocates a
@@ -7587,6 +7598,11 @@ bool InstallHudHooks(HMODULE module, const ValidatedClient &validation) {
     installRuntime(0x43964e,11,reinterpret_cast<void*>(&LootClickedTradeHook),reinterpret_cast<void**>(&originalClickedTrade));
     installRuntime(0x427c83,9,reinterpret_cast<void*>(&LootRequestSellHook),reinterpret_cast<void**>(&originalRequestSell));
     LootInstallRightClickPatch();
+    // Zeal tell windows hooks
+    installRuntime(0x4139a2,5,reinterpret_cast<void*>(&TellAddOutputTextHook),reinterpret_cast<void**>(&originalAddOutputText));
+    installRuntime(0x410871,5,reinterpret_cast<void*>(&TellDeactivateMgrHook),reinterpret_cast<void**>(&originalDeactivateChatMgr));
+    installRuntime(0x413be9,5,reinterpret_cast<void*>(&TellChatNotifHook),reinterpret_cast<void**>(&originalChatWndNotif));
+    TellInstallActiveChatPatch();
     // Buff click-through: SidlWnd vtable swaps (Zeal hook_type_vtable slots)
     SwapZealVTableSlot(0x5e3ed4, reinterpret_cast<void*>(&BuffDownHook), reinterpret_cast<void**>(&originalBuffDown));
     SwapZealVTableSlot(0x5e3ed8, reinterpret_cast<void*>(&BuffUpHook), reinterpret_cast<void**>(&originalBuffUp));
@@ -9061,6 +9077,364 @@ bool AlarmSet(int minutes,int seconds){
 }
 void AlarmHalt(){alarmEnabled=false;alarmStartMs=0;}
 
+
+// ---- Zeal tell windows (tellwindows.cpp): per-correspondent native chat
+// windows for tells, tab cycling, reply-key focusing. Opt-in (Zeal default
+// off); Gusto Chat adv tabs keep working independently. ----
+std::unordered_map<std::string,std::vector<std::pair<short,std::string>>> tellCache;
+std::list<std::string> tellRecent;
+void* TellChatManager(){
+  void* mgr=nullptr; const auto a=VA(0x63d5d0,sizeof(void*));
+  if(a)Read(reinterpret_cast<void*>(a),0,mgr);
+  return mgr;
+}
+int TellMaxWindows(void* mgr){ int n=0; if(mgr)Read(mgr,0x80,n); return n; }
+void* TellWndAt(void* mgr,int idx){ void* w=nullptr; if(mgr&&idx>=0)Read(mgr,std::size_t(idx)*4,w); return w; }
+void* TellActiveWnd(void* mgr){
+  if(!mgr)return nullptr;
+  int idx=-1; Read(mgr,0x84,idx);
+  const int maxW=TellMaxWindows(mgr);
+  if(idx<0||idx>=maxW)return nullptr;
+  return TellWndAt(mgr,idx);
+}
+std::string TellCxTextFrom(void* obj,std::size_t off){
+  void* rep=nullptr; if(!obj||!Read(obj,off,rep)||!rep)return {};
+  char buf[1024]{}; Read(rep,0x10,buf); buf[1023]=0; return buf;
+}
+std::string TellWndTitle(void* wnd){ return TellCxTextFrom(wnd,0x60); }
+bool TellIsTellWindow(void* wnd){
+  if(!wnd)return false;
+  const std::string title=TellWndTitle(wnd);
+  return !title.empty()&&title[0]==' ';
+}
+void* TellFindWnd(const std::string& name){
+  void* mgr=TellChatManager(); if(!mgr)return nullptr;
+  const int maxW=TellMaxWindows(mgr);
+  for(int i=0;i<maxW;++i){
+    void* w=TellWndAt(mgr,i); if(!w)continue;
+    if(!TellIsTellWindow(w))continue;
+    const std::string title=TellWndTitle(w);
+    if(hud::LowerAscii(title.substr(1))==hud::LowerAscii(name))return w;
+  }
+  return nullptr;
+}
+void TellRestoreState(void* wnd){
+  if(!wnd)return;
+  void* root=wnd;
+  for(int guard=0;guard<64;++guard){ void* parent=nullptr; if(!Read(root,0x1c,parent)||!parent)break; root=parent; }
+  BYTE minimized=0; if(!Read(root,0x52,minimized)||!minimized)return;
+  void* vt=nullptr; if(!Read(root,0x0,vt)||!vt)return;
+  void* fn=nullptr; if(!Read(vt,0x98,fn)||!fn)return;
+  using ToggleFn=void(__thiscall*)(void*);
+  reinterpret_cast<ToggleFn>(fn)(root);
+}
+void TellUpdateRecent(const std::string& name){
+  if(name.empty())return;
+  std::string target=hud::LowerAscii(name);
+  if(!tellRecent.empty()&&tellRecent.front()==target)return;
+  tellRecent.remove(target); tellRecent.push_front(target);
+  while(tellRecent.size()>20)tellRecent.pop_back();
+}
+void* TellFindPrevNext(bool previous){
+  void* mgr=TellChatManager(); if(!mgr)return nullptr;
+  int active=-1; Read(mgr,0x84,active);
+  const int maxW=TellMaxWindows(mgr);
+  if(active<=0||active>=maxW)return nullptr;
+  if(previous){
+    for(int i=active-1;i!=active;--i){
+      if(i<0)i+=maxW;
+      void* w=TellWndAt(mgr,i);
+      if(TellIsTellWindow(w))return w;
+    }
+  }else{
+    for(int i=active+1;i!=active;++i){
+      if(i>=maxW)i=0;
+      void* w=TellWndAt(mgr,i);
+      if(TellIsTellWindow(w))return w;
+    }
+  }
+  return nullptr;
+}
+std::string TellStripTags(const std::string& message){
+  static const std::regex tagA(R"(<a\s+[^>]*>([^<]+)</a>)");
+  static const std::regex tagC(R"(<c\s+[^>]*>([^<]+)</c>)");
+  std::string s=std::regex_replace(message,tagA,"$1");
+  s=std::regex_replace(s,tagC,"$1");
+  return s;
+}
+std::string TellGetName(const std::string& data){
+  const std::string stripped=TellStripTags(data);
+  static const std::regex tellsPat(R"(^(?:\[[\d:]+(?:\s[AP]M)?\]\s)?(?:\[\bFr\b\]\s+)?\[?(\b\w+\b)\]?(?:\s+tells\s+you|:\s+))");
+  static const std::regex toldPat(R"(^(?:\[[\d:]+(?:\s[AP]M)?\]\s)?(?:\[\bTo\b\]\s+)?(?:You told\s+|\[)(\b\w+\b)(?:,|\]:))");
+  std::smatch m;
+  if(std::regex_search(stripped,m,tellsPat))return m[1].str();
+  if(std::regex_search(stripped,m,toldPat))return m[1].str();
+  return {};
+}
+std::string TellSelfName(){
+  void* self=Global(addresses::LocalPlayer); if(!self)return {};
+  char buf[32]{}; Read(self,0x01,buf); buf[31]=0; return buf;
+}
+std::string TellAbbreviate(const std::string& original){
+  static const std::regex normalPat(R"(^(\b\w+\b) (tells|told) (\b\w+\b),? '(.*)'$)");
+  static const std::regex abbrevPat(R"(^(\[[\d\w: ]+\]\s+)?(?:\[(To|Fr)\])\s+\[(?:<.*>)?(\b\w+\b)(?:<.*>)?\]:\s+(.*)$)");
+  std::smatch m;
+  std::string sender,message,out;
+  if(std::regex_search(original,m,normalPat)){
+    message=m[4].str(); sender=(m[2].str()=="told")?"You":m[1].str();
+    out="["+sender+"]: "+message;
+  }else if(std::regex_search(original,m,abbrevPat)){
+    const std::string dir=m[2].str(); sender=m[3].str(); message=m[4].str();
+    if(dir=="To")sender="You";
+    out=m[1].str()+"["+sender+"]: "+message;
+  }else return original;
+  if(sender=="You"){
+    const std::string self=TellSelfName();
+    if(!self.empty())out=std::regex_replace(out,std::regex(R"(\[You\])"),"["+self+"]");
+  }
+  return out;
+}
+void TellReplaceNameLinks(std::string& message){
+  const std::string name=TellGetName(message);
+  if(name.empty())return;
+  if(hud::LowerAscii(TellSelfName())==hud::LowerAscii(name))return;
+  const std::regex word("\\b"+name+"\\b");
+  message=std::regex_replace(message,word,"<a WndNotify=\"153,"+name+"\">"+name+"</a>");
+}
+using TellOutputFn=void(__fastcall*)(void*,int,ZealCxStrView,short);
+TellOutputFn originalAddOutputText=nullptr;
+using TellCxCtorFn=void(__thiscall*)(ZealCxStrView*,const char*);
+using TellCxFreeFn=void(__thiscall*)(const void*,void*);
+using TellCxCastFn=const char*(__thiscall*)(const void*);
+void TellCxCtor(ZealCxStrView* s,const char* text){
+  static TellCxCtorFn fn=nullptr; static bool tried=false;
+  if(!tried){tried=true;fn=reinterpret_cast<TellCxCtorFn>(VA(0x575f30,5));}
+  if(fn)fn(s,text);
+}
+void TellCxFree(ZealCxStrView* s){
+  static TellCxFreeFn fn=nullptr; static bool tried=false;
+  if(!tried){tried=true;fn=reinterpret_cast<TellCxFreeFn>(VA(0x575dc0,5));}
+  if(fn&&s->data)fn(s,s->data);
+}
+std::string TellCxCast(ZealCxStrView* s){
+  static TellCxCastFn fn=nullptr; static bool tried=false;
+  if(!tried){tried=true;fn=reinterpret_cast<TellCxCastFn>(VA(0x577e80,5));}
+  const char* p=fn?fn(s):nullptr;
+  return p?std::string(p):std::string();
+}
+void TellPrintToWnd(void* wnd,short color,const std::string& text){
+  if(!wnd||!originalAddOutputText)return;
+  ZealCxStrView tmp{}; TellCxCtor(&tmp,text.c_str());
+  originalAddOutputText(wnd,0,tmp,color);
+  TellCxFree(&tmp);
+}
+std::filesystem::path TellUiIniPath(){
+  const std::string player=TellSelfName(); if(player.empty())return {};
+  std::error_code ec;
+  for(const auto& entry:std::filesystem::directory_iterator(SpellGameDirectory(),ec)){
+    if(ec)break;
+    const std::string file=entry.path().filename().string();
+    if(file.size()<8||file.compare(0,3,"UI_")!=0)continue;
+    const std::size_t us=file.find('_',3);
+    if(us==std::string::npos)continue;
+    if(hud::LowerAscii(file.substr(3,us-3))!=hud::LowerAscii(player))continue;
+    return entry.path();
+  }
+  return {};
+}
+void* TellCreateWindow(const std::string& name){
+  void* mgr=TellChatManager(); if(!mgr)return nullptr;
+  int fontSize=3;
+  const auto ini=TellUiIniPath();
+  if(!ini.empty()){
+    fontSize=GetPrivateProfileIntW(L"ChatManager",L"ChatWindow0_FontStyle",3,ini.wstring().c_str());
+    fontSize=std::clamp(fontSize,0,6);
+  }
+  using CreateFn=void(__thiscall*)(void*,const char*,int,int,int,const char*,int);
+  static CreateFn fn=nullptr; static bool tried=false;
+  if(!tried){tried=true;fn=reinterpret_cast<CreateFn>(VA(0x410e84,5));}
+  if(!fn)return nullptr;
+  const std::string winName=" "+name;
+  fn(mgr,winName.c_str(),0,3,-1,"",fontSize);
+  return TellFindWnd(name);
+}
+void __fastcall TellAddOutputTextHook(void* wnd,int unused,ZealCxStrView msg,short channel){
+  bool enabled=false; {Guard guard;enabled=cfg.tellWindowsEnabled;}
+  if(!enabled||!msg.data){
+    if(originalAddOutputText)originalAddOutputText(wnd,unused,msg,channel);
+    return;
+  }
+  std::string text=TellCxCast(&msg);
+  short ch=channel;
+  void* useWnd=wnd;
+  if(ch==257||ch==308){
+    std::string name=TellGetName(text);
+    if(!name.empty()){
+      name[0]=char(std::toupper(static_cast<unsigned char>(name[0])));
+      void* tellWnd=TellFindWnd(name);
+      bool abc=false,autoConsent=false,hist=false;
+      {Guard guard;abc=cfg.abbrevChat!=0;autoConsent=cfg.autoConsent;hist=cfg.tellWindowsHistory;}
+      auto endsWith=[&](const std::string& s,const std::string& suf){ return s.size()>=suf.size()&&s.compare(s.size()-suf.size(),suf.size(),suf)==0; };
+      if(!tellWnd&&ch==308&&autoConsent&&endsWith(text,abc?"Consent me":"'Consent me'")){
+        ch=273;
+        text="You sent an autoconsent trigger tell to "+name;
+      }else{
+        TellUpdateRecent(name);
+        if(abc)text=TellAbbreviate(text);
+        TellReplaceNameLinks(text);
+        if(!tellWnd){
+          tellWnd=TellCreateWindow(name);
+          useWnd=tellWnd;
+          if(tellWnd&&hist){
+            const auto cached=tellCache.find(name);
+            if(cached!=tellCache.end())
+              for(const auto& hc:cached->second)TellPrintToWnd(tellWnd,hc.first,"<c \"#666666\">"+hc.second+"</c>");
+          }
+        }else{
+          useWnd=tellWnd;
+          TellRestoreState(tellWnd);
+        }
+        if(hist)tellCache[name].push_back({ch,text});
+      }
+    }
+  }
+  if(text.empty())return; // suppressed (Zeal bails when callbacks empty the message)
+  if(!useWnd){
+    void* mgr=TellChatManager();
+    if(mgr)useWnd=TellWndAt(mgr,0);
+  }
+  ZealCxStrView out{}; TellCxCtor(&out,text.c_str());
+  { static std::ofstream dlog(SpellGameDirectory()/L"gusto-telllog.txt", std::ios::app);
+    if(dlog){ const std::string back=TellCxCast(&out); dlog<<"ch="<<ch<<" useWnd="<<(useWnd?"y":"n")<<" orig="<<(originalAddOutputText?"y":"n")<<" outdata="<<(out.data?"y":"n")<<" back="<<back.substr(0,60)<<" text="<<text.substr(0,60)<<"\n"; dlog.flush(); } } // TEMP-DIAG
+  if(originalAddOutputText)originalAddOutputText(useWnd,unused,out,ch);
+  TellCxFree(&out);
+}
+using TellDeactivateFn=void(__fastcall*)(void*,int);
+TellDeactivateFn originalDeactivateChatMgr=nullptr;
+void __fastcall TellDeactivateMgrHook(void* mgr,int unused){
+  if(originalDeactivateChatMgr)originalDeactivateChatMgr(mgr,unused);
+  const auto ini=TellUiIniPath(); if(ini.empty()||!mgr)return;
+  const int maxW=TellMaxWindows(mgr);
+  for(int i=0;i<maxW;++i){
+    if(TellIsTellWindow(TellWndAt(mgr,i))){
+      const std::wstring key=L"ChatWindow"+std::to_wstring(i)+L"_Language";
+      WritePrivateProfileStringW(L"ChatManager",key.c_str(),L"@42",ini.wstring().c_str());
+    }
+  }
+}
+using TellNotifFn=int(__fastcall*)(void*,int,void*,int,int);
+TellNotifFn originalChatWndNotif=nullptr;
+void TellDoTarget(const char* name){
+  using Fn=int(__cdecl*)(int,const char*);
+  static Fn fn=nullptr; static bool tried=false;
+  if(!tried){tried=true;fn=reinterpret_cast<Fn>(VA(0x4fd9a7,5));}
+  if(fn)fn(0,name);
+}
+int __fastcall TellChatNotifHook(void* wnd,int unused,void* sender,int message,int data){
+  if(message==0x99){ TellDoTarget(reinterpret_cast<const char*>(std::intptr_t(data))); return 0; }
+  return originalChatWndNotif?originalChatWndNotif(wnd,unused,sender,message,data):0;
+}
+bool TellHandleTabKey(int key,bool down,int modifier){
+  bool enabled=false; {Guard guard;enabled=cfg.tellWindowsEnabled;}
+  if(!enabled)return false;
+  void* mgr=TellChatManager(); if(!mgr)return false;
+  if(!TellIsTellWindow(TellActiveWnd(mgr)))return false;
+  if(key!=0x0F||!down)return false;
+  void* target=modifier==1?TellFindPrevNext(true):TellFindPrevNext(false);
+  if(!target)return false;
+  void* edit=nullptr; Read(target,0x138,edit); if(!edit)return false;
+  TellRestoreState(target);
+  using SetFocusFn=void(__thiscall*)(void*);
+  static SetFocusFn setFocusFn=nullptr; static bool tried=false;
+  if(!tried){tried=true;setFocusFn=reinterpret_cast<SetFocusFn>(VA(0x572290,5));}
+  if(setFocusFn)setFocusFn(edit);
+  return true;
+}
+void TellCleanUI(){
+  bool enabled=false; {Guard guard;enabled=cfg.tellWindowsEnabled;}
+  if(!enabled)return;
+  void* mgr=TellChatManager(); if(!mgr)return;
+  using ShowFn=void(__thiscall*)(void*,int,bool);
+  static ShowFn showFn=nullptr; static bool tried=false;
+  if(!tried){tried=true;showFn=reinterpret_cast<ShowFn>(VA(0x572310,5));}
+  if(!showFn)return;
+  const int maxW=TellMaxWindows(mgr);
+  for(int i=0;i<maxW;++i){ void* w=TellWndAt(mgr,i); if(TellIsTellWindow(w))showFn(w,0,false); }
+}
+std::string TellGetActiveName(){
+  void* mgr=TellChatManager(); if(!mgr)return {};
+  void* w=TellActiveWnd(mgr); if(!TellIsTellWindow(w))return {};
+  const std::string title=TellWndTitle(w);
+  return title.size()>1?title.substr(1):std::string();
+}
+bool HudTellBind(unsigned cmd,int isdown){
+  bool enabled=false; {Guard guard;enabled=cfg.tellWindowsEnabled;}
+  if(!enabled)return false;
+  void* mgr=TellChatManager(); if(!mgr)return false;
+  auto chatInputActive=[&](){
+    using Fn=int(__cdecl*)();
+    static Fn fn=nullptr; static bool tried=false;
+    if(!tried){tried=true;fn=reinterpret_cast<Fn>(VA(0x54042d,5));}
+    return fn&&fn()!=0;
+  };
+  if(cmd==59){ // reply key: focus last-teller window
+    if(!isdown||chatInputActive())return false;
+    std::int32_t lastIdx=0; const auto ia=VA(0x7cf0dc,4);
+    if(!ia||!Read(reinterpret_cast<void*>(ia),0,lastIdx))return false;
+    const auto ra=VA(0x7ce45c+std::size_t(lastIdx)*0x40,64);
+    if(!ra)return false;
+    char buf[65]{}; Read(reinterpret_cast<void*>(ra),0,buf); buf[64]=0;
+    void* wnd=TellFindWnd(buf);
+    if(!wnd)return false;
+    void* edit=nullptr; Read(wnd,0x138,edit); if(!edit)return false;
+    TellRestoreState(wnd);
+    using SetFocusFn=void(__thiscall*)(void*);
+    static SetFocusFn setFocusFn=nullptr; static bool tried=false;
+    if(!tried){tried=true;setFocusFn=reinterpret_cast<SetFocusFn>(VA(0x572290,5));}
+    if(setFocusFn)setFocusFn(edit);
+    return true;
+  }
+  if(cmd==206){ // chat key: switch focus to always-chat-here window
+    if(isdown&&!chatInputActive()){
+      std::int32_t always=-1; Read(mgr,0x88,always);
+      if(always>=0){ SIZE_T w=0; WriteProcessMemory(GetCurrentProcess(),static_cast<BYTE*>(mgr)+0x84,&always,4,&w); }
+    }
+    return false;
+  }
+  return false;
+}
+void* origGetActiveChatAddr=nullptr;
+void* __fastcall TellGetActiveChatHook(void* cm,int unused){
+  bool enabled=false; {Guard guard;enabled=cfg.tellWindowsEnabled;}
+  if(enabled&&cm){
+    void* w=TellActiveWnd(cm);
+    if(TellIsTellWindow(w))return w;
+  }
+  using Fn=void*(__fastcall*)(void*,int);
+  return reinterpret_cast<Fn>(origGetActiveChatAddr)(cm,unused);
+}
+void TellInstallActiveChatPatch(){
+  const auto site=VA(0x425d27,5);
+  if(!site)return;
+  BYTE bytes[5]{}; if(!Read(reinterpret_cast<void*>(site),0,bytes)||bytes[0]!=0xE8)return;
+  std::int32_t rel=0; std::memcpy(&rel,bytes+1,4);
+  origGetActiveChatAddr=reinterpret_cast<void*>(site+5+rel);
+  DWORD old=0;
+  if(!VirtualProtect(reinterpret_cast<void*>(site+1),4,PAGE_EXECUTE_READWRITE,&old))return;
+  const std::int32_t disp=static_cast<std::int32_t>(reinterpret_cast<std::intptr_t>(&TellGetActiveChatHook)-(site+5));
+  std::memcpy(reinterpret_cast<void*>(site+1),&disp,4);
+  DWORD ign=0; VirtualProtect(reinterpret_cast<void*>(site+1),4,old,&ign);
+  FlushInstructionCache(GetCurrentProcess(),reinterpret_cast<void*>(site),5);
+}
+bool TellHandleRt(){
+  bool enabled=false; {Guard guard;enabled=cfg.tellWindowsEnabled;}
+  if(!enabled)return false;
+  const std::string name=TellGetActiveName();
+  if(name.empty())return false;
+  TellDoTarget(name.c_str());
+  return true;
+}
+
 // ---- Zeal looting suite (looting.cpp): hide looted corpses, loot-all /
 // loot-last, /linkall, /protect item safeguards, ctrl+right-click loot. ----
 bool lootAllPending=false;
@@ -9776,6 +10150,7 @@ void RemoveHudSpawn(std::uint32_t id,void* object) {
 }
 void ResetHudState() {
   ShutdownPipes();
+  TellCleanUI();
   Guard guard;
   ResetLifeEffects();lifeViewerValid=false;
   effects.clear(); lastAttackerByVictim.clear(); lastVictimByAttacker.clear(); AssistClean(); ZealCycleOnZone();
@@ -9825,6 +10200,7 @@ void ShutdownHudOverlay() {
 std::string NormName(std::string_view s);
 bool ConsentEligible(const std::string& name);
 bool HudShouldSuppressNativeChat(int chatColor, const char* text) {
+  if (cfg.tellWindowsEnabled && (chatColor == 257 || chatColor == 308)) return false; // route via AddOutputText to tell windows
   if (!cfg.mainChatFiltersOff || !cfg.advChat || !text) return false;
   int tab = 0;
   if (chatColor == 263 || chatColor == 314) tab = AdvOther; // /em displays in Other
@@ -10477,6 +10853,13 @@ bool HandleHudCommand(std::string_view text, std::string &reply) {
       reply="Usage: /follow: Enable / disable auto-follow.; Usage: /follow zeal on, /follow zeal off: Enable / disable zeal follow mode.; Usage: /follow distance <value>: Sets the follow distance in zeal mode.";
       return true;
     }
+    if(cmd=="/tellwindows"){
+      bool now=false; {Guard guard;cfg.tellWindowsEnabled=!cfg.tellWindowsEnabled;now=cfg.tellWindowsEnabled;}
+      Save();
+      reply=now?"Tell windows enabled.":"Tell windows disabled.";
+      return true;
+    }
+    if(cmd=="/rt"&&TellHandleRt())return true;
     if(cmd=="/hidecorpse"||cmd=="/hc"||cmd=="/hideco"||cmd=="/hidec"||cmd=="/lootall"||cmd=="/linkall"||cmd=="/lootlast"||cmd=="/lootctrl"||cmd=="/protect"){
       LootHandleCommand(cmd,rest(1));
       return true;

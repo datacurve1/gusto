@@ -16,6 +16,7 @@ bool HudZealGaugeOverride(int id,int& value,std::string& text); // Zeal labels.c
 bool HudAssistIncoming(unsigned opcode,const char* buffer,unsigned len); // Zeal AssistTarget packets; true=consumed
 void HudFloatingPacket(unsigned opcode,const char* buffer,unsigned len); // Zeal HPUpdate heals
 void HudLootPacket(unsigned opcode); // Zeal looting packet timer (0x4031)
+bool HudTellBind(unsigned cmd,int isdown); // Zeal tell-window reply/chat binds
 void HudCameraZonePacket(); // ZealCam zone reset (RequestClientZoneChange)
 void HudNoteCombatDamage(unsigned otherId); // bracket combat recency
 bool HudRecentCombat(unsigned otherId,unsigned windowMs);
