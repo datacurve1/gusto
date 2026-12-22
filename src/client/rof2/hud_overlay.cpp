@@ -3357,7 +3357,7 @@ void DrawExpBar(const D3DVIEWPORT8 &view) {
   const float s = cfg.scale;
   const float w = 110 * s;
   float h = 4 * s;
-  if (cfg.expRateShow) h += 16 * s;
+  if (cfg.expRateShow) h += 18 * s;
   if (cfg.tickBar) h += 10 * s;
   const float x = std::clamp(cfg.expBarX, 0.f, std::max(0.f, float(view.Width) - w));
   const float y = std::clamp(cfg.expBarY, 0.f, std::max(0.f, float(view.Height) - h));
@@ -3368,9 +3368,9 @@ void DrawExpBar(const D3DVIEWPORT8 &view) {
     if (rate > 0) {
       char text[64];
       std::snprintf(text, sizeof(text), "%.0f exp/hr", rate);
-      canvas.Text(x + w / 2, cy + 8 * s, text, 0xff9fd8ff, 0, s, true);
+      canvas.Text(x + w / 2, cy + 2 * s, text, 0xff9fd8ff, 0, s, true);
     }
-    cy += 16 * s;
+    cy += 18 * s;
   }
   if (cfg.tickBar) {
     const double frac = tickTracker.CycleFraction(GetTickCount64());
@@ -8114,7 +8114,7 @@ std::string CrosstalkServerAlias(const std::string& s) {
 std::string CrosstalkNormSrv(std::string s) { // compare server names ignoring '_' vs space
   s = hud::LowerAscii(s);
   for (char& c : s) if (c == '_') c = ' ';
-  if (s == "pq.proj") s = "quarm"; // alias-insensitive same-server comparison
+  if (s == "pq.proj" || s == "pq proj") s = "quarm"; // alias-insensitive same-server comparison
   return s;
 }
 std::string CrosstalkServerShortName() {
@@ -8188,8 +8188,83 @@ void DrainCrosstalk() {
     if (lead != std::string::npos) text.erase(0, lead);
     if (name.empty() || text.empty()) continue;
     if (srv == "-") srv.clear();
+    if (!text.empty() && text[0] == '@') {
+      // Private cross-server tell: "@<server>:<name> <msg>". Never enters the
+      // world (Crosstalk) tab; delivered to the Tell tab only when addressed
+      // to this player on this server.
+      const auto sp = text.find(' ');
+      const std::string target = sp == std::string::npos ? text.substr(1) : text.substr(1, sp - 1);
+      std::string pmsg = sp == std::string::npos ? std::string() : text.substr(sp + 1);
+      const auto lead = pmsg.find_first_not_of(" \t");
+      if (lead != std::string::npos) pmsg.erase(0, lead);
+      const auto colon = target.find(':');
+      if (colon == std::string::npos || pmsg.empty()) continue;
+      std::string toSrv = target.substr(0, colon), toName = target.substr(colon + 1);
+      for (char& c : toName) if (c == '_') c = ' ';
+      const std::string ownSrv = CrosstalkServerShortName();
+      const std::string ownName = CrosstalkOwnName();
+      const bool addressed = CrosstalkNormSrv(toSrv) == CrosstalkNormSrv(ownSrv) &&
+                             hud::LowerAscii(toName) == hud::LowerAscii(ownName);
+      const bool fromSelf = CrosstalkNormSrv(srv) == CrosstalkNormSrv(ownSrv) &&
+                            hud::LowerAscii(name) == hud::LowerAscii(ownName);
+      if (addressed && !fromSelf) {
+        const std::string srvDisp = CrosstalkServerAlias(srv);
+        const std::string displayName = srvDisp.empty() ? name : srvDisp + ":" + name;
+        PushAdvChatLine(HudTimestampedText((displayName + " tells you, '" + pmsg + "'").c_str()),
+                        AdvTell, AdvPlayerChatColor(257));
+        { Guard guard; if (cfg.tellSound) PlayTellSound(); }
+      }
+      continue;
+    }
     PushCrosstalkLine(srv, name, text);
   }
+}
+bool CrosstalkTryServerTell(const char* text, std::string& reply) {
+  // Cross-server tell: /tell <server>:<name> <msg> goes over the Crosstalk
+  // relay with an "@<server>:<name>" marker so receiving clients filter it
+  // out of the world tab and deliver it to the addressed player's Tell tab.
+  Guard guard;
+  const std::string_view view(text ? text : "");
+  const auto sp1 = view.find_first_of(" \t");
+  if (sp1 == std::string_view::npos) return false;
+  const auto tstart = view.find_first_not_of(" \t", sp1);
+  if (tstart == std::string_view::npos) return false;
+  const auto tend = view.find_first_of(" \t", tstart);
+  const std::string target(view.substr(tstart, tend == std::string_view::npos ? view.size() - tstart : tend - tstart));
+  if (target.find(':') == std::string::npos) return false; // ordinary tell: let the game handle it
+  std::string msg;
+  if (tend != std::string_view::npos) {
+    const auto mstart = view.find_first_not_of(" \t", tend);
+    if (mstart != std::string_view::npos) msg = std::string(view.substr(mstart));
+  }
+  while (!msg.empty() && (msg.back() == ' ' || msg.back() == '\t' || msg.back() == '\r' || msg.back() == '\n')) msg.pop_back();
+  const auto colon = target.find(':');
+  const std::string toSrv = target.substr(0, colon), toName = target.substr(colon + 1);
+  if (toSrv.empty() || toName.empty() || msg.empty()) {
+    reply = "Usage: /tell <server>:<name> <message> (cross-server via Crosstalk)";
+    return true;
+  }
+  if (!cfg.crosstalk) {
+    reply = "Crosstalk is off. Enable it with /gusto ct on (relay: /gusto ct relay <host:port>).";
+    return true;
+  }
+  if (cfg.crosstalkRelay.empty()) {
+    reply = "Crosstalk relay not set. Use /gusto ct relay <host:port> first.";
+    return true;
+  }
+  const std::string name = CrosstalkOwnName();
+  if (name.empty()) {
+    reply = "Crosstalk: not logged in yet.";
+    return true;
+  }
+  for (char& c : msg) if (c == '\r' || c == '\n') c = ' ';
+  EnsureCrosstalkWorker();
+  const std::string srv = CrosstalkServerShortName();
+  CrosstalkSendLine("XT1 MSG " + (srv.empty() ? std::string("-") : CrosstalkToken(srv)) +
+                    " " + CrosstalkToken(name) + " @" + CrosstalkToken(toSrv) + ":" + CrosstalkToken(toName) + " " + msg);
+  PushAdvChatLine(HudTimestampedText(("You tell " + CrosstalkServerAlias(toSrv) + ":" + toName + ", '" + msg + "'").c_str()),
+                  AdvTell, AdvPlayerChatColor(308));
+  return true;
 }
 bool HandleCrosstalkCommand(const char* text, std::string& reply) {
   Guard guard;
@@ -11811,6 +11886,7 @@ bool HandleHudCommand(std::string_view text, std::string &reply) {
       return true;
     }
     if(cmd=="/rt"&&TellHandleRt())return true;
+    if(cmd=="/tell"||cmd=="/t"){ std::string rep; if(CrosstalkTryServerTell(std::string(text).c_str(),rep)){reply=rep;return true;} }
     if(cmd=="/melody"||cmd=="/mel"||(root&&sub=="melody")){ MelodyHandleCommand(rest(cmd=="/melody"||cmd=="/mel"?1:2)); return true; }
     if(cmd=="/stopsong"&&MelodyHandleStopsong())return true; // Zeal desync guard: swallow unless bard singing a song
     if(cmd=="/hidecorpse"||cmd=="/hc"||cmd=="/hideco"||cmd=="/hidec"||cmd=="/lootall"||cmd=="/linkall"||cmd=="/lootlast"||cmd=="/lootctrl"||cmd=="/protect"){
