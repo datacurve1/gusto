@@ -2390,6 +2390,8 @@ bool PlaySoundAsset(int id){
   static WavePlayFn play=nullptr;static bool tried=false;
   if(!tried){tried=true;play=reinterpret_cast<WavePlayFn>(VA(0x4d518b,5));}
   if(!play)return false;
+  { static std::ofstream dlog(SpellGameDirectory()/L"gusto-telllog.txt", std::ios::app);
+    if(dlog){ BYTE gb=0xff; Read(manager,0x28,gb); dlog<<"SOUND id="<<id<<" mgr="<<(manager?"y":"n")<<" fn="<<(play?"y":"n")<<" gate="<<int(gb)<<"\n"; dlog.flush(); } } // TEMP-DIAG2
   { SoundGateBypass gate(manager); play(manager,id,0); }
   return true;
 }
@@ -8748,40 +8750,6 @@ void DrawAdvChatWindow(const D3DVIEWPORT8& view) {
     buttons.push_back({chipX, chipRowY, cw, chipH, 310 + c});
     chipX += cw + 4 * s;
   }
-  if (advChanPopupOpen) {
-    advChanPopupRows.clear();
-    const float popW = 240.f * s;
-    const float rowH = chipH + 2 * s;
-    const float popX = x + 8 * s;
-    float popY = chipRowY + chipH + 4 * s;
-    const float popH = rowH * 10.f + 8 * s;
-    advChanPopupRect = {popX, popY, popW, popH, 0};
-    canvas.Rect(popX, popY, popW, popH, applyOp(0xf210141cu));
-    canvas.Rect(popX, popY, popW, 1, applyOp(0xff9fb4c9u));
-    canvas.Rect(popX, popY + popH - 1, popW, 1, applyOp(0xff3d4a59u));
-    canvas.Rect(popX, popY, 1, popH, applyOp(0xff3d4a59u));
-    canvas.Rect(popX + popW - 1, popY, 1, popH, applyOp(0xff3d4a59u));
-    float ry = popY + 4 * s;
-    for (int chanIdx = 1; chanIdx <= 10; ++chanIdx) {
-      const auto known = advKnownChannels.find(chanIdx);
-      const bool joined = known != advKnownChannels.end();
-      std::string nm = joined ? known->second : AdvChanDefaultName(chanIdx);
-      if (nm.empty()) nm = "Channel " + std::to_string(chanIdx);
-      const bool shown = (cfg.advChannelMask >> chanIdx) & 1u;
-      std::string label = joined ? (shown ? "[x] " : "[ ] ") + nm : "+ " + nm + " (join)";
-      const Button row{popX + 4 * s, ry, popW - 8 * s, rowH, 600 + chanIdx};
-      const bool hov = Inside(float(mouse.x), float(mouse.y), row);
-      canvas.Rect(row.x, row.y, row.w, row.h, applyOp(hov ? 0xff2c4a6bu : 0xff1c2836u));
-      canvas.Text(row.x + 6 * s, row.y + 3 * s, label, applyOp(joined ? 0xffe8eef5u : 0xff8a94a6u), 0, s, false, false);
-      buttons.push_back(row);
-      advChanPopupRows.push_back({row, chanIdx, nm, joined});
-      ry += rowH;
-    }
-    if (advKnownChannels.empty())
-      canvas.Text(popX + 6 * s, ry + 2 * s, "(no channels joined yet)", applyOp(0xff8a94a6u), 0, s, false, false);
-  } else {
-    advChanPopupRows.clear();
-  }
   const bool sndOn1 = advSoundOpen;
   { // Soundboard toggle chip page 1 (click = insert snd:name + preview)
     const float cw2 = canvas.Width("Sounds", 0, s) + 12 * s;
@@ -9159,6 +9127,41 @@ void DrawAdvChatWindow(const D3DVIEWPORT8& view) {
               advResizeRect.x + advResizeRect.h - 3 * s, advResizeRect.y + 3 * s, 0xff5a6b7eu, 1.5f);
   canvas.Line(advResizeRect.x + 7 * s, advResizeRect.y + advResizeRect.h - 3 * s,
               advResizeRect.x + advResizeRect.h - 3 * s, advResizeRect.y + 7 * s, 0xff5a6b7eu, 1.5f);
+  if (advChanPopupOpen) {
+    advChanPopupRows.clear();
+    const float popW = 240.f * s;
+    const float rowH = chipH + 2 * s;
+    const float popX = x + 8 * s;
+    float popY = chipRowY + chipH + 4 * s;
+    const float popH = rowH * 10.f + 8 * s;
+    advChanPopupRect = {popX, popY, popW, popH, 0};
+    canvas.Rect(popX, popY, popW, popH, applyOp(0xf210141cu));
+    canvas.Rect(popX, popY, popW, 1, applyOp(0xff9fb4c9u));
+    canvas.Rect(popX, popY + popH - 1, popW, 1, applyOp(0xff3d4a59u));
+    canvas.Rect(popX, popY, 1, popH, applyOp(0xff3d4a59u));
+    canvas.Rect(popX + popW - 1, popY, 1, popH, applyOp(0xff3d4a59u));
+    float ry = popY + 4 * s;
+    for (int chanIdx = 1; chanIdx <= 10; ++chanIdx) {
+      const auto known = advKnownChannels.find(chanIdx);
+      const bool joined = known != advKnownChannels.end();
+      std::string nm = joined ? known->second : AdvChanDefaultName(chanIdx);
+      if (nm.empty()) nm = "Channel " + std::to_string(chanIdx);
+      const bool shown = (cfg.advChannelMask >> chanIdx) & 1u;
+      std::string label = joined ? (shown ? "[x] " : "[ ] ") + nm : "+ " + nm + " (join)";
+      const Button row{popX + 4 * s, ry, popW - 8 * s, rowH, 600 + chanIdx};
+      const bool hov = Inside(float(mouse.x), float(mouse.y), row);
+      canvas.Rect(row.x, row.y, row.w, row.h, applyOp(hov ? 0xff2c4a6bu : 0xff1c2836u));
+      canvas.Text(row.x + 6 * s, row.y + 3 * s, label, applyOp(joined ? 0xffe8eef5u : 0xff8a94a6u), 0, s, false, false);
+      buttons.push_back(row);
+      advChanPopupRows.push_back({row, chanIdx, nm, joined});
+      ry += rowH;
+    }
+    if (advKnownChannels.empty())
+      canvas.Text(popX + 6 * s, ry + 2 * s, "(no channels joined yet)", applyOp(0xff8a94a6u), 0, s, false, false);
+  } else {
+    advChanPopupRows.clear();
+  }
+
 }
 
 
