@@ -1885,7 +1885,7 @@ LRESULT CALLBACK HudWndProc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp) {
     return previous ? CallWindowProcW(previous, hwnd, message, wp, lp)
                     : DefWindowProcW(hwnd, message, wp, lp);
   }
-  bool consumed = false;
+  bool consumed = false, arrowCursor = false;
   int capture = 0;
   if (InGame()) {
     Guard guard;
@@ -1909,7 +1909,10 @@ LRESULT CALLBACK HudWndProc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp) {
     if (message == WM_LBUTTONDOWN && advChatFocus && cfg.advChat &&
         advChatBounds.w > 0 && !Inside(x, y, advChatBounds))
       AdvSetFocus(false);
-    if (message == WM_MOUSEWHEEL) {
+    if (message == WM_SETCURSOR && LOWORD(lp)==HTCLIENT && OwnedPoint(x,y) && !ExpandedMapSuppressesCursor()) {
+      arrowCursor=true;
+      consumed=true;
+    } else if (message == WM_MOUSEWHEEL) {
       if (OwnedPoint(x, y)) {
         wheelMessageTick = GetTickCount64();
         const int delta = GET_WHEEL_DELTA_WPARAM(wp);
@@ -2277,6 +2280,15 @@ LRESULT CALLBACK HudWndProc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp) {
     SetCapture(hwnd);
   else if (capture < 0 && GetCapture() == hwnd)
     ReleaseCapture();
+  if (arrowCursor) {
+    // Bring the real desktop cursor forward over Gusto elements: EQ/DXVK
+    // blank the Win32 cursor in fullscreen (the game draws its own sprite),
+    // so re-assert the arrow here. The sprite is hidden while owned (see
+    // DrawHudOverlay) so there is no double cursor.
+    SetCursor(LoadCursorW(nullptr,MAKEINTRESOURCEW(32512)));
+    ShowCursor(TRUE);
+    return TRUE;
+  }
   if (consumed)
     return 0;
   return previousWndProc
@@ -7933,27 +7945,6 @@ void DrawHudQuarmOverlayPass(IDirect3DDevice8* device) {
   DrawHudOverlay(device, device);
   canvas.Flush();
   device->ApplyStateBlock(saved);
-  { // Redraw EQ cursor sprite on top of Gusto (game-pass draw is underneath
-    // our overlay). After the state restore the device matches the context
-    // the game's own draw-cursor call expects.
-    const bool panHiding2 = camLmouseTime &&
-        (GetTickCount64() - camLmouseTime > unsigned(std::max(0, cfg.panDelay)));
-    if (!ExpandedMapSuppressesCursor() && !panHiding2) {
-      BYTE rlook = 0;
-      int gstate = 0;
-      void* wmgr = nullptr;
-      if (const auto a = VA(0x7985ea, 1)) Read(reinterpret_cast<void*>(a), 0, rlook);
-      if (const auto a = VA(0x63b918, 4)) Read(reinterpret_cast<void*>(a), 0, gstate);
-      if (const auto a = VA(0x809db4, sizeof(void*))) Read(reinterpret_cast<void*>(a), 0, wmgr);
-      if (!rlook && gstate != 3 && wmgr) {
-        using DrawCursorFn = void(__thiscall*)(void*);
-        static DrawCursorFn drawCursor = nullptr;
-        static bool tried = false;
-        if (!tried) { tried = true; drawCursor = reinterpret_cast<DrawCursorFn>(VA(0x59e320, 5)); }
-        if (drawCursor) drawCursor(wmgr);
-      }
-    }
-  }
   device->EndScene();
 }
 void HudOnDeviceReset() {
@@ -10367,16 +10358,20 @@ void DrawHudOverlay(IDirect3DDevice8 *device, void *render) {
     DrawAdvChatWindow(viewport);
   if (menu)
     DrawMenu(viewport);
-  // EQ sprite is the cursor. The game draws it before our overlay pass (so
-  // Gusto elements would cover it); DrawHudQuarmOverlayPass also redraws it
-  // after the state-block restore via the manager's draw-cursor (0x59e320).
-  // Both draws share the same visibility gates.
+  // Desktop cursor forward over Gusto elements (menu/fullmap/owned points):
+  // re-assert the OS arrow each frame (EQ/DXVK hide it in fullscreen) and hide
+  // EQ's own sprite while we do, avoiding a double cursor. Bare expanded map
+  // (no frame/external) keeps the sprite hidden with no OS arrow either.
   const bool panHiding = camLmouseTime &&
       (GetTickCount64() - camLmouseTime > unsigned(std::max(0, cfg.panDelay)));
-  ZealSetInternalCursorEnable(!ExpandedMapSuppressesCursor() && !panHiding);
+  const bool osCursor = !ExpandedMapSuppressesCursor() &&
+      (menu || fullMap || OwnedPoint(float(mouse.x), float(mouse.y)));
+  if (osCursor) {
+    SetCursor(LoadCursorW(nullptr,MAKEINTRESOURCEW(32512)));
+    ShowCursor(TRUE);
+  }
+  ZealSetInternalCursorEnable(!osCursor && !panHiding);
   canvas.Flush();
-  // Manual sprite redraw happens in DrawHudQuarmOverlayPass after the
-  // state-block restore (device state matches the game's draw context).
 }
 void RemoveHudSpawn(std::uint32_t id,void* object) {
   if (!id) return;
