@@ -172,6 +172,18 @@ ULONGLONG wheelMessageTick = 0, blockLeftUntil = 0, blockRightUntil = 0;
 float dragX = 0, dragY = 0;
 POINT mouse{};
 HWND window = nullptr;
+float hudViewW = 0, hudViewH = 0; // last D3D viewport size (button/canvas space); 0 = unknown (no scaling)
+void ScalePointToHudSpace(POINT& pt) {
+  // In fullscreen the Win32 client rect (e.g. 1920x1080) differs from the
+  // D3D viewport Gusto draws/buttons in (e.g. 1280x720 backbuffer scaled up
+  // by the wrapper). Map cursor client coords into viewport space so hit
+  // tests line up; identity when sizes match (windowed).
+  if (!window || hudViewW <= 0 || hudViewH <= 0) return;
+  RECT cr{};
+  if (!GetClientRect(window, &cr) || cr.right <= 0 || cr.bottom <= 0) return;
+  pt.x = LONG(pt.x * hudViewW / float(cr.right));
+  pt.y = LONG(pt.y * hudViewH / float(cr.bottom));
+}
 WNDPROC previousWndProc = nullptr;
 std::filesystem::path settingsPath;
 std::string zoneName, mapZone, lastError;
@@ -1869,6 +1881,7 @@ LRESULT CALLBACK HudWndProc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp) {
     if (needsPoint) {
       GetCursorPos(&p);
       ScreenToClient(hwnd, &p);
+      ScalePointToHudSpace(p);
       mouse = p;
     }
     float x = needsPoint ? float(p.x) : 0, y = needsPoint ? float(p.y) : 0;
@@ -5184,7 +5197,7 @@ bool OwnNativeMouse() {
   // release also restores the cursor hidden by the native mouse-down routine.
   if (worldLeftHeld || worldRightHeld) return false;
   if (!window || !InGame() || GetForegroundWindow()!=window) return false;
-  POINT point{}; GetCursorPos(&point); ScreenToClient(window,&point);
+  POINT point{}; GetCursorPos(&point); ScreenToClient(window,&point); ScalePointToHudSpace(point);
   Guard guard;
   return OwnedPoint(float(point.x),float(point.y)) || ownedLeft || ownedRight || dragging ||
     (cfg.advChat && advChatFocus) ||
@@ -5560,8 +5573,7 @@ void __cdecl WheelHook(int delta) {
     Guard guard;
     POINT p{};
     GetCursorPos(&p);
-    if (window)
-      ScreenToClient(window, &p);
+    if (window) { ScreenToClient(window, &p); ScalePointToHudSpace(p); }
     if (delta && MapHit(float(p.x), float(p.y))) {
       if (GetTickCount64() - wheelMessageTick > 100) {
         cfg.zoom = std::clamp(cfg.zoom + (delta > 0 ? -1 : 1), 0, 4);
@@ -7903,6 +7915,7 @@ void DrawHudQuarmOverlayPass(IDirect3DDevice8* device) {
     device->EndScene();
     return;
   }
+  hudViewW = float(view.Width); hudViewH = float(view.Height);
   canvas.circleSegments = Tuning().circleSegments;
   canvas.Begin();
   DrawHudOverlay(device, device);
@@ -10281,6 +10294,7 @@ void DrawHudOverlay(IDirect3DDevice8 *device, void *render) {
   if (window) {
     GetCursorPos(&mouse);
     ScreenToClient(window, &mouse);
+    ScalePointToHudSpace(mouse);
   }
   if (!cfg.minimap && !menu && !fullMap && !mapGesture.preview &&
       !cfg.floating && !cfg.hpBars && !cfg.manaBars && !cfg.staminaBars &&
@@ -10312,7 +10326,7 @@ void DrawHudOverlay(IDirect3DDevice8 *device, void *render) {
     DrawAdvChatWindow(viewport);
   if (menu)
     DrawMenu(viewport);
-  if (menu || fullMap) { // keep the real desktop cursor visible in fullscreen
+  if (menu || fullMap || OwnedPoint(float(mouse.x), float(mouse.y))) { // keep the real desktop cursor visible in fullscreen over Gusto elements
     SetCursor(LoadCursorW(nullptr,MAKEINTRESOURCEW(32512)));
     ShowCursor(TRUE);
   }
