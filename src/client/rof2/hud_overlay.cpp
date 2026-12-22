@@ -2419,22 +2419,31 @@ void PlaySynthFallback(int idx){
   PlaySoundW(reinterpret_cast<LPCWSTR>(wav.data()),nullptr,
              SND_MEMORY|SND_ASYNC|SND_NODEFAULT);
 }
+int TakpWaveIndexForLabel(const char* label){
+  // Zeal ui_options.cpp hardcoded TAKP wave indices (TAKP ships no
+  // soundassets.txt, so filename->id lookup always fails here).
+  static const std::pair<const char*,int> kTakpWaves[]={
+      {"Gate",137},{"Ka-ching!",138},{"Ding!",139},{"Zoom",140},{"Trumpet",141},
+      {"Lightning1",143},{"Lightning2",144},{"Fishing",99},{"Arrow",116},{"Uh",64},
+      {"Aa-uh",66},{"Oof",76},{"Gurgle",41},{"OpenBox",134},{"OpenBag",145}};
+  if(!label)return -1;
+  for(const auto& p:kTakpWaves)if(std::string_view(label)==p.first)return p.second;
+  return -1;
+}
 void PlayNotificationSound(const std::string& settingName,int& cacheId){
   const int idx=hud::FindNotificationSound(settingName);
   if(idx<0){
     return;
   }
-  const char* file=hud::kNotificationSounds[idx].file;
-  if(!file||!*file){
+  const char* label=hud::kNotificationSounds[idx].label;
+  if(!label||!*label||std::string_view(label)=="None"){
     return;
   }
-  if(cacheId<0)cacheId=FindSoundAsset(hud::LowerAscii(file));
+  if(cacheId<0)cacheId=TakpWaveIndexForLabel(label);
   if(cacheId>=0&&PlaySoundAsset(cacheId))return;
-  // Original fallback chain: try the common preloaded client waves by
-  // filename before resorting to synthesized tones.
-  for(const char* candidate : {"teleport.wav","levelup.wav","buyitem.wav"}){
-    const int id=FindSoundAsset(candidate);
-    if(id>=0&&PlaySoundAsset(id))return;
+  // Fallback chain by TAKP index: Gate(teleport), Ding(levelup), Ka-ching(buyitem).
+  for(int cand:{137,139,138}){
+    if(PlaySoundAsset(cand))return;
   }
   PlaySynthFallback(idx);
 }
