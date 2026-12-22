@@ -1266,7 +1266,7 @@ std::vector<std::vector<hud::ChatBubbleSegment>> WrapBubbleSegments(
     const std::vector<hud::ChatBubbleSegment>& segs, float s, int font);
 enum AdvChan { AdvSay=0, AdvTell, AdvGuild, AdvGroupRaid, AdvPublic, AdvEmote, AdvOther, AdvChannels };
 struct AdvChatLine { std::string text; int channel = AdvOther; std::uint32_t color = 0; // player-defined ARGB, or 0 = per-tab default
-  std::string xtName; bool xtRemote = false; int chanIdx = -1; }; // Crosstalk: "SRV:Name" first token; remote names draw orange; chanIdx: chat-channel slot (0=system290, 1..10=CHAT_1..10)
+  std::string xtName; bool xtRemote = false; int chanIdx = -1; }; // Crosstalk: "SRV:Name" first token; SRV:Name draws yellow; chanIdx: chat-channel slot (0=system290, 1..10=CHAT_1..10)
 struct AdvChanRow { Button rect; int chanIdx = 0; std::string name; bool joined = false; };
 bool advChanPopupOpen = false;
 Button advChanPopupRect{};
@@ -9108,7 +9108,7 @@ void DrawAdvChatWindow(const D3DVIEWPORT8& view) {
   } else
   for (const auto& dl : vis) {
     const std::uint32_t baseCol = dl.color ? dl.color : chanColor(dl.channel); // player-defined color wins when present
-    bool xtNamePending = dl.xtRemote && !dl.xtName.empty(); // first matching token (remote Crosstalk sender) draws orange
+    bool xtNamePending = !dl.xtName.empty(); // first matching token (Crosstalk SRV:Name) draws yellow
     for (const auto& wl : dl.wrapped) {
       float lh = fontH;
       for (const auto& tok : wl)
@@ -9150,7 +9150,7 @@ void DrawAdvChatWindow(const D3DVIEWPORT8& view) {
           else if (tok.link) { tc = 0xffff7dffu; kind = 1; }
           else if (AdvIsSoundToken(tokenBody) || (tok.emoticon && AdvIsSndPrefixToken("snd:" + tokenBody))) { tc = 0xff7cff7cu; kind = 4; }
           else if (AdvIsUrlToken(tokenBody)) { tc = 0xff6ec3ffu; kind = 3; }
-          if (xtNamePending && tok.text == dl.xtName) { tc = 0xffffa64du; kind = 0; xtNamePending = false; } // remote Crosstalk name in orange, not clickable
+          if (xtNamePending && tok.text == dl.xtName) { tc = 0xffffff00u; kind = 0; xtNamePending = false; } // Crosstalk SRV:Name in yellow, not clickable
           const float ty = ly + std::max(0.f, (lh - fontH) / 2.f);
           float textX = tx;
           if (kind == 4) { // clickable play button, sized like adv-window emoticons
