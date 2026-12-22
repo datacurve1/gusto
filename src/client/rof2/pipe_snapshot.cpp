@@ -167,6 +167,7 @@ char __fastcall ZealWorldMessageHook(int* conn,int unused,unsigned int unk,unsig
  if(buffer&&len&&HudAssistIncoming(opcode,buffer,len))return 1; // Zeal AssistTarget may swallow assist replies
  if(buffer&&len)HudFloatingPacket(opcode,buffer,len); // Zeal HPUpdate heal numbers
  if(buffer&&len)HudLootPacket(opcode); // Zeal looting timer packet
+ if(buffer&&len)HudMelodyPacket(opcode,buffer,len); // Zeal melody item-cast handshake
  if(buffer&&opcode==0x414D)HudCameraZonePacket(); // Zeal RequestClientZoneChange
  if(buffer&&len&&options.enabled){
   if(opcode==0x404A&&len>=20&&PipeClientCount()>0)WriteDeath(buffer); // DeathDamage

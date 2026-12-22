@@ -46,6 +46,14 @@
 #include <dinput.h>
 #include <gdiplus.h>
 namespace gusto::client::rof2 {
+// Zeal melody forward declarations (definitions further below, outer scope).
+void MelodyTick();
+void MelodyHandleDeactivateUi();
+void MelodyOnEnterZone();
+using MelodyStopCastFn = void(__fastcall*)(int,int,BYTE,unsigned short);
+inline MelodyStopCastFn originalStopCast = nullptr;
+void __fastcall MelodyStopCastHook(int,int,BYTE,unsigned short);
+
 void EnsureAdvSoundsLoaded(); // defined after AdvEndsWithSoundExt below
 void EnsureAdvEmoteNames(); // defined after AdvEndsWithSoundExt below
 std::string AdvResolveSoundToken(const std::string& body); // chat sound token -> pack filename (or "")
@@ -2455,16 +2463,6 @@ bool PlaySoundAsset(int id){
   static WavePlayFn play=nullptr;static bool tried=false;
   if(!tried){tried=true;play=reinterpret_cast<WavePlayFn>(VA(0x4d518b,5));}
   if(!play)return false;
-  { static std::ofstream dlog(SpellGameDirectory()/L"gusto-telllog.txt", std::ios::app);
-    if(dlog){ BYTE gb=0xff; Read(manager,0x28,gb);
-      void* slot=nullptr; void* handle=nullptr; int stype=-1; float vol=0.f, vol2=0.f;
-      if(id>=0&&id<1024&&Read(manager,std::size_t(0xffc+id*8),slot)){
-        if(slot){ Read(slot,0x214,handle); Read(slot,0x210,stype); }
-      }
-      Read(manager,0xfec,vol); Read(manager,0xfe8,vol2);
-      dlog<<"SOUND id="<<id<<" mgr="<<(manager?"y":"n")<<" fn="<<(play?"y":"n")<<" gate="<<int(gb)
-          <<" slot="<<(slot?"y":"n")<<" handle="<<(handle?"y":"n")<<" stype="<<stype
-          <<" vol="<<vol<<" vol2="<<vol2<<"\n"; dlog.flush(); } } // TEMP-DIAG3
   { SoundGateBypass gate(manager); play(manager,id,0); }
   return true;
 }
@@ -6195,6 +6193,7 @@ void ZealCycleOnZone(){
 int __cdecl ProcessMouseAndGetKeyHook(){
   const int result=originalProcessMouseAndGetKey?originalProcessMouseAndGetKey():0;
   ZealHandleProcessMouse();
+  MelodyTick(); // Zeal melody.cpp generic tick
   return result;
 }
 using ProcMouseFn=void(__fastcall*)(void*,void*,int);
@@ -6650,7 +6649,7 @@ std::vector<std::string> ZealCommandMatches(const std::string& prefix){
       if(!name.empty()&&ZealStartsWithCi(name,prefix)&&(localized.empty()||name!=localized))result.push_back(name);
     }
   }
-  static const char* kGustoCommands[]={"/gusto","/assistbar","/raidbars","/targetring","/timestamp","/triggers","/abbreviatedchat","/classchatcolors","/ct","/tag","/pipe","/pipedelay","/pipeverbose","/pipespells","/pipeconsider","/camera","/map","/minimap","/fcd","/drag","/sit","/autoaaswitch","/buffpos","/helptarget","/resetexp","/targetprevious","/tellconsent","/replyconsent","/consentclerics","/consentmonks","/consentrogues"};
+  static const char* kGustoCommands[]={"/gusto","/assistbar","/raidbars","/targetring","/timestamp","/triggers","/abbreviatedchat","/classchatcolors","/ct","/tag","/pipe","/pipedelay","/pipeverbose","/pipespells","/pipeconsider","/camera","/map","/minimap","/fcd","/drag","/sit","/autoaaswitch","/buffpos","/helptarget","/resetexp","/targetprevious","/tellconsent","/replyconsent","/consentclerics","/consentmonks","/consentrogues","/melody","/mel","/stopsong"};
   for(const char* c:kGustoCommands)
     if(ZealStartsWithCi(c,prefix)&&std::find(result.begin(),result.end(),c)==result.end())result.push_back(c);
   return result;
@@ -7709,6 +7708,7 @@ bool InstallHudHooks(HMODULE module, const ValidatedClient &validation) {
     installRuntime(0x409334,6,reinterpret_cast<void*>(&BuffRefreshHook),reinterpret_cast<void**>(&originalBuffRefresh));
     installRuntime(0x436680,7,reinterpret_cast<void*>(&GetLabelHook),reinterpret_cast<void**>(&originalGetLabel));
     installRuntime(0x4c483b,9,reinterpret_cast<void*>(&CastSpellHook),reinterpret_cast<void**>(&originalCastSpell));
+    installRuntime(0x4cb510,10,reinterpret_cast<void*>(&MelodyStopCastHook),reinterpret_cast<void**>(&originalStopCast)); // Zeal melody StopCast
     installRuntime(0x53d026,9,reinterpret_cast<void*>(&GetZoneInfoHook),reinterpret_cast<void**>(&originalGetZoneInfo));
     installRuntime(0x528e16,9,reinterpret_cast<void*>(&ProcessDeathHook),reinterpret_cast<void**>(&originalProcessDeath));
     installRuntime(0x4c0dab,9,reinterpret_cast<void*>(&CanIBreatheHook),reinterpret_cast<void**>(&originalCanIBreathe));
@@ -8107,18 +8107,23 @@ std::string CrosstalkToken(std::string_view s) { // single wire token: spaces be
   while (!t.empty() && t.back() == '_') t.pop_back();
   return t;
 }
+std::string CrosstalkServerAlias(const std::string& s) {
+  // Display/wire alias: Project Quarm's detected shortname is "pq.proj".
+  return hud::LowerAscii(s) == "pq.proj" ? std::string("Quarm") : s;
+}
 std::string CrosstalkNormSrv(std::string s) { // compare server names ignoring '_' vs space
   s = hud::LowerAscii(s);
   for (char& c : s) if (c == '_') c = ' ';
+  if (s == "pq.proj") s = "quarm"; // alias-insensitive same-server comparison
   return s;
 }
 std::string CrosstalkServerShortName() {
-  if (!cfg.crosstalkServer.empty()) return cfg.crosstalkServer;
+  if (!cfg.crosstalkServer.empty()) return CrosstalkServerAlias(cfg.crosstalkServer);
   static std::string cachedFor;
   static std::string cachedServer;
   const std::string player = CrosstalkOwnName();
-  if (player.empty()) return cachedServer;
-  if (cachedFor == player) return cachedServer;
+  if (player.empty()) return CrosstalkServerAlias(cachedServer);
+  if (cachedFor == player) return CrosstalkServerAlias(cachedServer);
   cachedFor = player;
   cachedServer.clear();
   std::error_code ec;
@@ -8133,7 +8138,7 @@ std::string CrosstalkServerShortName() {
     cachedServer = file.substr(us + 1, dot - us - 1);
     break;
   }
-  return cachedServer;
+  return CrosstalkServerAlias(cachedServer);
 }
 void PushAdvChatLine(std::string text, int channel, std::uint32_t color,
                      std::string xtName = "", bool xtRemote = false) {
@@ -8142,7 +8147,7 @@ void PushAdvChatLine(std::string text, int channel, std::uint32_t color,
   if (advChatLines.size() > 1000) advChatLines.erase(advChatLines.begin(), advChatLines.begin() + (advChatLines.size() - 1000));
 }
 void PushCrosstalkLine(const std::string& srv, const std::string& name, const std::string& text) {
-  std::string srvDisplay = srv;
+  std::string srvDisplay = CrosstalkServerAlias(srv);
   for (char& c : srvDisplay) if (c == ' ' || c == '\t') c = '_'; // match the wire form (Project_Lazarus)
   const std::string displayName = srvDisplay.empty() ? name : srvDisplay + ":" + name;
   const std::string own = CrosstalkServerShortName();
@@ -10287,8 +10292,10 @@ void DrawHudOverlay(IDirect3DDevice8 *device, void *render) {
   }
   if (ownedRight && !(GetAsyncKeyState(VK_RBUTTON)&0x8000)) ownedRight=false;
   zoneName = zone.longNameValid ? zone.longName : zone.shortName;
-  if (mapZone != zone.shortName)
+  if (mapZone != zone.shortName) {
     LoadMap(zone.shortName);
+    MelodyOnEnterZone(); // Zeal melody EnterZone callback
+  }
   if (zone.characterNameValid) {
     hudCharacterName=zone.characterName;
     if (cfg.triggers && cfg.triggerFile.empty() &&
@@ -10385,6 +10392,7 @@ void RemoveHudSpawn(std::uint32_t id,void* object) {
 }
 void ResetHudState() {
   ZealSetInternalCursorEnable(true); // let the game draw the cursor outside gameplay
+  MelodyHandleDeactivateUi(); // Zeal melody DeactivateUI callback
   ShutdownPipes();
   TellCleanUI();
   Guard guard;
@@ -11026,6 +11034,642 @@ std::string EmoticonListCommand(const std::vector<std::string> &args) {
   for (const auto &ln : lines) InjectLocalChatLine(ln.c_str(), 273);
   return "";
 }
+// Zeal melody.cpp: bard auto-twist (/melody). Gem steps cycle memorized
+// songs; item steps click bard-song items. Retry/rewind on missed notes,
+// pause on zoning/transacting, quiet song-stop to avoid log spam.
+struct MelodyStep {
+  int gem = -1;
+  int itemSlot = -1;
+  std::string key;
+  bool isGem() const { return gem >= 0; }
+  bool isItem() const { return itemSlot >= 0; }
+};
+constexpr unsigned short kMelodyInvalidSpell = 0xffff;
+constexpr int kMelodyRetryRewindLimit = 8;
+constexpr int kMelodyRetryEndLimit = 15;
+constexpr unsigned int kMelodyZoneInDelay = 2000;
+constexpr unsigned int kMelodyWaitTimeout = 1500;
+constexpr unsigned int kMelodyWaitUseItemTimeout = 500;
+constexpr unsigned int kMelodyUseItemQueueTimeout = 3650;
+enum MelodyUseItemState { kMelodyUseIdle = 0, kMelodyUseRequested = 1, kMelodyUseStarted = 2 };
+void MelodyPrint(const std::string& text, int color) { InjectLocalChatLine(text.c_str(), color); }
+void* MelodyCharInfo() { return Global(LocalPC); }
+void* MelodySelf() { return Global(addresses::LocalPlayer); }
+void* MelodyActorInfo(void* self) { void* ai = nullptr; if (self) Read(self, 0x84, ai); return ai; }
+bool MelodyParseInt(const std::string& s, int& out) {
+  if (s.empty()) return false;
+  const auto r = std::from_chars(s.data(), s.data() + s.size(), out);
+  return r.ec == std::errc{} && r.ptr == s.data() + s.size();
+}
+void* MelodySpellPtr(int spellId) {
+  if (spellId < 0 || spellId >= 4000) return nullptr;
+  void* mgr = nullptr;
+  const auto ma = VA(0x805cb0, sizeof(void*));
+  if (!ma || !Read(reinterpret_cast<void*>(ma), 0, mgr) || !mgr) return nullptr;
+  void* sp = nullptr;
+  Read(mgr, std::size_t(spellId) * sizeof(void*), sp);
+  return sp;
+}
+bool MelodySpellIsBardSong(void* spell) {
+  if (!spell) return false;
+  BYTE lvl = 0;
+  return Read(spell, 0x9c + 8, lvl) && lvl != 0 && lvl != 0xff; // ClassLevel[Bard(8)]
+}
+bool MelodyIsSingingSong() {
+  using Fn = bool(__cdecl*)();
+  static Fn fn = nullptr; static bool tried = false;
+  if (!tried) { tried = true; fn = reinterpret_cast<Fn>(VA(0x40a74a, 5)); }
+  return fn ? fn() : false;
+}
+int MelodyGetCastingTime() {
+  using Fn = int(__cdecl*)();
+  static Fn fn = nullptr; static bool tried = false;
+  if (!tried) { tried = true; fn = reinterpret_cast<Fn>(VA(0x435f28, 5)); }
+  return fn ? fn() : -1;
+}
+bool MelodyIsOkToTransact() {
+  void* game = nullptr;
+  const auto ga = VA(0x809478, sizeof(void*));
+  if (!ga || !Read(reinterpret_cast<void*>(ga), 0, game) || !game) return false;
+  using Fn = BYTE(__thiscall*)(void*);
+  static Fn fn = nullptr; static bool tried = false;
+  if (!tried) { tried = true; fn = reinterpret_cast<Fn>(VA(0x54825c, 5)); }
+  return fn ? fn(game) != 0 : false;
+}
+short MelodyTotalSpellAffects(void* ci, BYTE affect, BYTE a3) {
+  if (!ci) return 0;
+  using Fn = short(__thiscall*)(void*, BYTE, BYTE, int*);
+  static Fn fn = nullptr; static bool tried = false;
+  if (!tried) { tried = true; fn = reinterpret_cast<Fn>(VA(0x4c6b6d, 5)); }
+  return fn ? fn(ci, affect, a3, nullptr) : 0;
+}
+unsigned int MelodyGameTimeMs() {
+  void* disp = nullptr;
+  const auto da = VA(0x7f9510, sizeof(void*));
+  if (!da || !Read(reinterpret_cast<void*>(da), 0, disp) || !disp) return 0;
+  unsigned int v = 0; Read(disp, 0xc8, v); return v;
+}
+// Zeal is_valid_item_to_use (game_functions.cpp): clicky checks on GAMEITEMINFO.
+bool MelodyIsValidItemToUse(void* item, bool isEquipped, bool printError) {
+  if (!item) return false;
+  BYTE type = 255, charges = 0, stackable = 0, skill = 0, effect = 0;
+  short spellId = 0;
+  if (!Read(item, 0xb2, type) || type != 0) return false;
+  Read(item, 0x116, charges); Read(item, 0x114, stackable);
+  Read(item, 0x118, spellId); Read(item, 0xfd, skill);
+  if (!(charges > 0 && stackable >= 2 && spellId >= 1 && spellId < 4000 &&
+        skill != 20 && skill != 42 && skill != 14 && skill != 15 && skill != 38)) return false;
+  Read(item, 0x117, effect);
+  if (effect == 1 || effect == 3 || effect == 5) return true; // Click / Expendable / CanEquipClick
+  if (effect == 4) { // MustEquipClick
+    if (isEquipped) return true;
+    if (printError) MelodyPrint("You cannot use this item unless it is equipped.", 289);
+  }
+  return false;
+}
+void* MelodyGetItemFromSlot(int slotId, bool printError) {
+  void* ci = MelodyCharInfo(); if (!ci) return nullptr;
+  auto at = [&](std::size_t off) { void* v = nullptr; Read(ci, off, v); return v; };
+  if (slotId >= 1 && slotId <= 21) {
+    void* item = at(std::size_t(0xd7c + (slotId - 1) * 4));
+    if (!item && printError) MelodyPrint("You don't have an item in equipment Slot " + std::to_string(slotId - 1), 289);
+    return item;
+  }
+  if (slotId >= 22 && slotId <= 29) {
+    void* item = at(std::size_t(0xdd0 + (slotId - 22) * 4));
+    if (!item && printError) MelodyPrint("You don't have an item in Slot " + std::to_string(slotId), 289);
+    return item;
+  }
+  if (slotId < 250 || slotId > 329) {
+    if (printError) MelodyPrint("Invalid item Slot " + std::to_string(slotId), 289);
+    return nullptr;
+  }
+  const int bagSlot = (slotId - 250) / 10, bagIdx = (slotId - 250) % 10;
+  void* bag = at(std::size_t(0xdd0 + bagSlot * 4));
+  BYTE bagType = 255;
+  if (!bag || !Read(bag, 0xb2, bagType) || bagType != 1) {
+    if (printError) MelodyPrint("You don't have a bag in Slot " + std::to_string(bagSlot + 1), 289);
+    return nullptr;
+  }
+  void* item = nullptr; Read(bag, std::size_t(0xe4 + bagIdx * 4), item);
+  if (!item && printError)
+    MelodyPrint("You don't have an item in Bag " + std::to_string(bagSlot + 1) + ", Slot " + std::to_string(bagIdx + 1), 289);
+  return item;
+}
+int MelodyFindUseItemByName(const std::string& name, bool checkBags) {
+  void* ci = MelodyCharInfo(); if (!ci || name.empty()) return -1;
+  auto itemName = [](void* item) {
+    char buf[64]{}; if (item) Read(item, 0, buf); buf[63] = 0; return std::string(buf);
+  };
+  auto matches = [&](void* item) {
+    return MelodyIsValidItemToUse(item, false, false) && itemName(item).compare(0, name.size(), name) == 0;
+  };
+  for (int i = 0; i < 21; ++i) {
+    void* item = nullptr; Read(ci, std::size_t(0xd7c + i * 4), item);
+    if (MelodyIsValidItemToUse(item, true, false) && itemName(item).compare(0, name.size(), name) == 0)
+      return 1 + i;
+  }
+  for (int i = 0; i < 8; ++i) {
+    void* item = nullptr; Read(ci, std::size_t(0xdd0 + i * 4), item);
+    if (matches(item)) return 22 + i;
+  }
+  if (checkBags) {
+    for (int i = 0; i < 8; ++i) {
+      void* bag = nullptr; Read(ci, std::size_t(0xdd0 + i * 4), bag);
+      BYTE bagType = 255, cap = 0;
+      if (!bag || !Read(bag, 0xb2, bagType) || bagType != 1 || !Read(bag, 0x10d, cap) || cap > 10) continue;
+      for (int s = 0; s < cap; ++s) {
+        void* item = nullptr; Read(bag, std::size_t(0xe4 + s * 4), item);
+        if (matches(item)) return 250 + i * 10 + s;
+      }
+    }
+  }
+  return -1;
+}
+bool MelodyStepItemValid(const MelodyStep& step, bool doPrint) {
+  if (!step.isItem()) return false;
+  const bool equipped = step.itemSlot >= 1 && step.itemSlot <= 21;
+  void* item = MelodyGetItemFromSlot(step.itemSlot, false);
+  if (!item || !MelodyIsValidItemToUse(item, equipped, false)) {
+    if (doPrint) MelodyPrint("Melody Error: item " + step.key + " is not a usable clickable item", 289);
+    return false;
+  }
+  short spellEx = -1; Read(item, 0x10a, spellEx);
+  if (MelodySpellIsBardSong(MelodySpellPtr(spellEx))) return true;
+  if (doPrint) MelodyPrint("Melody Error: item " + step.key + " does not have a clickable bard song effect", 289);
+  return false;
+}
+bool MelodyStepValid(const MelodyStep& step, bool doPrint) {
+  return step.isGem() || MelodyStepItemValid(step, doPrint);
+}
+MelodyStep MelodyParseStep(const std::string& token) {
+  MelodyStep step; step.key = token;
+  int number = -1;
+  if (MelodyParseInt(token, number)) {
+    if (number > 0 && number <= 8) step.gem = number - 1;
+    else MelodyPrint("Parsing error: Invalid gem # " + std::to_string(number) + ", use 1-8", 289);
+    return step;
+  }
+  const std::size_t dot = token.find('.');
+  if (dot != std::string::npos) {
+    int bag = 0, bagslot = 0;
+    if (MelodyParseInt(token.substr(0, dot), bag) && MelodyParseInt(token.substr(dot + 1), bagslot) &&
+        bag >= 0 && bag <= 8) {
+      if (bag == 0) {
+        if (bagslot >= 0 && bagslot <= 29 && bagslot != 21) {
+          if (bagslot < 21) bagslot += 1;
+          step.itemSlot = bagslot;
+          return step;
+        }
+      } else if (bagslot >= 1 && bagslot <= 10) {
+        step.itemSlot = 250 + (bag - 1) * 10 + bagslot - 1;
+        return step;
+      }
+    }
+    MelodyPrint("Invalid inventory location " + step.key +
+                ", use <#.#> like 0.10 for Ranged (equipment slot 10) or 2.3 for bag 2, slot 3", 289);
+    return step;
+  }
+  std::string name = token;
+  for (char& c : name) if (c == '_') c = ' ';
+  step.itemSlot = MelodyFindUseItemByName(name, true);
+  if (step.itemSlot < 0)
+    MelodyPrint("Failed to find a usable clickable item that matches " + step.key, 289);
+  return step;
+}
+// Melody state (Zeal Melody class fields).
+bool melodyActive = false, melodyVerbose = false;
+int melodyIndex = -1, melodyRetryCount = 0, melodyUseItemIndex = -1, melodyUseAckState = 0;
+unsigned short melodyCastingId = kMelodyInvalidSpell, melodyRetryId = kMelodyInvalidSpell, melodyDeferredId = kMelodyInvalidSpell;
+ULONGLONG melodyUseItemTimeout = 0, melodyEnterZoneTime = 0, melodyCastingVisibleTs = 0, melodyStartCastTs = 0;
+std::vector<MelodyStep> melodySongs;
+void MelodyEnd(bool doPrint, bool fullStop) {
+  if (!melodyActive) return;
+  if (melodyCastingId != kMelodyInvalidSpell) {
+    melodyIndex--;
+    if (melodyIndex < 0 && !melodySongs.empty()) melodyIndex = int(melodySongs.size()) - 1;
+  }
+  if (melodyVerbose) {
+    char buf[128];
+    std::snprintf(buf, sizeof(buf), "Melody end: spell ID: %d, state: %d", int(melodyCastingId), melodyUseAckState);
+    MelodyPrint(buf, 273);
+  }
+  melodyActive = false;
+  melodyRetryCount = 0;
+  melodyCastingId = melodyRetryId = melodyDeferredId = kMelodyInvalidSpell;
+  melodyUseItemIndex = -1;
+  if (fullStop) melodyUseAckState = kMelodyUseIdle;
+  if (doPrint) MelodyPrint("Your melody has ended.", 289);
+}
+bool MelodyStart(const std::vector<MelodyStep>& newSongs, bool resume) {
+  if (!InGame()) return false;
+  void* ci = MelodyCharInfo();
+  WORD stunned = 0;
+  if (!ci || (Read(ci, 0x9e, stunned) && stunned)) {
+    MelodyPrint("Can not start melody while stunned.", 289);
+    return false;
+  }
+  void* self = MelodySelf();
+  BYTE stance = 0;
+  if (!self || !Read(self, 0xb1, stance) || stance != 100) {
+    MelodyPrint("Can only start melody when standing.", 289);
+    return false;
+  }
+  std::vector<MelodyStep> valid;
+  for (const auto& step : newSongs) {
+    if (step.isItem()) {
+      if (!MelodyStepItemValid(step, false)) {
+        MelodyPrint("Error: skipping " + step.key + " (not a valid bard song item)", 289);
+        continue;
+      }
+      valid.push_back(step);
+      continue;
+    }
+    if (step.gem < 0 || step.gem >= 8) {
+      MelodyPrint("Error: Invalid spell gem " + std::to_string(step.gem + 1), 289);
+      return false;
+    }
+    short mem = -1; Read(ci, std::size_t(0xb32 + step.gem * 2), mem);
+    if (mem == -1) MelodyPrint("Error: skipping empty spell gem " + std::to_string(step.gem + 1), 289);
+    else valid.push_back(step);
+  }
+  if (valid.empty() && !newSongs.empty()) {
+    MelodyPrint("Error: no valid songs", 289);
+    return false;
+  }
+  if (!melodyEnterZoneTime) melodyEnterZoneTime = GetTickCount64() - kMelodyZoneInDelay;
+  if (!resume || newSongs.size() != valid.size() || melodyIndex < 0 ||
+      melodyIndex >= int(valid.size()))
+    melodyIndex = -1;
+  melodySongs = valid;
+  melodyActive = !melodySongs.empty();
+  melodyRetryCount = 0;
+  melodyCastingId = melodyRetryId = melodyDeferredId = kMelodyInvalidSpell;
+  melodyUseItemIndex = -1;
+  if (melodyActive) MelodyPrint("You begin playing a melody.", 264);
+  return true;
+}
+void MelodyResume() { if (!melodyActive) MelodyStart(melodySongs, true); }
+void MelodyHandleStopCast(BYTE reason, unsigned short spellId) {
+  if (reason != 3 || !melodyActive) { MelodyEnd(true, true); return; }
+  const bool rewindable = (melodyCastingId == spellId) && (melodyUseAckState == kMelodyUseIdle);
+  if (rewindable && (++melodyRetryCount % kMelodyRetryRewindLimit)) melodyRetryId = melodyCastingId;
+  if (melodyVerbose) {
+    char buf[128];
+    std::snprintf(buf, sizeof(buf), "Melody stop_cast: %d vs %d, state: %d", int(spellId), int(melodyCastingId), melodyUseAckState);
+    MelodyPrint(buf, 273);
+  }
+  if (spellId == melodyCastingId) melodyUseAckState = kMelodyUseIdle;
+  melodyCastingId = kMelodyInvalidSpell;
+}
+void __fastcall MelodyStopCastHook(int t, int u, BYTE reason, unsigned short spellId) {
+  MelodyHandleStopCast(reason, spellId);
+  if (originalStopCast) originalStopCast(t, u, reason, spellId);
+}
+void MelodyStopCurrentCast() {
+  void* ci = MelodyCharInfo();
+  void* self = MelodySelf();
+  void* ai = MelodyActorInfo(self);
+  unsigned short casting = kMelodyInvalidSpell;
+  if (ci && ai && Read(ai, 0x27c, casting) && casting != kMelodyInvalidSpell &&
+      originalStopCast) {
+    originalStopCast(int(reinterpret_cast<std::uintptr_t>(ci)), 0, 0, casting);
+  }
+  melodyCastingId = kMelodyInvalidSpell;
+}
+void MelodyStopCurrentSongQuietly() {
+  void* self = MelodySelf();
+  void* ci = MelodyCharInfo();
+  void* ai = MelodyActorInfo(self);
+  if (!self || !ci || !ai) return;
+  const std::int16_t minusOne = -1;
+  SIZE_T written = 0;
+  if (const auto a = VA(0x7ce45a, 2))
+    WriteProcessMemory(GetCurrentProcess(), reinterpret_cast<void*>(a), &minusOne, 2, &written);
+  auto put16 = [&](std::size_t off, unsigned short v) { WriteProcessMemory(GetCurrentProcess(), static_cast<BYTE*>(ai) + off, &v, 2, &written); };
+  auto put32 = [&](std::size_t off, unsigned int v) { WriteProcessMemory(GetCurrentProcess(), static_cast<BYTE*>(ai) + off, &v, 4, &written); };
+  put16(0x27c, kMelodyInvalidSpell);
+  { const BYTE z = 0; WriteProcessMemory(GetCurrentProcess(), static_cast<BYTE*>(ai) + 0x27e, &z, 1, &written); }
+  put32(0xcc, 0);
+  put32(0x160, 0);
+  void* mgr = nullptr;
+  const auto ma = VA(0x805cb0, sizeof(void*));
+  if (ma) Read(reinterpret_cast<void*>(ma), 0, mgr);
+  for (int i = 0; i < 8; ++i) {
+    short mem = -1; Read(ci, std::size_t(0xb32 + i * 2), mem);
+    bool keep = false;
+    if (mgr && mem > 0 && mem < 4000) {
+      void* sp = nullptr;
+      if (Read(mgr, std::size_t(mem) * sizeof(void*), sp) && sp) {
+        unsigned int recast = 0; Read(sp, 0x1c, recast);
+        if (recast) keep = true;
+      }
+    }
+    if (!keep) put32(std::size_t(0xd8 + i * 4), 0);
+  }
+  if (originalSendMessage) originalSendMessage(reinterpret_cast<int*>(0x7952fc), 0x417f, nullptr, 0, 1);
+}
+bool MelodyIsValidStateToUseItem(bool printError) {
+  void* ci = MelodyCharInfo();
+  WORD stunned = 0;
+  if (!ci || (Read(ci, 0x9e, stunned) && stunned)) {
+    if (printError) MelodyPrint("You can not cast a spell while stunned.", 289);
+    return false;
+  }
+  void* self = MelodySelf();
+  if (!self) return false;
+  BYTE stance = 0; Read(self, 0xb1, stance);
+  if (stance != 100 && stance != 110) {
+    if (printError) MelodyPrint("You must be standing to cast a spell.", 289);
+    return false;
+  }
+  void* ai = MelodyActorInfo(self);
+  unsigned short casting = kMelodyInvalidSpell;
+  if (!ai || !Read(ai, 0x27c, casting) || casting != kMelodyInvalidSpell) {
+    if (printError) MelodyPrint("You must stop casting to cast this spell!", 289);
+    return false;
+  }
+  if (!MelodyIsOkToTransact()) {
+    if (printError) MelodyPrint("You are too busy to cast a spell!", 289);
+    return false;
+  }
+  if (MelodyTotalSpellAffects(ci, 40, 0) > 0) { // SE_DivineAura (Zeal checks this twice; silence uses same constant)
+    if (printError) MelodyPrint("You cannot cast a spell while INVULNERABLE!", 289);
+    return false;
+  }
+  if (MelodyTotalSpellAffects(ci, 40, 0) > 0) {
+    if (printError) MelodyPrint("You cannot cast a spell while silenced!", 289);
+    return false;
+  }
+  return true;
+}
+bool MelodyUseItemNow(int globalSlot, bool quiet, void** outItem) {
+  if (!MelodyIsValidStateToUseItem(!quiet)) return false;
+  void* ci = MelodyCharInfo();
+  const bool equipped = globalSlot >= 1 && globalSlot <= 21;
+  void* item = MelodyGetItemFromSlot(globalSlot, !quiet);
+  if (item && !MelodyIsValidItemToUse(item, equipped, !quiet)) item = nullptr;
+  if (!ci || !item) return false;
+  if (outItem) *outItem = item;
+  void* itemArg = item;
+  return originalCastSpell &&
+      originalCastSpell(ci, nullptr, 10, 0, reinterpret_cast<void**>(&itemArg), short(globalSlot)) != 0;
+}
+bool MelodyQueueUseItem(int itemIndex) {
+  if (!melodyActive) return false;
+  melodyUseItemIndex = itemIndex;
+  melodyUseItemTimeout = GetTickCount64() + kMelodyUseItemQueueTimeout;
+  return true;
+}
+bool MelodyActivateUseItem() {
+  if (melodyUseItemIndex < 0) return false;
+  if (MelodyIsSingingSong()) MelodyStopCurrentSongQuietly();
+  else MelodyStopCurrentCast();
+  void* usedItem = nullptr;
+  const ULONGLONG now = GetTickCount64();
+  const bool success = (melodyUseItemTimeout >= now) && MelodyUseItemNow(melodyUseItemIndex, false, &usedItem);
+  if (success) {
+    short spellEx = -1;
+    if (usedItem) Read(usedItem, 0x10a, spellEx);
+    melodyCastingId = usedItem ? static_cast<unsigned short>(spellEx) : kMelodyInvalidSpell;
+    int castTime = 0;
+    if (usedItem) Read(usedItem, 0x124, castTime);
+    if (usedItem && castTime <= 0) {
+      melodyUseAckState = MelodySpellIsBardSong(MelodySpellPtr(spellEx)) ? kMelodyUseIdle : kMelodyUseStarted;
+    } else {
+      melodyUseAckState = kMelodyUseRequested;
+    }
+    melodyStartCastTs = now;
+    melodyCastingVisibleTs = now;
+  }
+  if (melodyVerbose) {
+    char buf[128];
+    std::snprintf(buf, sizeof(buf), "Melody use item: %d, state: %d", int(melodyCastingId), melodyUseAckState);
+    MelodyPrint(buf, 273);
+  }
+  melodyUseItemIndex = -1;
+  return success;
+}
+bool MelodyIsGemReady(int gemIndex) {
+  if (gemIndex < 0 || gemIndex >= 8) return true;
+  void* self = MelodySelf();
+  void* ai = MelodyActorInfo(self);
+  void* ci = MelodyCharInfo();
+  void* disp = nullptr;
+  const auto da = VA(0x7f9510, sizeof(void*));
+  if (!self || !ai || !ci || !da || !Read(reinterpret_cast<void*>(da), 0, disp) || !disp) return true;
+  unsigned int gameTime = 0; Read(disp, 0xc8, gameTime);
+  short mem = -1; Read(ci, std::size_t(0xb32 + gemIndex * 2), mem);
+  unsigned int recastEnds = 0; Read(ai, std::size_t(0xd8 + gemIndex * 4), recastEnds);
+  return !(mem != -1 && recastEnds > gameTime);
+}
+int MelodyGetNextGemIndex() {
+  void* ci = MelodyCharInfo();
+  if (ci && melodyRetryId != kMelodyInvalidSpell) {
+    const unsigned short spellId = melodyRetryId;
+    melodyRetryId = kMelodyInvalidSpell;
+    for (const auto& step : melodySongs) {
+      if (step.isItem()) continue;
+      short mem = -1; Read(ci, std::size_t(0xb32 + step.gem * 2), mem);
+      if (mem >= 0 && static_cast<unsigned short>(mem) == spellId) return step.gem;
+    }
+  }
+  if (ci && melodyDeferredId) {
+    for (const auto& step : melodySongs) {
+      if (step.isItem()) continue;
+      short mem = -1; Read(ci, std::size_t(0xb32 + step.gem * 2), mem);
+      if (mem >= 0 && static_cast<unsigned short>(mem) == melodyDeferredId && MelodyIsGemReady(step.gem)) return step.gem;
+    }
+  }
+  melodyIndex++;
+  if (melodySongs.empty() || melodyIndex >= int(melodySongs.size()) || melodyIndex < 0) melodyIndex = 0;
+  if (melodySongs[melodyIndex].isItem()) {
+    if (MelodyStepItemValid(melodySongs[melodyIndex], false)) {
+      MelodyQueueUseItem(melodySongs[melodyIndex].itemSlot);
+      MelodyActivateUseItem();
+    }
+    return -1;
+  }
+  const int gem = melodySongs[melodyIndex].gem;
+  if (MelodyIsGemReady(gem)) return gem;
+  if (melodyDeferredId == kMelodyInvalidSpell && ci) {
+    short mem = -1; Read(ci, std::size_t(0xb32 + gem * 2), mem);
+    melodyDeferredId = mem >= 0 ? static_cast<unsigned short>(mem) : kMelodyInvalidSpell;
+  }
+  return -1;
+}
+void MelodyTick() {
+  if (!melodyActive) return;
+  void* self = MelodySelf();
+  void* ci = MelodyCharInfo();
+  void* ai = MelodyActorInfo(self);
+  BYTE stance = 0;
+  WORD stunned = 0;
+  const bool badState = !InGame() || !self || !ai || !ci ||
+      (Read(self, 0xb1, stance) && stance == 110) ||
+      (Read(ci, 0x9e, stunned) && stunned) ||
+      melodyRetryCount > kMelodyRetryEndLimit;
+  if (badState) { MelodyEnd(true, true); return; }
+  const ULONGLONG now = GetTickCount64();
+  if (!melodyEnterZoneTime || now < melodyEnterZoneTime + kMelodyZoneInDelay) return;
+  if (MelodyGetCastingTime() != -1) {
+    melodyCastingVisibleTs = now;
+    if (melodyCastingVisibleTs - melodyStartCastTs > 1000) melodyRetryCount = 0;
+    return;
+  } else if (melodyUseAckState == kMelodyUseRequested) {
+    if (now - melodyStartCastTs < 750) return;
+    MelodyPrint("Melody: Timeout waiting for the server to send item begin cast", 289);
+  } else if (melodyUseAckState == kMelodyUseStarted) {
+    if (now - melodyCastingVisibleTs < 750) return;
+    MelodyPrint("Melody: Timeout waiting for the server to send item end cast", 289);
+  }
+  if (melodyCastingId == melodyDeferredId) melodyDeferredId = kMelodyInvalidSpell;
+  melodyCastingId = kMelodyInvalidSpell;
+  unsigned short castingId = kMelodyInvalidSpell;
+  BYTE gemNumber = 0;
+  Read(ai, 0x27c, castingId);
+  Read(ai, 0x27e, gemNumber);
+  const bool castingActive = castingId != kMelodyInvalidSpell;
+  const bool serverAck = gemNumber == 0xff;
+  if (castingActive && !serverAck) {
+    const bool useItemActive = melodyUseAckState != kMelodyUseIdle;
+    const unsigned int timeout = useItemActive ? kMelodyWaitUseItemTimeout : kMelodyWaitTimeout;
+    if (now - melodyCastingVisibleTs <= timeout) return;
+    if (!useItemActive) {
+      MelodyPrint("Melody: ack time out error, trying to restart", 289);
+      MelodyStopCurrentCast();
+    }
+  }
+  if (!MelodyIsOkToTransact()) return;
+  Read(self, 0xb1, stance);
+  if (stance != 100) return;
+  melodyUseAckState = kMelodyUseIdle;
+  if (MelodyActivateUseItem()) return;
+  const int gem = MelodyGetNextGemIndex();
+  if (gem < 0) return;
+  short mem = -1; Read(ci, std::size_t(0xb32 + gem * 2), mem);
+  if (mem == -1) return;
+  void* spell = MelodySpellPtr(mem);
+  BYTE targetType = 0;
+  if (spell && Read(spell, 0x96, targetType) && (targetType == 5 || targetType == 8)) {
+    void* tgt = nullptr;
+    const auto ta = VA(0x7f94ec, sizeof(void*));
+    if (ta) Read(reinterpret_cast<void*>(ta), 0, tgt);
+    if (!tgt) {
+      MelodyPrint("You must first select a target for spell " + std::to_string(gem + 1), 289);
+      melodyRetryCount++;
+      return;
+    }
+  }
+  if (MelodyIsSingingSong()) MelodyStopCurrentSongQuietly();
+  else MelodyStopCurrentCast();
+  if (originalCastSpell && originalCastSpell(ci, nullptr, static_cast<unsigned char>(gem), mem, nullptr, -1) != 0)
+    melodyCastingId = static_cast<unsigned short>(mem);
+  else
+    melodyRetryCount++;
+  melodyStartCastTs = now;
+}
+void MelodyHandleDeactivateUi() {
+  melodyEnterZoneTime = 0;
+  if (!melodyActive || !MelodyIsSingingSong()) return;
+  void* ai = MelodyActorInfo(MelodySelf());
+  unsigned short casting = kMelodyInvalidSpell;
+  if (ai) Read(ai, 0x27c, casting);
+  MelodyHandleStopCast(3, casting);
+}
+void MelodyOnEnterZone() { melodyEnterZoneTime = GetTickCount64(); }
+void HudMelodyPacket(unsigned opcode, const char* buffer, unsigned len) {
+  if (!melodyActive || melodyUseAckState == kMelodyUseIdle || !buffer) return;
+  void* self = MelodySelf();
+  unsigned short selfId = 0;
+  if (self) Read(self, 0x94, selfId);
+  if (opcode == 0x40a9 && melodyUseAckState == kMelodyUseRequested) { // BeginCast
+    if (len < 4) return;
+    unsigned short caster = 0; std::memcpy(&caster, buffer, 2);
+    if (caster == selfId) melodyUseAckState = kMelodyUseStarted;
+    if (melodyVerbose && caster == selfId) {
+      unsigned short sp = 0; std::memcpy(&sp, buffer + 2, 2);
+      if (sp != melodyCastingId) {
+        char buf[128];
+        std::snprintf(buf, sizeof(buf), "Melody BeginCast mismatch: spell ID: %d vs %d", int(sp), int(melodyCastingId));
+        MelodyPrint(buf, 273);
+      }
+    }
+  } else if (opcode == 0x4046 && melodyUseAckState == kMelodyUseStarted) { // Action
+    if (len < 0x24) return;
+    unsigned short source = 0, actionSpell = 0;
+    BYTE actType = 0;
+    std::memcpy(&source, buffer + 2, 2);
+    std::memcpy(&actType, buffer + 0x18, 1);
+    std::memcpy(&actionSpell, buffer + 0x1e, 2);
+    if (!self || source != selfId || actType != 231) return;
+    if (actionSpell != melodyCastingId || melodyCastingId == kMelodyInvalidSpell) {
+      if (melodyVerbose) {
+        char buf[128];
+        std::snprintf(buf, sizeof(buf), "Melody Action mismatch: %d vs %d", int(actionSpell), int(melodyCastingId));
+        MelodyPrint(buf, 273);
+      }
+      return;
+    }
+    void* ai = MelodyActorInfo(self);
+    unsigned short casting = kMelodyInvalidSpell;
+    BYTE gemNumber = 0;
+    if (ai) { Read(ai, 0x27c, casting); Read(ai, 0x27e, gemNumber); }
+    if (MelodySpellIsBardSong(MelodySpellPtr(melodyCastingId)) && ai && casting == melodyCastingId && gemNumber == 0) {
+      const BYTE ack = 0xff;
+      SIZE_T written = 0;
+      WriteProcessMemory(GetCurrentProcess(), static_cast<BYTE*>(ai) + 0x27e, &ack, 1, &written);
+      melodyCastingId = kMelodyInvalidSpell;
+      melodyUseAckState = kMelodyUseIdle;
+      if (melodyVerbose) {
+        char buf[128];
+        std::snprintf(buf, sizeof(buf), "Melody: Cast finished for spell ID: %d", int(actionSpell));
+        MelodyPrint(buf, 273);
+      }
+    }
+  }
+}
+void MelodyDump() {
+  char buf[256];
+  std::snprintf(buf, sizeof(buf), "is_active: %d, current_index: %d, casting_id: %d", melodyActive ? 1 : 0, melodyIndex, int(melodyCastingId));
+  MelodyPrint(buf, 273);
+  std::snprintf(buf, sizeof(buf), "retry_count: %d, retry_id: %d, deferred_id: %d", melodyRetryCount, int(melodyRetryId), int(melodyDeferredId));
+  MelodyPrint(buf, 273);
+  std::snprintf(buf, sizeof(buf), "use_item: %d, ack_state: %d, item_timeout: %llu", melodyUseItemIndex, melodyUseAckState, melodyUseItemTimeout);
+  MelodyPrint(buf, 273);
+  std::snprintf(buf, sizeof(buf), "enter_zone_time: %llu, casting_visible: %llu, start_of_cast: %llu", melodyEnterZoneTime, melodyCastingVisibleTs, melodyStartCastTs);
+  MelodyPrint(buf, 273);
+}
+void MelodyHandleCommand(const std::vector<std::string>& args) {
+  if (args.size() == 1 && args[0] == "resume") { MelodyResume(); return; }
+  if (args.size() == 1 && args[0] == "dump") { MelodyDump(); return; }
+  if (args.size() == 1 && args[0] == "verbose") { melodyVerbose = !melodyVerbose; return; }
+  MelodyEnd(true, false);
+  void* ci = MelodyCharInfo();
+  BYTE cls = 0;
+  if (!ci || !Read(ci, 0x8c, cls) || cls != 8) {
+    MelodyPrint("Only bards can keep a melody.", 289);
+    return;
+  }
+  if (args.size() > 5) {
+    MelodyPrint("A melody can only consist of up to 5 songs.", 289);
+    return;
+  }
+  std::vector<MelodyStep> steps;
+  for (const auto& tok : args) {
+    const MelodyStep step = MelodyParseStep(tok);
+    if (!MelodyStepValid(step, true)) {
+      MelodyPrint("Melody example: /melody 1 2 3 0.10 Composers_Chestplate", 289);
+      MelodyPrint("Specify songs with 1-8 for gems or use either bag#.slot# (bag 0 = equipped slots) or case sensitive start of item name with underscore replacing spaces.", 289);
+      return;
+    }
+    steps.push_back(step);
+  }
+  MelodyStart(steps, false);
+}
+bool MelodyHandleStopsong() { return !MelodyIsSingingSong(); } // true=swallow (Zeal desync guard)
+
+
 bool HandleHudCommand(std::string_view text, std::string &reply) {
   if(HandlePipeCommand(text,reply))return true;
   std::istringstream input{std::string(text)};
@@ -11167,6 +11811,8 @@ bool HandleHudCommand(std::string_view text, std::string &reply) {
       return true;
     }
     if(cmd=="/rt"&&TellHandleRt())return true;
+    if(cmd=="/melody"||cmd=="/mel"||(root&&sub=="melody")){ MelodyHandleCommand(rest(cmd=="/melody"||cmd=="/mel"?1:2)); return true; }
+    if(cmd=="/stopsong"&&MelodyHandleStopsong())return true; // Zeal desync guard: swallow unless bard singing a song
     if(cmd=="/hidecorpse"||cmd=="/hc"||cmd=="/hideco"||cmd=="/hidec"||cmd=="/lootall"||cmd=="/linkall"||cmd=="/lootlast"||cmd=="/lootctrl"||cmd=="/protect"){
       LootHandleCommand(cmd,rest(1));
       return true;
