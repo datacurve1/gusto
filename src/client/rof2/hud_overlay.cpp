@@ -8242,7 +8242,7 @@ void DrainCrosstalk() {
         const std::string ownName = CrosstalkOwnName();
         const bool addressed = CrosstalkNormSrv(toSrv) == CrosstalkNormSrv(ownSrv) &&
                                hud::LowerAscii(toName) == hud::LowerAscii(ownName);
-        if (addressed) {
+          if (addressed) {
           if (pbody.rfind("ALIVE", 0) == 0) {
             xtellProbeDeadlines.erase(XtellProbeKey(srv, name));
             xtellProbeDisplay.erase(XtellProbeKey(srv, name));
