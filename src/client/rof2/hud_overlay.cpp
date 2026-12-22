@@ -4405,20 +4405,33 @@ IDirect3DTexture8* BubbleTexture(IDirect3DDevice8* device, int bucket, bool clou
 }
 // ---- Chat-bubble emoticons: :name: tokens rendered as inline images.
 // Files live in "gusto-emoticons" next to eqgame.exe (the filename stem is
-// the lowercase trigger). Decoded once via GDI+ (PNG/JPG/BMP/GIF, animated
-// GIFs keep their frames/delays); D3D textures are created lazily per frame.
+// the lowercase trigger). Indexed by filename; decoded lazily on first use
+// via GDI+ (PNG/JPG/BMP/GIF, animated GIFs keep frames/delays) under a
+// decoded-bytes budget (see kEmoticonBudgetBytes); D3D textures are created
+// lazily per frame and released on eviction.
 struct BubbleEmoticon {
   std::string key;
+  std::filesystem::path filePath;
   int w = 0, h = 0;
   std::vector<std::vector<std::uint32_t>> frames; // straight-alpha ARGB rows
   std::vector<std::uint32_t> delays;              // ms per frame
   std::uint32_t totalMs = 0;
   std::vector<BubbleTexEntry> texes;
+  bool decoded = false;
+  bool decodeFailed = false;
+  std::size_t decodedBytes = 0;
+  ULONGLONG lastUse = 0;
 };
 std::unordered_map<std::string, BubbleEmoticon> bubbleEmoticons;
 bool emoticonsLoadTried = false;
+std::size_t emoticonDecodedBytes = 0;
+// TAKP is a 32-bit client (~2GB user address space): decoding all ~245
+// emoticon GIFs up front costs ~222MB resident and fragments the heap
+// until zone loads fail with "ran out of memory". Decode lazily per
+// emoticon and keep total decoded frames under this budget (LRU evict).
+constexpr std::size_t kEmoticonBudgetBytes = 48 * 1024 * 1024;
 int Pow2AtLeast(int v) { int p = 1; while (p < v) p <<= 1; return p; }
-void EnsureEmoticonsLoaded() {
+void EnsureEmoticonsLoaded() { // builds the filename index only (no decode)
   if (emoticonsLoadTried) return;
   emoticonsLoadTried = true;
   const auto exeDir = SpellGameDirectory();
@@ -4429,10 +4442,6 @@ void EnsureEmoticonsLoaded() {
   }
   std::error_code ec0;
   dirs.push_back(std::filesystem::current_path(ec0) / "gusto-emoticons");
-  static ULONG_PTR gdiToken = 0;
-  Gdiplus::GdiplusStartupInput gdiIn;
-  Gdiplus::GdiplusStartupOutput gdiOut;
-  if (Gdiplus::GdiplusStartup(&gdiToken, &gdiIn, &gdiOut) != Gdiplus::Ok) return;
   auto lower = [](std::string s) {
     for (char& c : s) c = char(std::tolower(static_cast<unsigned char>(c)));
     return s;
@@ -4449,91 +4458,133 @@ void EnsureEmoticonsLoaded() {
         continue;
       const std::string key = lower(ent.path().stem().string());
       if (key.empty() || bubbleEmoticons.count(key)) continue;
-      const auto fsize = ent.file_size(ec);
-      if (ec || fsize > 8 * 1024 * 1024) continue;
-      Gdiplus::Bitmap bmp(ent.path().wstring().c_str(), FALSE);
-      if (bmp.GetLastStatus() != Gdiplus::Ok) continue;
-      const UINT fw = bmp.GetWidth(), fh = bmp.GetHeight();
-      if (!fw || !fh || fw > 512 || fh > 512) continue;
-      UINT frameCount = bmp.GetFrameCount(&Gdiplus::FrameDimensionTime);
-      if (frameCount == 0) frameCount = 1;
-      if (frameCount > 120) frameCount = 120;
       BubbleEmoticon emo;
       emo.key = key;
-      emo.w = int(fw);
-      emo.h = int(fh);
-      bool ok = true;
-      for (UINT fi = 0; fi < frameCount; ++fi) {
-        if (frameCount > 1 &&
-            bmp.SelectActiveFrame(&Gdiplus::FrameDimensionTime, fi) != Gdiplus::Ok) {
-          ok = false;
-          break;
-        }
-        std::uint32_t delayMs = 100;
-        if (frameCount > 1) {
-          // MinGW headers: PropertyTagFrameDelay is a macro and
-          // GetPropertyItemSize returns the buffer size directly.
-          const UINT propSize = bmp.GetPropertyItemSize(PropertyTagFrameDelay);
-          if (propSize >= sizeof(Gdiplus::PropertyItem)) {
-            std::vector<BYTE> buf(propSize);
-            auto* item = reinterpret_cast<Gdiplus::PropertyItem*>(buf.data());
-            if (bmp.GetPropertyItem(PropertyTagFrameDelay, propSize, item) ==
-                    Gdiplus::Ok &&
-                item->value && item->length >= sizeof(std::uint32_t)) {
-              const auto count = item->length / sizeof(std::uint32_t);
-              const auto* vals = static_cast<const std::uint32_t*>(item->value);
-              const std::uint32_t v = vals[std::min<std::size_t>(fi, count - 1)];
-              // GDI+ reports GIF frame delays in hundredths of a second.
-              delayMs = v == 0 ? 100u : std::clamp(v * 10u, 10u, 10000u);
-            }
-          }
-        }
-        Gdiplus::Rect rect(0, 0, int(fw), int(fh));
-        Gdiplus::BitmapData data{};
-        if (bmp.LockBits(&rect, Gdiplus::ImageLockModeRead,
-                         PixelFormat32bppPARGB, &data) != Gdiplus::Ok) {
-          ok = false;
-          break;
-        }
-        std::vector<std::uint32_t> px(std::size_t(fw) * fh);
-        const auto* base = static_cast<const BYTE*>(data.Scan0);
-        const long stride = data.Stride;
-        auto rowAt = [&](UINT y) -> const BYTE* {
-          return stride >= 0 ? base + y * stride
-                             : base + (long(fh - 1 - y)) * stride;
-        };
-        for (UINT y = 0; y < fh; ++y) {
-          const BYTE* row = rowAt(y);
-          for (UINT x = 0; x < fw; ++x) {
-            const std::uint32_t bgra =
-                *reinterpret_cast<const std::uint32_t*>(row + x * 4);
-            std::uint32_t a = (bgra >> 24) & 255, r = (bgra >> 16) & 255,
-                          g = (bgra >> 8) & 255, b = bgra & 255;
-            if (a && a < 255) { // PARGB -> straight alpha
-              r = std::min(255u, r * 255 / a);
-              g = std::min(255u, g * 255 / a);
-              b = std::min(255u, b * 255 / a);
-            }
-            px[std::size_t(y) * fw + x] = (a << 24) | (r << 16) | (g << 8) | b;
-          }
-        }
-        bmp.UnlockBits(&data);
-        emo.frames.push_back(std::move(px));
-        emo.delays.push_back(delayMs);
-      }
-      if (!ok || emo.frames.empty()) continue;
-      emo.totalMs = 0;
-      for (auto d : emo.delays) emo.totalMs += d;
+      emo.filePath = ent.path();
       bubbleEmoticons.emplace(key, std::move(emo));
       if (bubbleEmoticons.size() >= 512) break;
     }
     if (!bubbleEmoticons.empty()) break;
   }
 }
+bool DecodeBubbleEmoticon(BubbleEmoticon& e) {
+  static ULONG_PTR gdiToken = 0;
+  if (!gdiToken) {
+    Gdiplus::GdiplusStartupInput gdiIn;
+    Gdiplus::GdiplusStartupOutput gdiOut;
+    if (Gdiplus::GdiplusStartup(&gdiToken, &gdiIn, &gdiOut) != Gdiplus::Ok) return false;
+  }
+  std::error_code ec;
+  const auto fsize = std::filesystem::file_size(e.filePath, ec);
+  if (ec || fsize > 8 * 1024 * 1024) return false;
+  Gdiplus::Bitmap bmp(e.filePath.wstring().c_str(), FALSE);
+  if (bmp.GetLastStatus() != Gdiplus::Ok) return false;
+  const UINT fw = bmp.GetWidth(), fh = bmp.GetHeight();
+  if (!fw || !fh || fw > 512 || fh > 512) return false;
+  UINT frameCount = bmp.GetFrameCount(&Gdiplus::FrameDimensionTime);
+  if (frameCount == 0) frameCount = 1;
+  if (frameCount > 120) frameCount = 120;
+  std::vector<std::vector<std::uint32_t>> frames;
+  std::vector<std::uint32_t> delays;
+  for (UINT fi = 0; fi < frameCount; ++fi) {
+    if (frameCount > 1 &&
+        bmp.SelectActiveFrame(&Gdiplus::FrameDimensionTime, fi) != Gdiplus::Ok) {
+      return false;
+    }
+    std::uint32_t delayMs = 100;
+    if (frameCount > 1) {
+      const UINT propSize = bmp.GetPropertyItemSize(PropertyTagFrameDelay);
+      if (propSize >= sizeof(Gdiplus::PropertyItem)) {
+        std::vector<BYTE> buf(propSize);
+        auto* item = reinterpret_cast<Gdiplus::PropertyItem*>(buf.data());
+        if (bmp.GetPropertyItem(PropertyTagFrameDelay, propSize, item) ==
+                Gdiplus::Ok &&
+            item->value && item->length >= sizeof(std::uint32_t)) {
+          const auto count = item->length / sizeof(std::uint32_t);
+          const auto* vals = static_cast<const std::uint32_t*>(item->value);
+          const std::uint32_t v = vals[std::min<std::size_t>(fi, count - 1)];
+          delayMs = v == 0 ? 100u : std::clamp(v * 10u, 10u, 10000u);
+        }
+      }
+    }
+    Gdiplus::Rect rect(0, 0, int(fw), int(fh));
+    Gdiplus::BitmapData data{};
+    if (bmp.LockBits(&rect, Gdiplus::ImageLockModeRead,
+                     PixelFormat32bppPARGB, &data) != Gdiplus::Ok) {
+      return false;
+    }
+    std::vector<std::uint32_t> px(std::size_t(fw) * fh);
+    const auto* base = static_cast<const BYTE*>(data.Scan0);
+    const long stride = data.Stride;
+    auto rowAt = [&](UINT y) -> const BYTE* {
+      return stride >= 0 ? base + y * stride
+                         : base + (long(fh - 1 - y)) * stride;
+    };
+    for (UINT y = 0; y < fh; ++y) {
+      const BYTE* row = rowAt(y);
+      for (UINT x = 0; x < fw; ++x) {
+        const std::uint32_t bgra =
+            *reinterpret_cast<const std::uint32_t*>(row + x * 4);
+        std::uint32_t a = (bgra >> 24) & 255, r = (bgra >> 16) & 255,
+                      g = (bgra >> 8) & 255, b = bgra & 255;
+        if (a && a < 255) { // PARGB -> straight alpha
+          r = std::min(255u, r * 255 / a);
+          g = std::min(255u, g * 255 / a);
+          b = std::min(255u, b * 255 / a);
+        }
+        px[std::size_t(y) * fw + x] = (a << 24) | (r << 16) | (g << 8) | b;
+      }
+    }
+    bmp.UnlockBits(&data);
+    frames.push_back(std::move(px));
+    delays.push_back(delayMs);
+  }
+  if (frames.empty()) return false;
+  e.w = int(fw);
+  e.h = int(fh);
+  e.frames = std::move(frames);
+  e.delays = std::move(delays);
+  e.totalMs = 0;
+  e.decodedBytes = 0;
+  for (auto d : e.delays) e.totalMs += d;
+  for (const auto& fr : e.frames) e.decodedBytes += fr.size() * sizeof(std::uint32_t);
+  e.decoded = true;
+  emoticonDecodedBytes += e.decodedBytes;
+  return true;
+}
+void EvictEmoticonsOverBudget(const BubbleEmoticon* keep) {
+  while (emoticonDecodedBytes > kEmoticonBudgetBytes) {
+    BubbleEmoticon* victim = nullptr;
+    for (auto& kv : bubbleEmoticons) {
+      BubbleEmoticon& cand = kv.second;
+      if (!cand.decoded || &cand == keep) continue;
+      if (!victim || cand.lastUse < victim->lastUse) victim = &cand;
+    }
+    if (!victim) break;
+    for (auto& te : victim->texes)
+      if (te.tex) { te.tex->Release(); te.tex = nullptr; te.device = nullptr; }
+    victim->texes.clear();
+    victim->frames.clear();
+    victim->frames.shrink_to_fit();
+    victim->delays.clear();
+    emoticonDecodedBytes -= victim->decodedBytes;
+    victim->decodedBytes = 0;
+    victim->decoded = false;
+    victim->totalMs = 0;
+  }
+}
 const BubbleEmoticon* FindBubbleEmoticon(const std::string& key) {
   EnsureEmoticonsLoaded();
   const auto it = bubbleEmoticons.find(key);
-  return it == bubbleEmoticons.end() ? nullptr : &it->second;
+  if (it == bubbleEmoticons.end()) return nullptr;
+  BubbleEmoticon& e = it->second;
+  if (!e.decoded && !e.decodeFailed) {
+    if (DecodeBubbleEmoticon(e)) EvictEmoticonsOverBudget(&e);
+    else e.decodeFailed = true;
+  }
+  if (!e.decoded) return nullptr;
+  e.lastUse = GetTickCount64();
+  return &e;
 }
 float BubbleFontHeightPx(int font, float scale) {
   return (font == 2 ? 24.f : font == 1 ? 16.f : 13.f) * scale;
@@ -4873,9 +4924,8 @@ void DrawChatBubbles(void* render, const D3DVIEWPORT8& view) {
           drewImage = true;
         }
         if (tok.emoticon && !drewImage) {
-          const auto eit = bubbleEmoticons.find(tok.body);
-          if (eit != bubbleEmoticons.end()) {
-            BubbleEmoticon& emo = eit->second;
+          if (const BubbleEmoticon* emoPtr = FindBubbleEmoticon(tok.body)) {
+            BubbleEmoticon& emo = const_cast<BubbleEmoticon&>(*emoPtr);
             const float eh = BubbleEmoticonHeight(bf, bs);
             const float iy = ly + std::max(0.f, (lh - eh) / 2.f);
             const int frame = BubbleEmoticonFrame(emo, now);
