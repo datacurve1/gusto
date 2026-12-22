@@ -9515,7 +9515,13 @@ void __fastcall TellAddOutputTextHook(void* wnd,int unused,ZealCxStrView msg,sho
     }
   }
   { static std::ofstream dlog(SpellGameDirectory()/L"gusto-telllog.txt", std::ios::app);
-    if(dlog&&(ch==257||ch==308)){ dlog<<"TELLROUTE ch="<<ch<<" wnd="<<(wnd?"y":"n")<<" useWnd="<<(useWnd?"y":"n")<<" text=["<<text.substr(0,80)<<"]\n"; dlog.flush(); } } // TEMP-DIAG6
+    if(dlog&&(ch==257||ch==308)){
+      dlog<<"TELLROUTE ch="<<ch<<" wnd="<<(wnd?"y":"n")<<" useWnd="<<(useWnd?"y":"n")<<" text=["<<text.substr(0,80)<<"]\n";
+      void* dmgr=TellChatManager(); const int dmax=TellMaxWindows(dmgr);
+      dlog<<"TELLMGR mgr="<<(dmgr?"y":"n")<<" max="<<dmax<<"\n";
+      for(int i=0;i<dmax&&i<12;++i){ void* dw=TellWndAt(dmgr,i); if(!dw)continue;
+        dlog<<"TELLWIN i="<<i<<" at="<<dw<<" title=["<<TellWndTitle(dw).substr(0,60)<<"] isTell="<<(TellIsTellWindow(dw)?"y":"n")<<"\n"; }
+      dlog.flush(); } } // TEMP-DIAG7
   if(text.empty())return; // suppressed (Zeal bails when callbacks empty the message)
   if(!useWnd){
     void* mgr=TellChatManager();
