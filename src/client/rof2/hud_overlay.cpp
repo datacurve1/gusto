@@ -7933,6 +7933,27 @@ void DrawHudQuarmOverlayPass(IDirect3DDevice8* device) {
   DrawHudOverlay(device, device);
   canvas.Flush();
   device->ApplyStateBlock(saved);
+  { // Redraw EQ cursor sprite on top of Gusto (game-pass draw is underneath
+    // our overlay). After the state restore the device matches the context
+    // the game's own draw-cursor call expects.
+    const bool panHiding2 = camLmouseTime &&
+        (GetTickCount64() - camLmouseTime > unsigned(std::max(0, cfg.panDelay)));
+    if (!ExpandedMapSuppressesCursor() && !panHiding2) {
+      BYTE rlook = 0;
+      int gstate = 0;
+      void* wmgr = nullptr;
+      if (const auto a = VA(0x7985ea, 1)) Read(reinterpret_cast<void*>(a), 0, rlook);
+      if (const auto a = VA(0x63b918, 4)) Read(reinterpret_cast<void*>(a), 0, gstate);
+      if (const auto a = VA(0x809db4, sizeof(void*))) Read(reinterpret_cast<void*>(a), 0, wmgr);
+      if (!rlook && gstate != 3 && wmgr) {
+        using DrawCursorFn = void(__thiscall*)(void*);
+        static DrawCursorFn drawCursor = nullptr;
+        static bool tried = false;
+        if (!tried) { tried = true; drawCursor = reinterpret_cast<DrawCursorFn>(VA(0x59e320, 5)); }
+        if (drawCursor) drawCursor(wmgr);
+      }
+    }
+  }
   device->EndScene();
 }
 void HudOnDeviceReset() {
@@ -10347,29 +10368,15 @@ void DrawHudOverlay(IDirect3DDevice8 *device, void *render) {
   if (menu)
     DrawMenu(viewport);
   // EQ sprite is the cursor. The game draws it before our overlay pass (so
-  // Gusto elements would cover it); also redraw it after our flush via the
-  // manager's draw-cursor (0x59e320) so it sits on top where that call works
-  // (windowed). In fullscreen the manual call is a no-op under the wrapper,
-  // leaving the game-pass draw visible. Both draws share the same gates.
+  // Gusto elements would cover it); DrawHudQuarmOverlayPass also redraws it
+  // after the state-block restore via the manager's draw-cursor (0x59e320).
+  // Both draws share the same visibility gates.
   const bool panHiding = camLmouseTime &&
       (GetTickCount64() - camLmouseTime > unsigned(std::max(0, cfg.panDelay)));
   ZealSetInternalCursorEnable(!ExpandedMapSuppressesCursor() && !panHiding);
   canvas.Flush();
-  if (!ExpandedMapSuppressesCursor() && !panHiding) {
-    BYTE rlook = 0;
-    int gstate = 0;
-    void* wmgr = nullptr;
-    if (const auto a = VA(0x7985ea, 1)) Read(reinterpret_cast<void*>(a), 0, rlook);
-    if (const auto a = VA(0x63b918, 4)) Read(reinterpret_cast<void*>(a), 0, gstate);
-    if (const auto a = VA(0x809db4, sizeof(void*))) Read(reinterpret_cast<void*>(a), 0, wmgr);
-    if (!rlook && gstate != 3 && wmgr) {
-      using DrawCursorFn = void(__thiscall*)(void*);
-      static DrawCursorFn drawCursor = nullptr;
-      static bool tried = false;
-      if (!tried) { tried = true; drawCursor = reinterpret_cast<DrawCursorFn>(VA(0x59e320, 5)); }
-      if (drawCursor) drawCursor(wmgr);
-    }
-  }
+  // Manual sprite redraw happens in DrawHudQuarmOverlayPass after the
+  // state-block restore (device state matches the game's draw context).
 }
 void RemoveHudSpawn(std::uint32_t id,void* object) {
   if (!id) return;
