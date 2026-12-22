@@ -9514,6 +9514,8 @@ void __fastcall TellAddOutputTextHook(void* wnd,int unused,ZealCxStrView msg,sho
       }
     }
   }
+  { static std::ofstream dlog(SpellGameDirectory()/L"gusto-telllog.txt", std::ios::app);
+    if(dlog&&(ch==257||ch==308)){ dlog<<"TELLROUTE ch="<<ch<<" wnd="<<(wnd?"y":"n")<<" useWnd="<<(useWnd?"y":"n")<<" text=["<<text.substr(0,80)<<"]\n"; dlog.flush(); } } // TEMP-DIAG6
   if(text.empty())return; // suppressed (Zeal bails when callbacks empty the message)
   if(!useWnd){
     void* mgr=TellChatManager();
@@ -9523,6 +9525,11 @@ void __fastcall TellAddOutputTextHook(void* wnd,int unused,ZealCxStrView msg,sho
   { static std::ofstream dlog(SpellGameDirectory()/L"gusto-telllog.txt", std::ios::app);
     if(dlog){ const std::string back=TellCxCast(&out); dlog<<"ch="<<ch<<" useWnd="<<(useWnd?"y":"n")<<" orig="<<(originalAddOutputText?"y":"n")<<" outdata="<<(out.data?"y":"n")<<" back="<<back.substr(0,60)<<" text="<<text.substr(0,60)<<"\n"; dlog.flush(); } } // TEMP-DIAG
   if(originalAddOutputText)originalAddOutputText(useWnd,unused,out,ch);
+  { static std::ofstream dlog(SpellGameDirectory()/L"gusto-telllog.txt", std::ios::app);
+    if(dlog&&(ch==257||ch==308)){
+      void* outEdit=nullptr; std::string outText;
+      if(useWnd&&Read(useWnd,0x13c,outEdit)&&outEdit)outText=ZealEditText(outEdit);
+      dlog<<"TELLPRINT ch="<<ch<<" outEdit="<<(outEdit?"y":"n")<<" outLen="<<outText.size()<<" outTail=["<<outText.substr(outText.size()>80?outText.size()-80:0) <<"]\n"; dlog.flush(); } } // TEMP-DIAG6
   TellCxFree(&out);
 }
 using TellDeactivateFn=void(__fastcall*)(void*,int);
