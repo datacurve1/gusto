@@ -9518,7 +9518,9 @@ void __fastcall TellAddOutputTextHook(void* wnd,int unused,ZealCxStrView msg,sho
     if(dlog&&(ch==257||ch==308)){
       dlog<<"TELLROUTE ch="<<ch<<" wnd="<<(wnd?"y":"n")<<" useWnd="<<(useWnd?"y":"n")<<" text=["<<text.substr(0,80)<<"]\n";
       void* dmgr=TellChatManager(); const int dmax=TellMaxWindows(dmgr);
-      dlog<<"TELLMGR mgr="<<(dmgr?"y":"n")<<" max="<<dmax<<"\n";
+      dlog<<"TELLMGR mgr="<<dmgr<<" max="<<dmax<<"\n";
+      if(dmgr){ for(int off=0;off<0x90;off+=4){ void* v=nullptr; Read(dmgr,std::size_t(off),v);
+          dlog<<"TELLRAW +0x"<<std::hex<<off<<std::dec<<"="<<v<<"\n"; } }
       for(int i=0;i<dmax&&i<12;++i){ void* dw=TellWndAt(dmgr,i); if(!dw)continue;
         dlog<<"TELLWIN i="<<i<<" at="<<dw<<" title=["<<TellWndTitle(dw).substr(0,60)<<"] isTell="<<(TellIsTellWindow(dw)?"y":"n")<<"\n"; }
       dlog.flush(); } } // TEMP-DIAG7
