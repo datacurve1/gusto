@@ -9313,9 +9313,12 @@ void* TellActiveWnd(void* mgr){
   if(idx<0||idx>=maxW)return nullptr;
   return TellWndAt(mgr,idx);
 }
+std::string TellCxCast(ZealCxStrView* s); // fwd: CXSTR CastToCharPtr (0x577e80)
 std::string TellCxTextFrom(void* obj,std::size_t off){
-  void* rep=nullptr; if(!obj||!Read(obj,off,rep)||!rep)return {};
-  char buf[1024]{}; Read(rep,0x10,buf); buf[1023]=0; return buf;
+  // CXSTR fields must go through CastToCharPtr (0x577e80): rep data offset /
+  // encoding varies and a raw rep+0x10 read returns garbage for window titles.
+  if(!obj)return {};
+  return TellCxCast(reinterpret_cast<ZealCxStrView*>(reinterpret_cast<char*>(obj)+off));
 }
 std::string TellWndTitle(void* wnd){ return TellCxTextFrom(wnd,0x60); }
 bool TellIsTellWindow(void* wnd){
@@ -9514,30 +9517,13 @@ void __fastcall TellAddOutputTextHook(void* wnd,int unused,ZealCxStrView msg,sho
       }
     }
   }
-  { static std::ofstream dlog(SpellGameDirectory()/L"gusto-telllog.txt", std::ios::app);
-    if(dlog&&(ch==257||ch==308)){
-      dlog<<"TELLROUTE ch="<<ch<<" wnd="<<(wnd?"y":"n")<<" useWnd="<<(useWnd?"y":"n")<<" text=["<<text.substr(0,80)<<"]\n";
-      void* dmgr=TellChatManager(); const int dmax=TellMaxWindows(dmgr);
-      dlog<<"TELLMGR mgr="<<dmgr<<" max="<<dmax<<"\n";
-      if(dmgr){ for(int off=0;off<0x90;off+=4){ void* v=nullptr; Read(dmgr,std::size_t(off),v);
-          dlog<<"TELLRAW +0x"<<std::hex<<off<<std::dec<<"="<<v<<"\n"; } }
-      for(int i=0;i<dmax&&i<12;++i){ void* dw=TellWndAt(dmgr,i); if(!dw)continue;
-        dlog<<"TELLWIN i="<<i<<" at="<<dw<<" title=["<<TellWndTitle(dw).substr(0,60)<<"] isTell="<<(TellIsTellWindow(dw)?"y":"n")<<"\n"; }
-      dlog.flush(); } } // TEMP-DIAG7
   if(text.empty())return; // suppressed (Zeal bails when callbacks empty the message)
   if(!useWnd){
     void* mgr=TellChatManager();
     if(mgr)useWnd=TellWndAt(mgr,0);
   }
   ZealCxStrView out{}; TellCxCtor(&out,text.c_str());
-  { static std::ofstream dlog(SpellGameDirectory()/L"gusto-telllog.txt", std::ios::app);
-    if(dlog){ const std::string back=TellCxCast(&out); dlog<<"ch="<<ch<<" useWnd="<<(useWnd?"y":"n")<<" orig="<<(originalAddOutputText?"y":"n")<<" outdata="<<(out.data?"y":"n")<<" back="<<back.substr(0,60)<<" text="<<text.substr(0,60)<<"\n"; dlog.flush(); } } // TEMP-DIAG
   if(originalAddOutputText)originalAddOutputText(useWnd,unused,out,ch);
-  { static std::ofstream dlog(SpellGameDirectory()/L"gusto-telllog.txt", std::ios::app);
-    if(dlog&&(ch==257||ch==308)){
-      void* outEdit=nullptr; std::string outText;
-      if(useWnd&&Read(useWnd,0x13c,outEdit)&&outEdit)outText=ZealEditText(outEdit);
-      dlog<<"TELLPRINT ch="<<ch<<" outEdit="<<(outEdit?"y":"n")<<" outLen="<<outText.size()<<" outTail=["<<outText.substr(outText.size()>80?outText.size()-80:0) <<"]\n"; dlog.flush(); } } // TEMP-DIAG6
   TellCxFree(&out);
 }
 using TellDeactivateFn=void(__fastcall*)(void*,int);
