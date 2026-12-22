@@ -10346,13 +10346,28 @@ void DrawHudOverlay(IDirect3DDevice8 *device, void *render) {
     DrawAdvChatWindow(viewport);
   if (menu)
     DrawMenu(viewport);
-  { // EQ sprite is the cursor (native poll); hide it only over the bare
-    // expanded map and during ZealCam left-pan (which hides it itself).
-    const bool panHiding = camLmouseTime &&
-        (GetTickCount64() - camLmouseTime > unsigned(std::max(0, cfg.panDelay)));
-    ZealSetInternalCursorEnable(!ExpandedMapSuppressesCursor() && !panHiding);
-  }
+  // EQ sprite is the cursor, but the game draws it before our overlay pass,
+  // so Gusto elements would cover it. Suppress the in-pass draw (jump patch)
+  // and call the manager's draw-cursor (0x59e320) after our flush instead.
+  const bool panHiding = camLmouseTime &&
+      (GetTickCount64() - camLmouseTime > unsigned(std::max(0, cfg.panDelay)));
+  ZealSetInternalCursorEnable(false);
   canvas.Flush();
+  if (!ExpandedMapSuppressesCursor() && !panHiding) {
+    BYTE rlook = 0;
+    int gstate = 0;
+    void* wmgr = nullptr;
+    if (const auto a = VA(0x7985ea, 1)) Read(reinterpret_cast<void*>(a), 0, rlook);
+    if (const auto a = VA(0x63b918, 4)) Read(reinterpret_cast<void*>(a), 0, gstate);
+    if (const auto a = VA(0x809db4, sizeof(void*))) Read(reinterpret_cast<void*>(a), 0, wmgr);
+    if (!rlook && gstate != 3 && wmgr) {
+      using DrawCursorFn = void(__thiscall*)(void*);
+      static DrawCursorFn drawCursor = nullptr;
+      static bool tried = false;
+      if (!tried) { tried = true; drawCursor = reinterpret_cast<DrawCursorFn>(VA(0x59e320, 5)); }
+      if (drawCursor) drawCursor(wmgr);
+    }
+  }
 }
 void RemoveHudSpawn(std::uint32_t id,void* object) {
   if (!id) return;
@@ -10364,6 +10379,7 @@ void RemoveHudSpawn(std::uint32_t id,void* object) {
   std::erase_if(effects,[&](const auto& e){ return e.target==id; });
 }
 void ResetHudState() {
+  ZealSetInternalCursorEnable(true); // let the game draw the cursor outside gameplay
   ShutdownPipes();
   TellCleanUI();
   Guard guard;
