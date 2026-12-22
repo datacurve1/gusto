@@ -184,6 +184,22 @@ void ScalePointToHudSpace(POINT& pt) {
   pt.x = LONG(pt.x * hudViewW / float(cr.right));
   pt.y = LONG(pt.y * hudViewH / float(cr.bottom));
 }
+int hudPollX = 0, hudPollY = 0; // freshest EQ poll accumulators (viewport space)
+ULONGLONG hudPollTick = 0;     // tick of last completed poll snapshot; stale while poll suppressed (Gusto owns mouse)
+bool PollMousePoint(POINT& out) {
+  if (!hudPollTick || GetTickCount64() - hudPollTick >= 100) return false;
+  if (hudPollX < -64 || hudPollY < -64 || hudPollX > 32766 || hudPollY > 32766) return false;
+  out = {hudPollX, hudPollY};
+  return true;
+}
+void CurrentHudMousePoint(POINT& out) {
+  // Primary: EQ's own poll position (already viewport space, any resolution).
+  // Fallback: Win32 cursor scaled client->viewport (poll is suppressed while
+  // Gusto owns the mouse, so its sample goes stale).
+  if (PollMousePoint(out)) return;
+  GetCursorPos(&out);
+  if (window) { ScreenToClient(window, &out); ScalePointToHudSpace(out); }
+}
 WNDPROC previousWndProc = nullptr;
 std::filesystem::path settingsPath;
 std::string zoneName, mapZone, lastError;
@@ -1869,7 +1885,7 @@ LRESULT CALLBACK HudWndProc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp) {
     return previous ? CallWindowProcW(previous, hwnd, message, wp, lp)
                     : DefWindowProcW(hwnd, message, wp, lp);
   }
-  bool consumed = false, arrowCursor = false;
+  bool consumed = false;
   int capture = 0;
   if (InGame()) {
     Guard guard;
@@ -1884,9 +1900,7 @@ LRESULT CALLBACK HudWndProc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp) {
         message == WM_RBUTTONDBLCLK || message == WM_MBUTTONDOWN ||
         message == WM_MBUTTONUP || message == WM_MBUTTONDBLCLK;
     if (needsPoint) {
-      GetCursorPos(&p);
-      ScreenToClient(hwnd, &p);
-      ScalePointToHudSpace(p);
+      CurrentHudMousePoint(p);
       mouse = p;
     }
     float x = needsPoint ? float(p.x) : 0, y = needsPoint ? float(p.y) : 0;
@@ -1895,10 +1909,7 @@ LRESULT CALLBACK HudWndProc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp) {
     if (message == WM_LBUTTONDOWN && advChatFocus && cfg.advChat &&
         advChatBounds.w > 0 && !Inside(x, y, advChatBounds))
       AdvSetFocus(false);
-    if (message == WM_SETCURSOR && LOWORD(lp)==HTCLIENT && OwnedPoint(x,y) && !ExpandedMapSuppressesCursor()) {
-      arrowCursor=true;
-      consumed=true;
-    } else if (message == WM_MOUSEWHEEL) {
+    if (message == WM_MOUSEWHEEL) {
       if (OwnedPoint(x, y)) {
         wheelMessageTick = GetTickCount64();
         const int delta = GET_WHEEL_DELTA_WPARAM(wp);
@@ -2266,14 +2277,6 @@ LRESULT CALLBACK HudWndProc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp) {
     SetCapture(hwnd);
   else if (capture < 0 && GetCapture() == hwnd)
     ReleaseCapture();
-  if (arrowCursor) {
-    // Bring the real desktop cursor forward: EQ/DXVK blank the Win32 cursor
-    // in fullscreen (the client draws its own sprite from the mouse poll we
-    // suppress while Gusto owns the mouse), so re-assert the arrow here.
-    SetCursor(LoadCursorW(nullptr,MAKEINTRESOURCEW(32512)));
-    ShowCursor(TRUE);
-    return TRUE;
-  }
   if (consumed)
     return 0;
   return previousWndProc
@@ -5202,7 +5205,7 @@ bool OwnNativeMouse() {
   // release also restores the cursor hidden by the native mouse-down routine.
   if (worldLeftHeld || worldRightHeld) return false;
   if (!window || !InGame() || GetForegroundWindow()!=window) return false;
-  POINT point{}; GetCursorPos(&point); ScreenToClient(window,&point); ScalePointToHudSpace(point);
+  POINT point{}; CurrentHudMousePoint(point);
   Guard guard;
   return OwnedPoint(float(point.x),float(point.y)) || ownedLeft || ownedRight || dragging ||
     (cfg.advChat && advChatFocus) ||
@@ -5577,8 +5580,7 @@ void __cdecl WheelHook(int delta) {
   if (InGame()) {
     Guard guard;
     POINT p{};
-    GetCursorPos(&p);
-    if (window) { ScreenToClient(window, &p); ScalePointToHudSpace(p); }
+    CurrentHudMousePoint(p);
     if (delta && MapHit(float(p.x), float(p.y))) {
       if (GetTickCount64() - wheelMessageTick > 100) {
         cfg.zoom = std::clamp(cfg.zoom + (delta > 0 ? -1 : 1), 0, 4);
@@ -7576,6 +7578,11 @@ bool HudAssistOutgoing(unsigned opcode,const char* buffer,unsigned len){
 void __cdecl QuarmProcessMouseHook() {
   if (OwnNativeMouse()) return; // skip the poll: no camera/mouse processing this frame
   if (originalProcessMouse) originalProcessMouse();
+  // Snapshot EQ poll accumulators (viewport space) as the primary mouse source.
+  std::int32_t ax = 0, ay = 0;
+  const auto px = VA(0x8092e8, 4); if (px) Read(reinterpret_cast<void*>(px), 0, ax);
+  const auto py = VA(0x8092ec, 4); if (py) Read(reinterpret_cast<void*>(py), 0, ay);
+  hudPollX = ax; hudPollY = ay; hudPollTick = GetTickCount64();
 }
 bool InstallHudHooks(HMODULE module, const ValidatedClient &validation) {
   if (initialized)
@@ -10297,9 +10304,17 @@ void DrawHudOverlay(IDirect3DDevice8 *device, void *render) {
     }
   }
   if (window) {
-    GetCursorPos(&mouse);
-    ScreenToClient(window, &mouse);
-    ScalePointToHudSpace(mouse);
+    CurrentHudMousePoint(mouse);
+    if (GetTickCount64() - hudPollTick >= 100) {
+      // Poll suppressed (Gusto owns mouse): keep EQ's cursor sprite at the
+      // real cursor by writing the client-pair globals the sprite draws from.
+      const auto ax = VA(0x798580, 2), ay = VA(0x798582, 2);
+      SIZE_T written = 0;
+      const std::int16_t sx = std::int16_t(std::clamp(int(mouse.x), 0, 32767));
+      const std::int16_t sy = std::int16_t(std::clamp(int(mouse.y), 0, 32767));
+      if (ax) WriteProcessMemory(GetCurrentProcess(), reinterpret_cast<void*>(ax), &sx, 2, &written);
+      if (ay) WriteProcessMemory(GetCurrentProcess(), reinterpret_cast<void*>(ay), &sy, 2, &written);
+    }
   }
   if (!cfg.minimap && !menu && !fullMap && !mapGesture.preview &&
       !cfg.floating && !cfg.hpBars && !cfg.manaBars && !cfg.staminaBars &&
@@ -10331,9 +10346,11 @@ void DrawHudOverlay(IDirect3DDevice8 *device, void *render) {
     DrawAdvChatWindow(viewport);
   if (menu)
     DrawMenu(viewport);
-  if ((menu || fullMap || OwnedPoint(float(mouse.x), float(mouse.y))) && !ExpandedMapSuppressesCursor()) { // keep the real desktop cursor visible in fullscreen over Gusto elements (except bare expanded map)
-    SetCursor(LoadCursorW(nullptr,MAKEINTRESOURCEW(32512)));
-    ShowCursor(TRUE);
+  { // EQ sprite is the cursor (native poll); hide it only over the bare
+    // expanded map and during ZealCam left-pan (which hides it itself).
+    const bool panHiding = camLmouseTime &&
+        (GetTickCount64() - camLmouseTime > unsigned(std::max(0, cfg.panDelay)));
+    ZealSetInternalCursorEnable(!ExpandedMapSuppressesCursor() && !panHiding);
   }
   canvas.Flush();
 }
