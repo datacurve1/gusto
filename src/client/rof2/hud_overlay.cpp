@@ -8174,6 +8174,29 @@ void EnsureCrosstalkWorker() {
   g_xtWorkerActive = true;
   g_xtWorkerKey = key;
 }
+void* TellFindWnd(const std::string& name);
+void* TellCreateWindow(const std::string& name);
+void TellRestoreState(void* wnd);
+void TellPrintToWnd(void* wnd, short color, const std::string& text);
+void TellUpdateRecent(const std::string& name);
+extern std::unordered_map<std::string, std::vector<std::pair<short, std::string>>> tellCache;
+void RecordXtellReplyTarget(const std::string& srvColonName) {
+  // Mirror the game's reply-to slot so /reply and the reply key (R) target
+  // this cross-server correspondent; submissions go through the
+  // /tell <server>:<name> interception in HandleHudCommand.
+  RecordTell(srvColonName);
+  std::int32_t lastIdx = 0;
+  const auto ia = VA(0x7cf0dc, 4);
+  if (!ia || !Read(reinterpret_cast<void*>(ia), 0, lastIdx)) return;
+  if (lastIdx < 0 || lastIdx >= 31) lastIdx = 0;
+  const auto ra = VA(0x7ce45c + std::size_t(lastIdx) * 0x40, 64);
+  if (!ra) return;
+  char buf[64]{};
+  const std::string clipped = srvColonName.substr(0, 63);
+  std::memcpy(buf, clipped.data(), clipped.size());
+  SIZE_T written = 0;
+  WriteProcessMemory(GetCurrentProcess(), reinterpret_cast<void*>(ra), buf, 64, &written);
+}
 void DrainCrosstalk() {
   EnsureCrosstalkWorker();
   std::string line;
@@ -8210,9 +8233,20 @@ void DrainCrosstalk() {
       if (addressed && !fromSelf) {
         const std::string srvDisp = CrosstalkServerAlias(srv);
         const std::string displayName = srvDisp.empty() ? name : srvDisp + ":" + name;
-        PushAdvChatLine(HudTimestampedText((displayName + " tells you, '" + pmsg + "'").c_str()),
-                        AdvTell, AdvPlayerChatColor(257));
+        const std::string lineText = HudTimestampedText((displayName + " tells you, '" + pmsg + "'").c_str());
+        PushAdvChatLine(lineText, AdvTell, AdvPlayerChatColor(257), displayName);
+        RecordXtellReplyTarget(displayName);
         { Guard guard; if (cfg.tellSound) PlayTellSound(); }
+        bool twOn = false, hist = false;
+        { Guard guard; twOn = cfg.tellWindowsEnabled; hist = cfg.tellWindowsHistory; }
+        if (twOn) {
+          TellUpdateRecent(name);
+          void* tw = TellFindWnd(name);
+          if (!tw) tw = TellCreateWindow(name);
+          else TellRestoreState(tw);
+          if (tw) TellPrintToWnd(tw, 257, lineText);
+          if (hist) tellCache[name].push_back({257, lineText});
+        }
       }
       continue;
     }
@@ -8262,8 +8296,10 @@ bool CrosstalkTryServerTell(const char* text, std::string& reply) {
   const std::string srv = CrosstalkServerShortName();
   CrosstalkSendLine("XT1 MSG " + (srv.empty() ? std::string("-") : CrosstalkToken(srv)) +
                     " " + CrosstalkToken(name) + " @" + CrosstalkToken(toSrv) + ":" + CrosstalkToken(toName) + " " + msg);
-  PushAdvChatLine(HudTimestampedText(("You tell " + CrosstalkServerAlias(toSrv) + ":" + toName + ", '" + msg + "'").c_str()),
-                  AdvTell, AdvPlayerChatColor(308));
+  const std::string echoName = CrosstalkServerAlias(toSrv) + ":" + toName;
+  PushAdvChatLine(HudTimestampedText(("You tell " + echoName + ", '" + msg + "'").c_str()),
+                  AdvTell, AdvPlayerChatColor(308), echoName);
+  RecordXtellReplyTarget(echoName);
   return true;
 }
 bool HandleCrosstalkCommand(const char* text, std::string& reply) {
@@ -8307,8 +8343,10 @@ bool HandleCrosstalkCommand(const char* text, std::string& reply) {
         const std::string toSrv = tgt.substr(0, colon2), toName = tgt.substr(colon2 + 1);
         CrosstalkSendLine("XT1 MSG " + (srv2.empty() ? std::string("-") : CrosstalkToken(srv2)) +
                           " " + CrosstalkToken(name) + " @" + CrosstalkToken(toSrv) + ":" + CrosstalkToken(toName) + " " + pmsg);
-        PushAdvChatLine(HudTimestampedText(("You tell " + CrosstalkServerAlias(toSrv) + ":" + toName + ", '" + pmsg + "'").c_str()),
-                        AdvTell, AdvPlayerChatColor(308));
+        const std::string echoName2 = CrosstalkServerAlias(toSrv) + ":" + toName;
+        PushAdvChatLine(HudTimestampedText(("You tell " + echoName2 + ", '" + pmsg + "'").c_str()),
+                        AdvTell, AdvPlayerChatColor(308), echoName2);
+        RecordXtellReplyTarget(echoName2);
         return true;
       }
     }
@@ -9150,7 +9188,7 @@ void DrawAdvChatWindow(const D3DVIEWPORT8& view) {
           else if (tok.link) { tc = 0xffff7dffu; kind = 1; }
           else if (AdvIsSoundToken(tokenBody) || (tok.emoticon && AdvIsSndPrefixToken("snd:" + tokenBody))) { tc = 0xff7cff7cu; kind = 4; }
           else if (AdvIsUrlToken(tokenBody)) { tc = 0xff6ec3ffu; kind = 3; }
-          if (xtNamePending && tok.text == dl.xtName) { tc = 0xffffff00u; kind = 0; xtNamePending = false; } // Crosstalk SRV:Name in yellow, not clickable
+          if (xtNamePending && (tok.text == dl.xtName || tok.text == dl.xtName + ",")) { tc = 0xffffff00u; kind = 0; xtNamePending = false; } // Crosstalk SRV:Name in yellow, not clickable
           const float ty = ly + std::max(0.f, (lh - fontH) / 2.f);
           float textX = tx;
           if (kind == 4) { // clickable play button, sized like adv-window emoticons
