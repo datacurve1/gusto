@@ -8198,8 +8198,6 @@ void RecordXtellReplyTarget(const std::string& srvColonName) {
   SIZE_T written = 0;
   WriteProcessMemory(GetCurrentProcess(), reinterpret_cast<void*>(ra), buf, 64, &written);
 }
-std::set<std::string> xtellProbeCapableSrvs; // norm srvs whose clients answered a %% probe with ALIVE
-std::set<std::string> xtellProbedSrvs;       // norm srvs already discovery-probed this session
 std::map<std::string, ULONGLONG> xtellProbeDeadlines; // normSrv|lowername -> tick deadline
 std::map<std::string, std::string> xtellProbeDisplay;   // key -> "Srv:Name" display form
 std::string XtellProbeKey(const std::string& srv, const std::string& name) {
@@ -8210,14 +8208,10 @@ void CrosstalkQueueProbe(const std::string& toSrv, const std::string& toName) {
   const std::string ownName = CrosstalkOwnName();
   if (CrosstalkNormSrv(toSrv) == CrosstalkNormSrv(ownSrv) &&
       hud::LowerAscii(toName) == hud::LowerAscii(ownName)) return; // self: no probe
-  const std::string normSrv = CrosstalkNormSrv(toSrv);
-  const bool capable = xtellProbeCapableSrvs.count(normSrv) != 0;
-  if (!capable && xtellProbedSrvs.count(normSrv)) return; // old clients: one discovery probe per server per session
-  xtellProbedSrvs.insert(normSrv);
   CrosstalkSendLine("XT1 MSG " + (ownSrv.empty() ? std::string("-") : CrosstalkToken(ownSrv)) +
                     " " + CrosstalkToken(ownName) + " %%" + CrosstalkToken(toSrv) + ":" + CrosstalkToken(toName));
   const std::string key = XtellProbeKey(toSrv, toName);
-  xtellProbeDeadlines[key] = GetTickCount64() + 1000;
+  xtellProbeDeadlines[key] = GetTickCount64() + 3000;
   xtellProbeDisplay[key] = CrosstalkServerAlias(toSrv) + ":" + toName;
 }
 void DrainCrosstalk() {
@@ -8249,17 +8243,23 @@ void DrainCrosstalk() {
         const std::string ownName = CrosstalkOwnName();
         const bool addressed = CrosstalkNormSrv(toSrv) == CrosstalkNormSrv(ownSrv) &&
                                hud::LowerAscii(toName) == hud::LowerAscii(ownName);
-          if (addressed) {
-          if (pbody.rfind("ALIVE", 0) == 0) {
-            xtellProbeCapableSrvs.insert(CrosstalkNormSrv(srv));
+        if (addressed) {
+          const bool isAliveReply = pbody.rfind("ALIVE", 0) == 0 || pbody.rfind("is alive", 0) == 0;
+          if (isAliveReply) {
             xtellProbeDeadlines.erase(XtellProbeKey(srv, name));
             xtellProbeDisplay.erase(XtellProbeKey(srv, name));
+            const std::string disp = CrosstalkServerAlias(srv).empty() ? name : CrosstalkServerAlias(srv) + ":" + name;
+            PushAdvChatLine(HudTimestampedText(("%%" + disp + " is alive").c_str()),
+                            AdvEmote, AdvPlayerChatColor(263), "%%" + disp);
           } else {
             const bool fromSelf = CrosstalkNormSrv(srv) == CrosstalkNormSrv(ownSrv) &&
                                   hud::LowerAscii(name) == hud::LowerAscii(ownName);
             if (!fromSelf) {
               CrosstalkSendLine("XT1 MSG " + (ownSrv.empty() ? std::string("-") : CrosstalkToken(ownSrv)) +
-                                " " + CrosstalkToken(ownName) + " %%" + CrosstalkToken(srv) + ":" + CrosstalkToken(name) + " ALIVE");
+                                " " + CrosstalkToken(ownName) + " %%" + CrosstalkToken(srv) + ":" + CrosstalkToken(name) + " is alive");
+              const std::string ownDisp = CrosstalkServerAlias(ownSrv).empty() ? ownName : CrosstalkServerAlias(ownSrv) + ":" + ownName;
+              PushAdvChatLine(HudTimestampedText(("%%" + ownDisp + " is alive").c_str()),
+                              AdvEmote, AdvPlayerChatColor(263), "%%" + ownDisp);
             }
           }
         }
@@ -8311,17 +8311,17 @@ void DrainCrosstalk() {
     }
     PushCrosstalkLine(srv, name, text);
   }
-  { // Offline notes for xtells whose probe got no ALIVE reply in 1s.
+  { // Offline notes for xtells whose probe got no ALIVE reply in 3s.
     const auto now = GetTickCount64();
     for (auto it = xtellProbeDeadlines.begin(); it != xtellProbeDeadlines.end();) {
       if (now < it->second) { ++it; continue; }
       const auto dit = xtellProbeDisplay.find(it->first);
       const std::string disp = dit != xtellProbeDisplay.end() ? dit->second : std::string();
       if (dit != xtellProbeDisplay.end()) xtellProbeDisplay.erase(dit);
-      const std::string keySrv = it->first.substr(0, it->first.find('|'));
       it = xtellProbeDeadlines.erase(it);
-      if (!disp.empty() && xtellProbeCapableSrvs.count(keySrv))
-        PushAdvChatLine(HudTimestampedText((disp + " appears to be offline.").c_str()), AdvTell, 273, disp);
+      if (!disp.empty())
+        PushAdvChatLine(HudTimestampedText(("%%" + disp + " appears to be offline").c_str()),
+                        AdvEmote, AdvPlayerChatColor(263), "%%" + disp);
     }
   }
 }
