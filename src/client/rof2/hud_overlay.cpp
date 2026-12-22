@@ -10308,11 +10308,32 @@ void ShutdownHudOverlay() {
 }
 std::string NormName(std::string_view s);
 bool ConsentEligible(const std::string& name);
+bool AdvParseChannelTellNumber(const char* text,int& numOut){
+  if(!text)return false;
+  const std::string low=hud::LowerAscii(text);
+  std::size_t pos=low.find(" tells ");
+  std::size_t skip=7;
+  if(pos==std::string::npos){ pos=low.find(" tell "); skip=6; }
+  if(pos==std::string::npos)return false;
+  std::size_t i=pos+skip;
+  std::size_t j=i;
+  while(j<low.size()&&std::isalpha(static_cast<unsigned char>(low[j])))++j;
+  if(j==i||j>=low.size()||low[j]!=':')return false;
+  ++j;
+  if(j>=low.size()||!std::isdigit(static_cast<unsigned char>(low[j])))return false;
+  int v=0;
+  const auto r=std::from_chars(low.data()+j,low.data()+low.size(),v);
+  if(r.ec!=std::errc{}||v<1||v>10)return false;
+  numOut=v;
+  return true;
+}
 bool HudShouldSuppressNativeChat(int chatColor, const char* text) {
   if (cfg.tellWindowsEnabled && (chatColor == 257 || chatColor == 308)) return false; // route via AddOutputText to tell windows
   if (!cfg.mainChatFiltersOff || !cfg.advChat || !text) return false;
   int tab = 0;
-  if (chatColor == 263 || chatColor == 314) tab = AdvOther; // /em displays in Other
+  int chanNum = 0;
+  if ((chatColor == 257 || chatColor == 308) && AdvParseChannelTellNumber(text, chanNum)) tab = AdvChannels; // LFG/Ports/custom arrive as tell-type lines
+  else if (chatColor == 263 || chatColor == 314) tab = AdvOther; // /em displays in Other
   else if (!AdvChannelForColorCode(chatColor, tab)) tab = ClassifyAdvChannel(text);
   return ((cfg.advChatFilters >> tab) & 1u) != 0;
 }
@@ -10347,21 +10368,18 @@ void HudChatText(const char* text, int chatColor) {
   {
     std::string stamped = HudTimestampedText(HudClassTagText(text).c_str());
     int advChannel = 0;
-    if (!AdvChannelForColorCode(chatColor, advChannel)) // known codes win over text patterns
-      advChannel = ClassifyAdvChannel(std::string_view(text));
     int chanIdx = -1;
-    if (advChannel == AdvChannels) {
+    int chanNum = 0;
+    const bool chanTellText = (chatColor == 257 || chatColor == 308) && AdvParseChannelTellNumber(text, chanNum);
+    bool codeKnown = AdvChannelForColorCode(chatColor, advChannel);
+    if (chanTellText) { advChannel = AdvChannels; chanIdx = chanNum; codeKnown = true; }
+    else if (!codeKnown) { // known codes win over text patterns
+      advChannel = ClassifyAdvChannel(std::string_view(text));
+      if (advChannel == AdvChannels && AdvParseChannelTellNumber(text, chanNum)) chanIdx = chanNum;
+    }
+    else if (advChannel == AdvChannels) {
       if (chatColor >= 290 && chatColor <= 300) chanIdx = chatColor - 290;
       else if (chatColor >= 315 && chatColor <= 324) chanIdx = chatColor - 314;
-      else { // text-classified: parse number after "<Channel>:"
-        const std::string_view sv(text);
-        const auto colon = sv.find(':');
-        if (colon != std::string_view::npos && colon + 1 < sv.size()) {
-          int v = 0;
-          const auto r = std::from_chars(sv.data() + colon + 1, sv.data() + sv.size(), v);
-          if (r.ec == std::errc{} && v >= 1 && v <= 10) chanIdx = v;
-        }
-      }
     }
     if (chatColor == 290) AdvParseChannelsLine(text); // "Channels: 1=General(34),..."
     advChatLines.push_back({stamped, advChannel, AdvPlayerChatColor(chatColor), "", false, chanIdx});
