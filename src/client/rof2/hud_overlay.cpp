@@ -8152,7 +8152,7 @@ void PushCrosstalkLine(const std::string& srv, const std::string& name, const st
   const std::string displayName = srvDisplay.empty() ? name : srvDisplay + ":" + name;
   const std::string own = CrosstalkServerShortName();
   const bool remote = !srv.empty() && CrosstalkNormSrv(srv) != CrosstalkNormSrv(own);
-  PushAdvChatLine(displayName + " " + text, AdvEmote, AdvPlayerChatColor(263), displayName, remote);
+  PushAdvChatLine(HudTimestampedText((displayName + " " + text).c_str()), AdvEmote, AdvPlayerChatColor(263), displayName, remote);
 }
 bool g_xtWorkerActive = false;
 std::string g_xtWorkerKey;
@@ -11378,8 +11378,27 @@ int melodyIndex = -1, melodyRetryCount = 0, melodyUseItemIndex = -1, melodyUseAc
 unsigned short melodyCastingId = kMelodyInvalidSpell, melodyRetryId = kMelodyInvalidSpell, melodyDeferredId = kMelodyInvalidSpell;
 ULONGLONG melodyUseItemTimeout = 0, melodyEnterZoneTime = 0, melodyCastingVisibleTs = 0, melodyStartCastTs = 0;
 std::vector<MelodyStep> melodySongs;
+void MelodyDiagLog(const char* tag) {
+  static std::ofstream dlog(SpellGameDirectory()/L"gusto-telllog.txt", std::ios::app);
+  if (!dlog) return;
+  void* self = MelodySelf();
+  void* ai = MelodyActorInfo(self);
+  unsigned short casting = 0xffff;
+  BYTE gemNum = 0, stance = 0;
+  if (ai) { Read(ai, 0x27c, casting); Read(ai, 0x27e, gemNum); }
+  if (self) Read(self, 0xb1, stance);
+  dlog << "MELODY " << tag << " active=" << (melodyActive ? 1 : 0)
+       << " idx=" << melodyIndex << " retry=" << melodyRetryCount
+       << " castTime=" << MelodyGetCastingTime() << " castingId=" << int(casting)
+       << " gemNum=" << int(gemNum) << " singing=" << (MelodyIsSingingSong() ? 1 : 0)
+       << " stance=" << int(stance) << " melCasting=" << int(melodyCastingId)
+       << " retryId=" << int(melodyRetryId) << " deferId=" << int(melodyDeferredId)
+       << " ack=" << melodyUseAckState << "\n";
+  dlog.flush();
+} // TEMP-DIAG
 void MelodyEnd(bool doPrint, bool fullStop) {
   if (!melodyActive) return;
+  MelodyDiagLog("END"); // TEMP-DIAG
   if (melodyCastingId != kMelodyInvalidSpell) {
     melodyIndex--;
     if (melodyIndex < 0 && !melodySongs.empty()) melodyIndex = int(melodySongs.size()) - 1;
@@ -11446,6 +11465,8 @@ bool MelodyStart(const std::vector<MelodyStep>& newSongs, bool resume) {
 }
 void MelodyResume() { if (!melodyActive) MelodyStart(melodySongs, true); }
 void MelodyHandleStopCast(BYTE reason, unsigned short spellId) {
+  { static std::ofstream dlog(SpellGameDirectory()/L"gusto-telllog.txt", std::ios::app);
+    if (dlog) { dlog << "MELODY STOPCAST reason=" << int(reason) << " spell=" << int(spellId) << " active=" << (melodyActive ? 1 : 0) << "\n"; dlog.flush(); } } // TEMP-DIAG
   if (reason != 3 || !melodyActive) { MelodyEnd(true, true); return; }
   const bool rewindable = (melodyCastingId == spellId) && (melodyUseAckState == kMelodyUseIdle);
   if (rewindable && (++melodyRetryCount % kMelodyRetryRewindLimit)) melodyRetryId = melodyCastingId;
@@ -11635,6 +11656,8 @@ int MelodyGetNextGemIndex() {
 }
 void MelodyTick() {
   if (!melodyActive) return;
+  { static ULONGLONG lastDbg = 0;
+    if (GetTickCount64() - lastDbg >= 1000) { lastDbg = GetTickCount64(); MelodyDiagLog("TICK"); } } // TEMP-DIAG
   void* self = MelodySelf();
   void* ci = MelodyCharInfo();
   void* ai = MelodyActorInfo(self);
@@ -11698,7 +11721,10 @@ void MelodyTick() {
   }
   if (MelodyIsSingingSong()) MelodyStopCurrentSongQuietly();
   else MelodyStopCurrentCast();
-  if (originalCastSpell && originalCastSpell(ci, nullptr, static_cast<unsigned char>(gem), mem, nullptr, -1) != 0)
+  const int castResult = originalCastSpell ? originalCastSpell(ci, nullptr, static_cast<unsigned char>(gem), mem, nullptr, -1) : 0;
+  { static std::ofstream dlog(SpellGameDirectory()/L"gusto-telllog.txt", std::ios::app);
+    if (dlog) { dlog << "MELODY CAST gem=" << gem << " spell=" << int(mem) << " result=" << castResult << " singingBefore=" << (MelodyIsSingingSong() ? 1 : 0) << "\n"; dlog.flush(); } } // TEMP-DIAG
+  if (castResult != 0)
     melodyCastingId = static_cast<unsigned short>(mem);
   else
     melodyRetryCount++;
