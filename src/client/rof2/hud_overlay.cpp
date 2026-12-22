@@ -10346,12 +10346,14 @@ void DrawHudOverlay(IDirect3DDevice8 *device, void *render) {
     DrawAdvChatWindow(viewport);
   if (menu)
     DrawMenu(viewport);
-  // EQ sprite is the cursor, but the game draws it before our overlay pass,
-  // so Gusto elements would cover it. Suppress the in-pass draw (jump patch)
-  // and call the manager's draw-cursor (0x59e320) after our flush instead.
+  // EQ sprite is the cursor. The game draws it before our overlay pass (so
+  // Gusto elements would cover it); also redraw it after our flush via the
+  // manager's draw-cursor (0x59e320) so it sits on top where that call works
+  // (windowed). In fullscreen the manual call is a no-op under the wrapper,
+  // leaving the game-pass draw visible. Both draws share the same gates.
   const bool panHiding = camLmouseTime &&
       (GetTickCount64() - camLmouseTime > unsigned(std::max(0, cfg.panDelay)));
-  ZealSetInternalCursorEnable(false);
+  ZealSetInternalCursorEnable(!ExpandedMapSuppressesCursor() && !panHiding);
   canvas.Flush();
   if (!ExpandedMapSuppressesCursor() && !panHiding) {
     BYTE rlook = 0;
