@@ -8291,6 +8291,28 @@ bool HandleCrosstalkCommand(const char* text, std::string& reply) {
     reply = "Crosstalk: not logged in yet.";
     return true;
   }
+  if (!msg.empty() && msg[0] == '@') {
+    // /ct @<server>:<name> <msg>: private cross-server tell (same wire form
+    // as /tell <server>:<name> <msg>).
+    const auto spc = msg.find(' ');
+    const std::string tgt = spc == std::string::npos ? msg.substr(1) : msg.substr(1, spc - 1);
+    const auto colon2 = tgt.find(':');
+    if (colon2 != std::string::npos && colon2 > 0 && colon2 + 1 < tgt.size()) {
+      std::string pmsg = spc == std::string::npos ? std::string() : msg.substr(spc + 1);
+      const auto pleed = pmsg.find_first_not_of(" \t");
+      if (pleed != std::string::npos) pmsg.erase(0, pleed);
+      if (!pmsg.empty()) {
+        EnsureCrosstalkWorker();
+        const std::string srv2 = CrosstalkServerShortName();
+        const std::string toSrv = tgt.substr(0, colon2), toName = tgt.substr(colon2 + 1);
+        CrosstalkSendLine("XT1 MSG " + (srv2.empty() ? std::string("-") : CrosstalkToken(srv2)) +
+                          " " + CrosstalkToken(name) + " @" + CrosstalkToken(toSrv) + ":" + CrosstalkToken(toName) + " " + pmsg);
+        PushAdvChatLine(HudTimestampedText(("You tell " + CrosstalkServerAlias(toSrv) + ":" + toName + ", '" + pmsg + "'").c_str()),
+                        AdvTell, AdvPlayerChatColor(308));
+        return true;
+      }
+    }
+  }
   EnsureCrosstalkWorker();
   const std::string srv = CrosstalkServerShortName();
   CrosstalkSendLine("XT1 MSG " + (srv.empty() ? std::string("-") : CrosstalkToken(srv)) +
