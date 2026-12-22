@@ -7500,7 +7500,7 @@ bool InstallHudHooks(HMODULE module, const ValidatedClient &validation) {
     BYTE actual[8]{};
     const auto addr = ResolvePreferredVA(module, 0x5297d2, sizeof(actual));
     if (addr && Read(reinterpret_cast<void*>(addr), 0, actual))
-      InstallDetour(game, token, 0x5297d2, actual, sizeof(actual),
+      InstallDetour(game, token, 0x5297d2, actual, (actual[0]==0xE9?5:sizeof(actual)),
                     reinterpret_cast<void*>(&ReportHitHook),
                     reinterpret_cast<void**>(&originalReportHit));
   }
@@ -7508,30 +7508,30 @@ bool InstallHudHooks(HMODULE module, const ValidatedClient &validation) {
     BYTE actual7[7]{};
     const auto addr1 = ResolvePreferredVA(module, 0x52437f, sizeof(actual7));
     if (addr1 && Read(reinterpret_cast<void*>(addr1), 0, actual7))
-      InstallDetour(game, token, 0x52437f, actual7, sizeof(actual7),
+      InstallDetour(game, token, 0x52437f, actual7, (actual7[0]==0xE9?5:sizeof(actual7)),
                     reinterpret_cast<void*>(&ProcessMouseAndGetKeyHook),
                     reinterpret_cast<void**>(&originalProcessMouseAndGetKey));
     BYTE actual10[10]{};
     const auto addr2 = ResolvePreferredVA(module, 0x537707, sizeof(actual10));
     if (addr2 && Read(reinterpret_cast<void*>(addr2), 0, actual10))
-      InstallDetour(game, token, 0x537707, actual10, sizeof(actual10),
+      InstallDetour(game, token, 0x537707, actual10, (actual10[0]==0xE9?5:sizeof(actual10)),
                     reinterpret_cast<void*>(&ProcMouseHook),
                     reinterpret_cast<void**>(&originalProcMouse));
     BYTE actual6[6]{};
     const auto addr3 = ResolvePreferredVA(module, 0x4db384, sizeof(actual6));
     if (addr3 && Read(reinterpret_cast<void*>(addr3), 0, actual6))
-      InstallDetour(game, token, 0x4db384, actual6, sizeof(actual6),
+      InstallDetour(game, token, 0x4db384, actual6, (actual6[0]==0xE9?5:sizeof(actual6)),
                     reinterpret_cast<void*>(&DoCamAIHook),
                     reinterpret_cast<void**>(&originalDoCamAI));
     const auto addr4 = ResolvePreferredVA(module, 0x55b2e0, sizeof(actual6));
     if (addr4 && Read(reinterpret_cast<void*>(addr4), 0, actual6))
-      InstallDetour(game, token, 0x55b2e0, actual6, sizeof(actual6),
+      InstallDetour(game, token, 0x55b2e0, actual6, (actual6[0]==0xE9?5:sizeof(actual6)),
                     reinterpret_cast<void*>(&MouseWheelHook),
                     reinterpret_cast<void**>(&originalMouseWheel));
     BYTE actualClick[6]{};
     const auto addr5 = ResolvePreferredVA(module, 0x4b008a, sizeof(actualClick));
     if (addr5 && Read(reinterpret_cast<void*>(addr5), 0, actualClick))
-      InstallDetour(game, token, 0x4b008a, actualClick, sizeof(actualClick),
+      InstallDetour(game, token, 0x4b008a, actualClick, (actualClick[0]==0xE9?5:sizeof(actualClick)),
                     reinterpret_cast<void*>(&GetClickedActorHook),
                     reinterpret_cast<void**>(&originalGetClickedActor));
     BYTE actual5[5]{};
@@ -7543,7 +7543,7 @@ bool InstallHudHooks(HMODULE module, const ValidatedClient &validation) {
     BYTE actualMount[7]{};
     const auto addr7 = ResolvePreferredVA(module, 0x51fd83, sizeof(actualMount));
     if (addr7 && Read(reinterpret_cast<void*>(addr7), 0, actualMount))
-      InstallDetour(game, token, 0x51fd83, actualMount, sizeof(actualMount),
+      InstallDetour(game, token, 0x51fd83, actualMount, (actualMount[0]==0xE9?5:sizeof(actualMount)),
                     reinterpret_cast<void*>(&MountEQPlayerHook),
                     reinterpret_cast<void**>(&originalMountEQPlayer));
   { // Zeal EditWndHandleKey (0x5A3010): native chat input enhancements
