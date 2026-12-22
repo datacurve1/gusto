@@ -59,6 +59,8 @@ extern IDirect3DDevice8* g_dxDevice; // tag_hooks.cpp: latest device from BeginS
 extern std::string g_mainFilterDiag;
 bool ApplyMainChatFilters(); // defined with the crosstalk glue below
 bool TellHandleTabKey(int key,bool down,int modifier); // tell windows (below)
+extern std::map<int,std::string> advKnownChannels; // chat channel number -> name (parsed in HudChatText)
+std::string AdvChanDefaultName(int chanIdx);
 namespace {
 using hud::Point;
 HMODULE game = nullptr;
@@ -121,6 +123,7 @@ struct Settings {
   bool advChat=true; // advanced chat window (DrawAdvChatWindow), on by default
   float advChatX=-1,advChatY=-1,advChatW=560,advChatH=280;
   std::uint32_t advChatFilters=0x7f; // bits: Say Tell Guild GroupRaid Public Emote Other
+  std::uint32_t advChannelMask=0x7ff; // per-chat-channel show bits (0=system, 1..10=CHAT_1..10)
   float advChatOpacity=1.f; // adv window background/frame opacity (text stays opaque)
   float advChatEmoticonScale=6.f; // adv-window emoticon size (600% default; chat bubbles use emoticonScale)
   bool advChatCharcoal=false; // dark adv-chat window, UI skin dropped (off by default)
@@ -416,7 +419,7 @@ void Save() {
   put(L"Triggers",cfg.triggers); put(L"TriggerX",cfg.triggerX); put(L"TriggerY",cfg.triggerY);
   put(L"AutoConsent",cfg.autoConsent); put(L"AutoConsentAll",cfg.autoConsentAll); put(L"ExpRateShow",cfg.expRateShow);
   put(L"AdvChat",cfg.advChat); put(L"AdvChatX",int(cfg.advChatX)); put(L"AdvChatY",int(cfg.advChatY));
-  put(L"AdvChatW",int(cfg.advChatW)); put(L"AdvChatH",int(cfg.advChatH)); put(L"AdvChatFilters",int(cfg.advChatFilters));
+  put(L"AdvChatW",int(cfg.advChatW)); put(L"AdvChatH",int(cfg.advChatH)); put(L"AdvChatFilters",int(cfg.advChatFilters)); put(L"AdvChannelMask",int(cfg.advChannelMask));
   put(L"AdvChatOpacity",cfg.advChatOpacity); put(L"AdvChatEmoticonScale",cfg.advChatEmoticonScale);
   put(L"AdvChatCharcoal",cfg.advChatCharcoal);
   put(L"MainChatTabFilter",cfg.mainChatFiltersOff); // new key: legacy MainChatFiltersOff=0 saves must not disable per-tab filtering
@@ -604,7 +607,8 @@ void Load() {
   cfg.advChat=get(L"AdvChat",1)!=0; // default on
   cfg.advChatX=float(get(L"AdvChatX",-1)); cfg.advChatY=float(get(L"AdvChatY",-1));
   cfg.advChatW=std::clamp(float(get(L"AdvChatW",560)),240.f,2000.f); cfg.advChatH=std::clamp(float(get(L"AdvChatH",280)),120.f,1400.f);
-  cfg.advChatFilters=std::uint32_t(get(L"AdvChatFilters",0x7f))&0x7fu;
+  cfg.advChatFilters=std::uint32_t(get(L"AdvChatFilters",0x7f))&0xffu; if(!(cfg.advChatFilters&0x80u))cfg.advChatFilters|=0x80u; // Channels tab added at bit7
+  cfg.advChannelMask=std::uint32_t(get(L"AdvChannelMask",0x7ff))&0x7ffu;
   cfg.advChatOpacity=number(L"AdvChatOpacity",1.f,.2f,1.f);
   cfg.advChatEmoticonScale=number(L"AdvChatEmoticonScale",6.f,.25f,10.f);
   cfg.advChatCharcoal=get(L"AdvChatCharcoal",0)!=0;
@@ -1219,9 +1223,13 @@ struct BubbleScrollHit {
 std::vector<BubbleScrollHit> bubbleScrollHits;
 std::vector<std::vector<hud::ChatBubbleSegment>> WrapBubbleSegments(
     const std::vector<hud::ChatBubbleSegment>& segs, float s, int font);
-enum AdvChan { AdvSay=0, AdvTell, AdvGuild, AdvGroupRaid, AdvPublic, AdvEmote, AdvOther };
+enum AdvChan { AdvSay=0, AdvTell, AdvGuild, AdvGroupRaid, AdvPublic, AdvEmote, AdvOther, AdvChannels };
 struct AdvChatLine { std::string text; int channel = AdvOther; std::uint32_t color = 0; // player-defined ARGB, or 0 = per-tab default
-  std::string xtName; bool xtRemote = false; }; // Crosstalk: "SRV:Name" first token; remote names draw orange
+  std::string xtName; bool xtRemote = false; int chanIdx = -1; }; // Crosstalk: "SRV:Name" first token; remote names draw orange; chanIdx: chat-channel slot (0=system290, 1..10=CHAT_1..10)
+struct AdvChanRow { Button rect; int chanIdx = 0; std::string name; bool joined = false; };
+bool advChanPopupOpen = false;
+Button advChanPopupRect{};
+std::vector<AdvChanRow> advChanPopupRows;
 std::vector<AdvChatLine> advChatLines;
 int advChatScroll = 0; // lines scrolled up from the bottom (0 = follow)
 bool advChatStick = true; // follow newest messages unless user scrolled up
@@ -1492,6 +1500,18 @@ void Action(int a) {
       AdvInsertIntoChatInput(":" + advEmoteNames[idx] + ":"); // queue in chat bar only
     return;
   }
+  if (a >= 600 && a < 611) { // Channels popup row: join (unjoined) or toggle filter (joined)
+    const int chanIdx = a - 600;
+    const auto known = advKnownChannels.find(chanIdx);
+    if (known != advKnownChannels.end()) {
+      { Guard guard; cfg.advChannelMask ^= (1u << chanIdx); }
+      Save();
+    } else {
+      const std::string nm = AdvChanDefaultName(chanIdx);
+      if (!nm.empty()) SubmitHudCommand(("/join " + nm).c_str());
+    }
+    return;
+  }
   if(a==140){menuPage=8;return;}
   if(a==141){menuPage=9;return;}
   if (a>=100 && a<108) { menuPage=a-100; return; }
@@ -1638,7 +1658,7 @@ void Action(int a) {
   case 325: cfg.advChatEmoticonScale=std::clamp(cfg.advChatEmoticonScale+0.25f,0.25f,10.f); break;
   case 320: advChatScroll+=3; advChatStick=false; break;
   case 321: advChatScroll=std::max(0,advChatScroll-3); if(advChatScroll==0)advChatStick=true; break;
-  case 310: case 311: case 312: case 313: case 314: case 315: case 316:
+  case 310: case 311: case 312: case 313: case 314: case 315: case 316: case 317:
     cfg.advChatFilters^=(1u<<(a-310)); break;
   case 177: cfg.expRateShow=!cfg.expRateShow;break;
   case 183: cfg.floatSizeIdx=std::max(0,cfg.floatSizeIdx-1);break;
@@ -1881,6 +1901,7 @@ LRESULT CALLBACK HudWndProc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp) {
       }
     } else if ((message == WM_LBUTTONDOWN || message == WM_LBUTTONDBLCLK) && OwnedPoint(x, y)) {
       ownedLeft = true;
+      if (advChanPopupOpen && !Inside(x, y, advChanPopupRect)) advChanPopupOpen = false;
       blockLeftUntil = GetTickCount64() + 250;
       consumed = true;
       bool button = false;
@@ -2057,7 +2078,25 @@ LRESULT CALLBACK HudWndProc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp) {
       ownedRight = true;
       blockRightUntil = GetTickCount64() + 250;
       consumed = true;
-      if (cfg.advChat && advChatBounds.w > 0 && Inside(x, y, advChatBounds)) {
+      bool chanMenuHandled = false;
+      if (advChanPopupOpen) {
+        for (const auto& row : advChanPopupRows) {
+          if (Inside(x, y, row.rect)) {
+            if (row.joined) SubmitHudCommand(("/leave " + row.name).c_str());
+            chanMenuHandled = true;
+            break;
+          }
+        }
+        if (!chanMenuHandled) advChanPopupOpen = false;
+      }
+      if (!chanMenuHandled) {
+        for (const auto& b : buttons) {
+          if (b.action == 317 && Inside(x, y, b)) { advChanPopupOpen = !advChanPopupOpen; chanMenuHandled = true; break; }
+        }
+      }
+      if (chanMenuHandled) {
+        // popup toggled / leave sent: do not fall through to menu toggle
+      } else if (cfg.advChat && advChatBounds.w > 0 && Inside(x, y, advChatBounds)) {
         // Right-clicks inside the advanced chat window do not toggle the menu.
         if (Inside(x, y, advInputRect)) AdvSetFocus(true);
       } else if (GetKeyState(VK_MENU) < 0 || !MapHit(x, y))
@@ -7829,6 +7868,21 @@ int ClassifyAdvChannel(std::string_view raw) {
   low.reserve(raw.size());
   for (char c : raw) low += char(std::tolower(static_cast<unsigned char>(c)));
   auto has = [&](std::string_view needle) { return low.find(needle) != std::string::npos; };
+  { // chat-channel tells: "X tells <Channel>:<n>, '...'" (General/LFG/Ports/custom)
+    const auto chanTell = [&]() {
+      std::size_t pos = low.find(" tells ");
+      std::size_t skip = 7;
+      if (pos == std::string::npos) { pos = low.find(" tell "); skip = 6; }
+      if (pos == std::string::npos) return false;
+      std::size_t i = pos + skip;
+      std::size_t j = i;
+      while (j < low.size() && std::isalpha(static_cast<unsigned char>(low[j]))) ++j;
+      if (j == i || j >= low.size() || low[j] != ':') return false;
+      if (j + 1 >= low.size() || !std::isdigit(static_cast<unsigned char>(low[j + 1]))) return false;
+      return true;
+    };
+    if (chanTell()) return AdvChannels;
+  }
   if (!hud::ParseTellSender(raw).empty() || has(" tells you") || has(" told you") ||
       has(" says to you") || low.rfind("you tell", 0) == 0)
     return AdvTell;
@@ -7854,6 +7908,9 @@ bool AdvChannelForColorCode(int code, int& channel) {
     case 260: case 261: case 262:                            // OOC, Auction, Shout
     case 311: case 312: case 313: channel = AdvPublic; return true;    // their echoes
     // 263/314 (Emote) deliberately unmapped: emotes fall through to Other.
+    case 290: case 291: case 292: case 293: case 294: case 295: case 296: case 297: case 298: case 299: case 300:
+    case 315: case 316: case 317: case 318: case 319: case 320: case 321: case 322: case 323: case 324:
+      channel = AdvChannels; return true; // chat channel system/CHAT_1..10 + echoes
     default: return false;
   }
 }
@@ -8661,14 +8718,14 @@ void DrawAdvChatWindow(const D3DVIEWPORT8& view) {
     return;
   }
   // Filter chips (rock-textured tabs)
-  static const char* chipNames[7] = {"Say", "Tell", "Guild", "Group", "Public", "Crosstalk", "Other"}; // slot 5 was Emote
+  static const char* chipNames[8] = {"Say", "Tell", "Guild", "Group", "Public", "Crosstalk", "Other", "Channels"}; // slot 5 was Emote
   float chipX = x + 8 * s;
   const float chipY = y + titleH + 3 * s;
   float chipRowY = chipY;
   int advChipRows = 1;
   auto advChipNewRow = [&]() { chipX = x + 8 * s; chipRowY += chipH + 3 * s; advChipRows++; };
   const AdvUiTex* rockTex = advUiReady ? LoadAdvUiTexture(advBgDarkFile) : nullptr;
-  for (int c = 0; c < 7; ++c) {
+  for (int c = 0; c < 8; ++c) {
     const float cw = canvas.Width(chipNames[c], 0, s) + 12 * s;
     if (chipX + cw > x + w - 4 && chipX > x + 8 * s) advChipNewRow();
     const bool on = (cfg.advChatFilters >> c) & 1u;
@@ -8681,6 +8738,40 @@ void DrawAdvChatWindow(const D3DVIEWPORT8& view) {
     canvas.Text(chipX + 6 * s, chipRowY + 3 * s, chipNames[c], on ? 0xffffffffu : 0xff8a94a6u, 0, s, false, false);
     buttons.push_back({chipX, chipRowY, cw, chipH, 310 + c});
     chipX += cw + 4 * s;
+  }
+  if (advChanPopupOpen) {
+    advChanPopupRows.clear();
+    const float popW = 240.f * s;
+    const float rowH = chipH + 2 * s;
+    const float popX = x + 8 * s;
+    float popY = chipRowY + chipH + 4 * s;
+    const float popH = rowH * 10.f + 8 * s;
+    advChanPopupRect = {popX, popY, popW, popH, 0};
+    canvas.Rect(popX, popY, popW, popH, applyOp(0xf210141cu));
+    canvas.Rect(popX, popY, popW, 1, applyOp(0xff9fb4c9u));
+    canvas.Rect(popX, popY + popH - 1, popW, 1, applyOp(0xff3d4a59u));
+    canvas.Rect(popX, popY, 1, popH, applyOp(0xff3d4a59u));
+    canvas.Rect(popX + popW - 1, popY, 1, popH, applyOp(0xff3d4a59u));
+    float ry = popY + 4 * s;
+    for (int chanIdx = 1; chanIdx <= 10; ++chanIdx) {
+      const auto known = advKnownChannels.find(chanIdx);
+      const bool joined = known != advKnownChannels.end();
+      std::string nm = joined ? known->second : AdvChanDefaultName(chanIdx);
+      if (nm.empty()) nm = "Channel " + std::to_string(chanIdx);
+      const bool shown = (cfg.advChannelMask >> chanIdx) & 1u;
+      std::string label = joined ? (shown ? "[x] " : "[ ] ") + nm : "+ " + nm + " (join)";
+      const Button row{popX + 4 * s, ry, popW - 8 * s, rowH, 600 + chanIdx};
+      const bool hov = Inside(float(mouse.x), float(mouse.y), row);
+      canvas.Rect(row.x, row.y, row.w, row.h, applyOp(hov ? 0xff2c4a6bu : 0xff1c2836u));
+      canvas.Text(row.x + 6 * s, row.y + 3 * s, label, applyOp(joined ? 0xffe8eef5u : 0xff8a94a6u), 0, s, false, false);
+      buttons.push_back(row);
+      advChanPopupRows.push_back({row, chanIdx, nm, joined});
+      ry += rowH;
+    }
+    if (advKnownChannels.empty())
+      canvas.Text(popX + 6 * s, ry + 2 * s, "(no channels joined yet)", applyOp(0xff8a94a6u), 0, s, false, false);
+  } else {
+    advChanPopupRows.clear();
   }
   const bool sndOn1 = advSoundOpen;
   { // Soundboard toggle chip page 1 (click = insert snd:name + preview)
@@ -8742,10 +8833,16 @@ void DrawAdvChatWindow(const D3DVIEWPORT8& view) {
     }
   };
   struct DrawnLine { std::vector<std::vector<hud::ChatBubbleSegment>> wrapped; float height = 0; int channel = AdvOther; std::uint32_t color = 0; std::string xtName; bool xtRemote = false; };
+  auto advLineVisible = [&](const AdvChatLine& l) {
+    if (!((cfg.advChatFilters >> l.channel) & 1u)) return false;
+    if (l.channel == AdvChannels && l.chanIdx >= 0 && l.chanIdx <= 10 &&
+        !((cfg.advChannelMask >> l.chanIdx) & 1u)) return false;
+    return true;
+  };
   {
     int totalFiltered0 = 0;
     for (const auto& l : advChatLines)
-      if ((cfg.advChatFilters >> l.channel) & 1u) ++totalFiltered0;
+      if (advLineVisible(l)) ++totalFiltered0;
     advChatScroll = std::clamp(advChatScroll, 0, std::max(0, totalFiltered0 - 1));
   }
   auto isAdvSoundTok = [](const hud::ChatBubbleSegment& tok) {
@@ -8757,7 +8854,7 @@ void DrawAdvChatWindow(const D3DVIEWPORT8& view) {
   int skipped = 0;
   for (int li = int(advChatLines.size()) - 1; li >= 0; --li) {
     const auto& line = advChatLines[size_t(li)];
-    if (!((cfg.advChatFilters >> line.channel) & 1u)) continue;
+    if (!advLineVisible(line)) continue;
     if (skipped < advChatScroll) { ++skipped; continue; }
     DrawnLine dl;
     dl.channel = line.channel;
@@ -10207,6 +10304,31 @@ bool HudShouldSuppressNativeChat(int chatColor, const char* text) {
   else if (!AdvChannelForColorCode(chatColor, tab)) tab = ClassifyAdvChannel(text);
   return ((cfg.advChatFilters >> tab) & 1u) != 0;
 }
+std::map<int,std::string> advKnownChannels; // chat channel number -> name (from "Channels: ..." system line)
+void AdvParseChannelsLine(const char* text){
+  if(!text)return;
+  const std::string_view sv(text);
+  const auto pos=sv.find("Channels:");
+  if(pos==std::string_view::npos)return;
+  std::size_t i=pos+9;
+  while(i<sv.size()){
+    while(i<sv.size()&&!(sv[i]>='0'&&sv[i]<='9'))++i;
+    if(i>=sv.size())break;
+    int num=0; const auto r1=std::from_chars(sv.data()+i,sv.data()+sv.size(),num);
+    if(r1.ec!=std::errc{})break;
+    i=std::size_t(r1.ptr-sv.data());
+    if(i>=sv.size()||sv[i]!='=')break;
+    ++i;
+    const auto open=sv.find('(',i);
+    if(open==std::string_view::npos)break;
+    const std::string name(sv.substr(i,open-i));
+    if(num>=1&&num<=10&&!name.empty())advKnownChannels[num]=name;
+    i=open+1;
+  }
+}
+std::string AdvChanDefaultName(int chanIdx){
+  switch(chanIdx){ case 1: return "General"; case 2: return "LFG"; case 3: return "Ports"; default: return {}; }
+}
 void HudChatText(const char* text, int chatColor) {
   if(!text)return;
   Guard guard;
@@ -10215,7 +10337,22 @@ void HudChatText(const char* text, int chatColor) {
     int advChannel = 0;
     if (!AdvChannelForColorCode(chatColor, advChannel)) // known codes win over text patterns
       advChannel = ClassifyAdvChannel(std::string_view(text));
-    advChatLines.push_back({stamped, advChannel, AdvPlayerChatColor(chatColor)});
+    int chanIdx = -1;
+    if (advChannel == AdvChannels) {
+      if (chatColor >= 290 && chatColor <= 300) chanIdx = chatColor - 290;
+      else if (chatColor >= 315 && chatColor <= 324) chanIdx = chatColor - 314;
+      else { // text-classified: parse number after "<Channel>:"
+        const std::string_view sv(text);
+        const auto colon = sv.find(':');
+        if (colon != std::string_view::npos && colon + 1 < sv.size()) {
+          int v = 0;
+          const auto r = std::from_chars(sv.data() + colon + 1, sv.data() + sv.size(), v);
+          if (r.ec == std::errc{} && v >= 1 && v <= 10) chanIdx = v;
+        }
+      }
+    }
+    if (chatColor == 290) AdvParseChannelsLine(text); // "Channels: 1=General(34),..."
+    advChatLines.push_back({stamped, advChannel, AdvPlayerChatColor(chatColor), "", false, chanIdx});
     if (advChatStick) advChatScroll = 0; else advChatScroll++; // follow bottom only when already at bottom; keep scrolled-up place otherwise
     if (advChatLines.size() > 1000) advChatLines.erase(advChatLines.begin(), advChatLines.begin() + (advChatLines.size() - 1000));
   }
