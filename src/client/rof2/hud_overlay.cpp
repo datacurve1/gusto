@@ -2172,7 +2172,8 @@ LRESULT CALLBACK HudWndProc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp) {
   else if (capture < 0 && GetCapture() == hwnd)
     ReleaseCapture();
   if (arrowCursor) {
-    SetCursor(LoadCursorW(nullptr,MAKEINTRESOURCEW(32512)));
+    if (menu || fullMap) SetCursor(nullptr);
+    else SetCursor(LoadCursorW(nullptr,MAKEINTRESOURCEW(32512)));
     return TRUE;
   }
   if (consumed)
@@ -2312,9 +2313,9 @@ bool WriteByteAt(void* base,std::size_t off,BYTE v){
 struct SoundGateBypass{
   void* manager=nullptr;BYTE saved=0;bool active=false;
   explicit SoundGateBypass(void* mgr):manager(mgr){
-    if(manager&&Read(manager,0x2c,saved)&&saved)active=WriteByteAt(manager,0x2c,0);
+    if(manager&&Read(manager,0x28,saved)&&saved)active=WriteByteAt(manager,0x28,0);
   }
-  ~SoundGateBypass(){if(active)WriteByteAt(manager,0x2c,saved);}
+  ~SoundGateBypass(){if(active)WriteByteAt(manager,0x28,saved);}
 };
 int tellSoundId=-1, inviteSoundAssetId=-1;
 constexpr addresses::Global SoundManagerGlobal{0xd20460,
@@ -2331,24 +2332,17 @@ Fn ValidatedWaveFn(std::uintptr_t va,const BYTE* expected,std::size_t len){
 }
 bool PlaySoundAsset(int id){
   if(id<0)return false;
-  void* manager=Global(SoundManagerGlobal,0xdd4);
-  if(!manager)return false;
-  using WavePlayFn=void(__thiscall*)(void*,int,void*);
-  constexpr BYTE playBytes[]={0x83,0xec,0x30,0x56,0x8b,0xf1};
-  auto play=ValidatedWaveFn<WavePlayFn>(0x4a9140,playBytes,sizeof(playBytes));
+  // TAKP (Zeal game_functions.cpp): sound manager ptr at 0x63dea8, WavePlay
+  // thiscall (manager, index, 0) at 0x4d518b. Assets are preloaded by index
+  // from soundassets.txt, so no slot pre-check or WaveLoad is needed.
+  void* manager=nullptr;
+  const auto ma=VA(0x63dea8,sizeof(void*));
+  if(!ma||!Read(reinterpret_cast<void*>(ma),0,manager)||!manager)return false;
+  using WavePlayFn=void(__thiscall*)(void*,int,int);
+  static WavePlayFn play=nullptr;static bool tried=false;
+  if(!tried){tried=true;play=reinterpret_cast<WavePlayFn>(VA(0x4d518b,5));}
   if(!play)return false;
-  // Asset slots live at manager+0x1004+id*8 (8-byte entries, wave ptr
-  // first) - read directly, as the original implementation did.
-  std::array<BYTE,4> slot{};
-  if(!Read(manager,0x1004+id*8,slot)){
-    return false;
-  }
-  void* wave=nullptr;
-  std::memcpy(&wave,slot.data(),sizeof(wave));
-  if(!wave){
-    return false;
-  }
-  { SoundGateBypass gate(manager); play(manager,id,nullptr); }
+  { SoundGateBypass gate(manager); play(manager,id,0); }
   return true;
 }
 void PlaySynthFallback(int idx){
@@ -2388,20 +2382,6 @@ void PlayNotificationSound(const std::string& settingName,int& cacheId){
   }
   if(cacheId<0)cacheId=FindSoundAsset(hud::LowerAscii(file));
   if(cacheId>=0&&PlaySoundAsset(cacheId))return;
-  // Per-asset load attempts (the original tracked attempted ids in a
-  // set): retrying a failed load every tell would spam WaveLoad.
-  static std::unordered_set<int> waveLoadAttempted;
-  if(cacheId>=0&&waveLoadAttempted.insert(cacheId).second){
-    void* manager=Global(SoundManagerGlobal,0xdd4);
-    using WaveLoadFn=void(__thiscall*)(void*,char*,int,bool);
-    constexpr BYTE loadBytes[]={0x56,0x8b,0xf1,0x80,0x7e,0x2c};
-    auto load=ValidatedWaveFn<WaveLoadFn>(0x4aa750,loadBytes,sizeof(loadBytes));
-    if(manager&&load){
-      SoundGateBypass gate(manager);
-      load(manager,const_cast<char*>(file),cacheId,true);
-    }
-    if(PlaySoundAsset(cacheId))return;
-  }
   // Original fallback chain: try the common preloaded client waves by
   // filename before resorting to synthesized tones.
   for(const char* candidate : {"teleport.wav","levelup.wav","buyitem.wav"}){
@@ -9148,6 +9128,19 @@ void DrawHudOverlay(IDirect3DDevice8 *device, void *render) {
     DrawAdvChatWindow(viewport);
   if (menu)
     DrawMenu(viewport);
+  if (menu || fullMap) { // software cursor: OS cursor is unreliable in DXVK exclusive fullscreen
+    const float cx = float(mouse.x), cy = float(mouse.y);
+    const float s = std::max(0.75f, cfg.scale);
+    const float pts[7][2] = {{0,0},{11,12},{6.5f,12},{9.5f,19},{7.5f,20},{4.5f,13},{0,17}};
+    auto fan = [&](float k, std::uint32_t col){
+      for (int i = 1; i + 1 < 7; ++i)
+        canvas.Tri(canvas.V(cx+pts[0][0]*s*k,cy+pts[0][1]*s*k,col),
+                   canvas.V(cx+pts[i][0]*s*k,cy+pts[i][1]*s*k,col),
+                   canvas.V(cx+pts[i+1][0]*s*k,cy+pts[i+1][1]*s*k,col));
+    };
+    fan(1.3f, 0xff000000u);
+    fan(1.0f, 0xffffffffu);
+  }
   canvas.Flush();
 }
 void RemoveHudSpawn(std::uint32_t id,void* object) {
@@ -9218,6 +9211,8 @@ bool HudShouldSuppressNativeChat(int chatColor, const char* text) {
 }
 void HudChatText(const char* text, int chatColor) {
   if(!text)return;
+  { static std::ofstream diag(SpellGameDirectory()/L"gusto-chatlog.txt", std::ios::app);
+    if(diag){ char head[48]{}; std::snprintf(head,sizeof(head),"%.*s",47,text); diag<<"code="<<chatColor<<" "<<head<<"\n"; diag.flush(); } } // TEMP-DIAG
   Guard guard;
   {
     std::string stamped = HudTimestampedText(HudClassTagText(text).c_str());
