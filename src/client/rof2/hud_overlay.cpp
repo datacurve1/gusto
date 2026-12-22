@@ -1448,6 +1448,11 @@ bool OwnedPoint(float x, float y) {
     return true;
   return false;
 }
+bool ExpandedMapSuppressesCursor() {
+  // Expanded map out: no OS mouse cursor, unless the windowed frame is on
+  // (drag/resize affordances) or the external map window is open.
+  return (fullMap || mapGesture.preview) && !menu && !cfg.mapFrame && !ExternalMapWindow();
+}
 void PublishExternalMap(const PlayerSnapshot& player,bool force=false);
 void OpenHudExternalMap() {
   flushNativeMouse=true; // Do not replay the opening click when game focus returns.
@@ -1890,7 +1895,7 @@ LRESULT CALLBACK HudWndProc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp) {
     if (message == WM_LBUTTONDOWN && advChatFocus && cfg.advChat &&
         advChatBounds.w > 0 && !Inside(x, y, advChatBounds))
       AdvSetFocus(false);
-    if (message == WM_SETCURSOR && LOWORD(lp)==HTCLIENT && OwnedPoint(x,y)) {
+    if (message == WM_SETCURSOR && LOWORD(lp)==HTCLIENT && OwnedPoint(x,y) && !ExpandedMapSuppressesCursor()) {
       arrowCursor=true;
       consumed=true;
     } else if (message == WM_MOUSEWHEEL) {
@@ -10326,7 +10331,7 @@ void DrawHudOverlay(IDirect3DDevice8 *device, void *render) {
     DrawAdvChatWindow(viewport);
   if (menu)
     DrawMenu(viewport);
-  if (menu || fullMap || OwnedPoint(float(mouse.x), float(mouse.y))) { // keep the real desktop cursor visible in fullscreen over Gusto elements
+  if ((menu || fullMap || OwnedPoint(float(mouse.x), float(mouse.y))) && !ExpandedMapSuppressesCursor()) { // keep the real desktop cursor visible in fullscreen over Gusto elements (except bare expanded map)
     SetCursor(LoadCursorW(nullptr,MAKEINTRESOURCEW(32512)));
     ShowCursor(TRUE);
   }
