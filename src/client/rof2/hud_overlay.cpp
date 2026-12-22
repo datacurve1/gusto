@@ -121,6 +121,7 @@ struct Settings {
   bool autoConsent=false; // Zeal: grant /consent on "Consent me" tells from group/raid/guild
   bool autoConsentAll=false; // grant to anyone telling "Consent me" (explicit opt-in)
   bool advChat=true; // advanced chat window (DrawAdvChatWindow), on by default
+  std::string advInputChannel="/say"; // default send channel for plain adv-input text
   float advChatX=-1,advChatY=-1,advChatW=560,advChatH=280;
   std::uint32_t advChatFilters=0x7f; // bits: Say Tell Guild GroupRaid Public Emote Other
   std::uint32_t advChannelMask=0x7ff; // per-chat-channel show bits (0=system, 1..10=CHAT_1..10)
@@ -450,7 +451,7 @@ void Save() {
   putText(L"TargetRingTexture",cfg.targetRingTexture);
   putText(L"CrosstalkRelay",cfg.crosstalkRelay);
   putText(L"CrosstalkServer",cfg.crosstalkServer);
-  putText(L"TellSoundFile",cfg.tellSoundName);
+  putText(L"TellSoundFile",cfg.tellSoundName); putText(L"AdvInputChannel",cfg.advInputChannel);
   putText(L"InviteSoundFile",cfg.inviteSoundName);
   auto names=GetNameplateOptions();
   names.blinkSpeed=cfg.targetRingFlash; SetNameplateOptions(names); // Zeal: blink shares ring flash speed
@@ -599,6 +600,10 @@ void Load() {
       }
     };
     loadSoundName(L"TellSoundFile",cfg.tellSoundName);
+    { wchar_t buf2[64]{}; if (GetPrivateProfileStringW(L"GustoHUD",L"AdvInputChannel",L"",buf2,64,settingsPath.c_str())&&buf2[0]) {
+        std::string v; for(wchar_t c:buf2){ if(!c)break; v.push_back(c<128?char(c):' '); }
+        if (v.size() >= 2 && v.size() <= 16 && v[0] == '/') cfg.advInputChannel = v;
+      } }
     loadSoundName(L"InviteSoundFile",cfg.inviteSoundName);
   }
   cfg.triggers=get(L"Triggers",0)!=0;
@@ -1230,6 +1235,12 @@ struct AdvChanRow { Button rect; int chanIdx = 0; std::string name; bool joined 
 bool advChanPopupOpen = false;
 Button advChanPopupRect{};
 std::vector<AdvChanRow> advChanPopupRows;
+struct AdvInputChan { const char* label; const char* prefix; };
+constexpr AdvInputChan kAdvInputChans[] = {{"Say","/say"},{"Tell","/tell"},{"Guild","/guildsay"},{"Group","/groupsay"},{"Raid","/raidsay"},{"OOC","/ooc"},{"Auction","/auction"},{"Shout","/shout"},{"Emote","/emote"}};
+bool advInputMenuOpen = false;
+Button advInputMenuRect{};
+struct AdvInputMenuRow { Button rect; int idx = 0; };
+std::vector<AdvInputMenuRow> advInputMenuRows;
 std::vector<AdvChatLine> advChatLines;
 int advChatScroll = 0; // lines scrolled up from the bottom (0 = follow)
 bool advChatStick = true; // follow newest messages unless user scrolled up
@@ -1342,7 +1353,7 @@ void AdvSendChatInput() {
   if (text.empty()) { advChatInput.clear(); advChatCursor = 0; return; }
   if (advChatHistory.empty() || advChatHistory.back() != text) advChatHistory.push_back(text);
   advChatHistIdx = -1;
-  const std::string cmd = (text[0] == '/') ? text : "/say " + text;
+  const std::string cmd = (text[0] == '/') ? text : cfg.advInputChannel + " " + text;
   // SubmitHudCommand calls the original InterpretCmd directly, bypassing the
   // detour, so Gusto-only commands (/ct, /gusto, ...) must be handled here.
   bool handled = false;
@@ -1510,6 +1521,12 @@ void Action(int a) {
       const std::string nm = AdvChanDefaultName(chanIdx);
       if (!nm.empty()) SubmitHudCommand(("/join " + nm).c_str());
     }
+    return;
+  }
+  if (a >= 800 && a < 809) {
+    { Guard guard; cfg.advInputChannel = kAdvInputChans[a - 800].prefix; }
+    advInputMenuOpen = false;
+    Save();
     return;
   }
   if(a==140){menuPage=8;return;}
@@ -1902,9 +1919,23 @@ LRESULT CALLBACK HudWndProc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp) {
     } else if ((message == WM_LBUTTONDOWN || message == WM_LBUTTONDBLCLK) && OwnedPoint(x, y)) {
       ownedLeft = true;
       if (advChanPopupOpen && !Inside(x, y, advChanPopupRect)) advChanPopupOpen = false;
+      if (advInputMenuOpen && !Inside(x, y, advInputMenuRect)) advInputMenuOpen = false;
       blockLeftUntil = GetTickCount64() + 250;
       consumed = true;
-      bool button = false;
+      bool popupHandled = false;
+      if ((advChanPopupOpen && Inside(x, y, advChanPopupRect)) ||
+          (advInputMenuOpen && Inside(x, y, advInputMenuRect))) {
+        // Popup rows draw over the chat log; handle them here so the click
+        // cannot fall through to a dialog/timestamp/item hit underneath.
+        popupHandled = true;
+        for (auto b : buttons)
+          if (Inside(x, y, b) && ((b.action >= 600 && b.action < 611) || (b.action >= 800 && b.action < 809))) {
+            Action(b.action);
+            break;
+          }
+      }
+      bool button = popupHandled;
+      if (!popupHandled) {
       for (const auto& hit : advHits) {
         if (!Inside(x, y, hit.rect)) continue;
         if (hit.kind == 1) {
@@ -1965,6 +1996,7 @@ LRESULT CALLBACK HudWndProc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp) {
           break;
         }
       }
+      } // !popupHandled (advHits / bubble sound+link hits)
       if (!button) {
         for (const auto& hit : bubbleScrollHits) {
           if (!Inside(x, y, hit.rect)) continue;
@@ -2098,7 +2130,7 @@ LRESULT CALLBACK HudWndProc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp) {
         // popup toggled / leave sent: do not fall through to menu toggle
       } else if (cfg.advChat && advChatBounds.w > 0 && Inside(x, y, advChatBounds)) {
         // Right-clicks inside the advanced chat window do not toggle the menu.
-        if (Inside(x, y, advInputRect)) AdvSetFocus(true);
+        if (Inside(x, y, advInputRect)) { AdvSetFocus(true); advInputMenuOpen = !advInputMenuOpen; }
       } else if (GetKeyState(VK_MENU) < 0 || !MapHit(x, y))
         menu = !menu;
       else
@@ -9116,11 +9148,41 @@ void DrawAdvChatWindow(const D3DVIEWPORT8& view) {
       canvas.Rect(inX + 5 * s, inputY + 3 * s, std::min(inTextMaxW + 2 * s, canvas.Width(inViewText, 0, s) + 2 * s), fontH + 2 * s, 0xff2a4a73u);
     canvas.Text(inX + 6 * s, inputY + 4 * s, inViewText, 0xffffffffu, 0, s, false, false);
   } else if (!advChatFocus) {
-    canvas.Text(inX + 6 * s, inputY + 4 * s, "Say...  (/t name msg)", 0xff66707fu, 0, s, false, false);
+    { std::string chanLabel = "Say";
+      for (const auto& c : kAdvInputChans) if (cfg.advInputChannel == c.prefix) chanLabel = c.label;
+      canvas.Text(inX + 6 * s, inputY + 4 * s, chanLabel + "...  (/t name msg)", 0xff66707fu, 0, s, false, false); }
   }
   if (advChatFocus && (now % 1000) < 500) {
     if (inCursorX < inX + inW - 2)
       canvas.Rect(inCursorX, inputY + 3 * s, std::max(1.f, s), fontH, TextColor);
+  }
+  if (advInputMenuOpen) {
+    advInputMenuRows.clear();
+    const float menuW2 = 150.f * s;
+    const float rowH3 = chipH + 2 * s;
+    const float menuH2 = rowH3 * 9.f + 8 * s;
+    const float menuX2 = advInputRect.x;
+    float menuY2 = advInputRect.y - menuH2 - 4 * s;
+    if (menuY2 < advChatBounds.y + 4) menuY2 = advChatBounds.y + 4;
+    advInputMenuRect = {menuX2, menuY2, menuW2, menuH2, 0};
+    canvas.Rect(menuX2, menuY2, menuW2, menuH2, applyOp(0xf210141cu));
+    canvas.Rect(menuX2, menuY2, menuW2, 1, applyOp(0xff9fb4c9u));
+    canvas.Rect(menuX2, menuY2 + menuH2 - 1, menuW2, 1, applyOp(0xff3d4a59u));
+    canvas.Rect(menuX2, menuY2, 1, menuH2, applyOp(0xff3d4a59u));
+    canvas.Rect(menuX2 + menuW2 - 1, menuY2, 1, menuH2, applyOp(0xff3d4a59u));
+    float ry3 = menuY2 + 4 * s;
+    for (int i = 0; i < 9; ++i) {
+      const Button row{menuX2 + 4 * s, ry3, menuW2 - 8 * s, rowH3, 800 + i};
+      const bool hov = Inside(float(mouse.x), float(mouse.y), row);
+      const bool sel = cfg.advInputChannel == kAdvInputChans[i].prefix;
+      canvas.Rect(row.x, row.y, row.w, row.h, applyOp(hov ? 0xff2c4a6bu : 0xff1c2836u));
+      canvas.Text(row.x + 6 * s, row.y + 3 * s, (sel ? "> " : "  ") + std::string(kAdvInputChans[i].label), applyOp(sel ? 0xffe8eef5u : 0xffc7d3e0u), 0, s, false, false);
+      buttons.push_back(row);
+      advInputMenuRows.push_back({row, i});
+      ry3 += rowH3;
+    }
+  } else {
+    advInputMenuRows.clear();
   }
   advResizeRect = {x + w - 16 * s, y + h - 16 * s, 16 * s, 16 * s, 0};
   canvas.Line(advResizeRect.x + 3 * s, advResizeRect.y + advResizeRect.h - 3 * s,
@@ -10343,6 +10405,7 @@ void AdvParseChannelsLine(const char* text){
   const std::string_view sv(text);
   const auto pos=sv.find("Channels:");
   if(pos==std::string_view::npos)return;
+  advKnownChannels.clear(); // this line lists every joined channel; drop stale entries (e.g. after /leave)
   std::size_t i=pos+9;
   while(i<sv.size()){
     while(i<sv.size()&&!(sv[i]>='0'&&sv[i]<='9'))++i;
@@ -10356,7 +10419,9 @@ void AdvParseChannelsLine(const char* text){
     if(open==std::string_view::npos)break;
     const std::string name(sv.substr(i,open-i));
     if(num>=1&&num<=10&&!name.empty())advKnownChannels[num]=name;
-    i=open+1;
+    const auto close=sv.find(')',open);
+    if(close==std::string_view::npos)break;
+    i=close+1; // skip the "(count)" population; its digits are not the next channel number
   }
 }
 std::string AdvChanDefaultName(int chanIdx){
