@@ -7849,13 +7849,37 @@ void EnsureAdvChatColorsLoaded() {
     }
   }
 }
-std::uint32_t AdvPlayerChatColor(int chatColor) { // 0 = no defined color, caller falls back
-  if (chatColor < 256) return 0; // basic palette codes keep the per-tab colors
-  const int idx = chatColor - 256;
-  if (idx < 0 || idx >= int(advUserColors.size())) return 0;
-  EnsureAdvChatColorsLoaded();
-  if (!advUserColorPresent[std::size_t(idx)]) return 0;
-  return 0xff000000u | advUserColors[std::size_t(idx)];
+std::uint32_t AdvPlayerChatColor(int chatColor) {
+  // TAKP native rules (color resolver at 0x4116b8):
+  //  code > 255: User_(code-255) from eqclient.ini [TextColors]; a missing or
+  //    all-zero slot substitutes 0xF0F0F0 (light gray).
+  //  code <= 255: hardcoded basic palette switch (0/9 light, 10 lighter,
+  //    12/8 grays, 2/14 greens, 4/16 blues, 6 magenta, 13 red, 15 yellow,
+  //    18 cyan, 20 black, everything else dark gray 0x606060).
+  if (chatColor >= 256) {
+    const int idx = chatColor - 256;
+    if (idx < 0 || idx > 0x47) return 0xfff0f0f0u;
+    EnsureAdvChatColorsLoaded();
+    if (!advUserColorPresent[std::size_t(idx)]) return 0xfff0f0f0u;
+    const std::uint32_t rgb = advUserColors[std::size_t(idx)];
+    return rgb ? (0xff000000u | rgb) : 0xfff0f0f0u;
+  }
+  switch (chatColor) {
+    case 0: case 9: return 0xfff0f0f0u;
+    case 2: return 0xff008000u;
+    case 4: return 0xff000080u;
+    case 6: return 0xfff000f0u;
+    case 8: return 0xff808080u;
+    case 10: return 0xffe0e0e0u;
+    case 12: return 0xffa0a0a0u;
+    case 13: return 0xfff00000u;
+    case 14: return 0xff00f000u;
+    case 15: return 0xfff0f000u;
+    case 16: return 0xff0000f0u;
+    case 18: return 0xff00f0f0u;
+    case 20: return 0xff000000u;
+    default: return 0xff606060u;
+  }
 }
 // Crosstalk (cross-server relay chat): "/ct <message>" sends to the relay
 // (tools/crosstalk_relay.py); received lines land in the Crosstalk tab
