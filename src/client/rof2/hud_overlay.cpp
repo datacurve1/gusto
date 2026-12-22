@@ -151,6 +151,9 @@ struct Settings {
   bool recastTimers=false,recastLeftAlign=false,buffClickThru=false; // Zeal ui_buff
   bool zealInput=true; // Zeal UseZealInput (native chat box enhancements)
   bool brownSkeletons=false; // Zeal BrownSkeletons patch
+  bool lootHideLooted=false, lootCtrlRightClick=true, lootCompactLinkAll=true, lootAltDelimiter=false; // Zeal looting.cpp
+  int lootLastItem=0, protectValue=10;
+  bool protectEnabled=false;
   bool castAutoStand=true,spellBookAutoStand=true,enhancedAutoRun=false,autoFollowEnable=false; float autoFollowDistance=15.f; // Zeal player_movement
   bool netstatVisible=true,tooltipAllContainers=false; int tooltipTimeout=500; // Zeal netstat/tooltip
   bool buffPanel=false; // Gusto custom buff panel (opt-in; native timers default)
@@ -482,7 +485,7 @@ void Save() {
   put(L"Y", cfg.y);
   put(L"Scale", cfg.scale);
   put(L"Smoothing", cfg.smoothing);
-  put(L"Fov", cfg.fov); put(L"SensX",cfg.sensX); put(L"SensY",cfg.sensY); put(L"Sens3X",cfg.sens3X); put(L"Sens3Y",cfg.sens3Y); put(L"OldSens",cfg.useOldSens); put(L"CamLock",cfg.camLock); put(L"SelfClickThru",cfg.selfClickThru); put(L"PlayerClickThru",cfg.playerClickThru); put(L"LeftClickCon",cfg.leftClickCon); put(L"DampenLev",cfg.dampenLev); put(L"ToggleOverheadView",cfg.toggleOverheadView); put(L"ToggleZealView",cfg.toggleZealView); put(L"ToggleFree1View",cfg.toggleFree1View); put(L"ToggleFree2View",cfg.toggleFree2View); put(L"PanDelay",cfg.panDelay); put(L"RecastTimers",cfg.recastTimers); put(L"RecastTimersLeftAlign",cfg.recastLeftAlign); put(L"BuffClickThru",cfg.buffClickThru); put(L"ZealInput",cfg.zealInput); put(L"BrownSkeletons",cfg.brownSkeletons); put(L"CastAutoStand",cfg.castAutoStand); put(L"SpellBookAutoStand",cfg.spellBookAutoStand); put(L"EnhancedAutoRun",cfg.enhancedAutoRun);
+  put(L"Fov", cfg.fov); put(L"SensX",cfg.sensX); put(L"SensY",cfg.sensY); put(L"Sens3X",cfg.sens3X); put(L"Sens3Y",cfg.sens3Y); put(L"OldSens",cfg.useOldSens); put(L"CamLock",cfg.camLock); put(L"SelfClickThru",cfg.selfClickThru); put(L"PlayerClickThru",cfg.playerClickThru); put(L"LeftClickCon",cfg.leftClickCon); put(L"DampenLev",cfg.dampenLev); put(L"ToggleOverheadView",cfg.toggleOverheadView); put(L"ToggleZealView",cfg.toggleZealView); put(L"ToggleFree1View",cfg.toggleFree1View); put(L"ToggleFree2View",cfg.toggleFree2View); put(L"PanDelay",cfg.panDelay); put(L"RecastTimers",cfg.recastTimers); put(L"RecastTimersLeftAlign",cfg.recastLeftAlign); put(L"BuffClickThru",cfg.buffClickThru); put(L"ZealInput",cfg.zealInput); put(L"BrownSkeletons",cfg.brownSkeletons); put(L"LootHideLooted",cfg.lootHideLooted); put(L"LootCtrlRightClick",cfg.lootCtrlRightClick); put(L"LootCompactLinkAll",cfg.lootCompactLinkAll); put(L"LootAltDelimiter",cfg.lootAltDelimiter); put(L"LootLastItem",cfg.lootLastItem); put(L"ProtectEnabled",cfg.protectEnabled); put(L"ProtectValue",cfg.protectValue); put(L"CastAutoStand",cfg.castAutoStand); put(L"SpellBookAutoStand",cfg.spellBookAutoStand); put(L"EnhancedAutoRun",cfg.enhancedAutoRun);
   put(L"AutoFollowEnable",cfg.autoFollowEnable); put(L"AutoFollowDistance",cfg.autoFollowDistance); put(L"NetstatVisibilityState",cfg.netstatVisible); put(L"AltAllContainers",cfg.tooltipAllContainers); put(L"TooltipTime",cfg.tooltipTimeout); put(L"BuffPanel",cfg.buffPanel);
   put(L"MaxZoom", cfg.maxZoom);
   section.push_back(L'\0');
@@ -722,7 +725,7 @@ void Load() {
   cfg.leftClickCon=get(L"LeftClickCon",0)!=0; cfg.dampenLev=get(L"DampenLev",0)!=0; cfg.toggleOverheadView=get(L"ToggleOverheadView",1)!=0; cfg.toggleZealView=get(L"ToggleZealView",1)!=0;
   cfg.toggleFree1View=get(L"ToggleFree1View",1)!=0; cfg.toggleFree2View=get(L"ToggleFree2View",1)!=0;
   cfg.panDelay=std::clamp(get(L"PanDelay",0),0,5000); cfg.recastTimers=get(L"RecastTimers",0)!=0; cfg.recastLeftAlign=get(L"RecastTimersLeftAlign",0)!=0;
-  cfg.buffClickThru=get(L"BuffClickThru",0)!=0; cfg.zealInput=get(L"ZealInput",1)!=0; cfg.brownSkeletons=get(L"BrownSkeletons",0)!=0; cfg.castAutoStand=get(L"CastAutoStand",1)!=0; cfg.spellBookAutoStand=get(L"SpellBookAutoStand",1)!=0;
+  cfg.buffClickThru=get(L"BuffClickThru",0)!=0; cfg.zealInput=get(L"ZealInput",1)!=0; cfg.brownSkeletons=get(L"BrownSkeletons",0)!=0; cfg.lootHideLooted=get(L"LootHideLooted",0)!=0; cfg.lootCtrlRightClick=get(L"LootCtrlRightClick",1)!=0; cfg.lootCompactLinkAll=get(L"LootCompactLinkAll",1)!=0; cfg.lootAltDelimiter=get(L"LootAltDelimiter",0)!=0; cfg.lootLastItem=int(get(L"LootLastItem",0)); cfg.protectEnabled=get(L"ProtectEnabled",0)!=0; cfg.protectValue=int(get(L"ProtectValue",10)); cfg.castAutoStand=get(L"CastAutoStand",1)!=0; cfg.spellBookAutoStand=get(L"SpellBookAutoStand",1)!=0;
   cfg.enhancedAutoRun=get(L"EnhancedAutoRun",0)!=0; cfg.autoFollowEnable=get(L"AutoFollowEnable",0)!=0;
   cfg.autoFollowDistance=number(L"AutoFollowDistance",15.f,1,50); cfg.netstatVisible=get(L"NetstatVisibilityState",1)!=0; cfg.tooltipAllContainers=get(L"AltAllContainers",0)!=0;
   cfg.tooltipTimeout=std::clamp(get(L"TooltipTime",500),0,60000); cfg.buffPanel=get(L"BuffPanel",0)!=0;
@@ -2172,8 +2175,11 @@ LRESULT CALLBACK HudWndProc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp) {
   else if (capture < 0 && GetCapture() == hwnd)
     ReleaseCapture();
   if (arrowCursor) {
-    if (menu || fullMap) SetCursor(nullptr);
-    else SetCursor(LoadCursorW(nullptr,MAKEINTRESOURCEW(32512)));
+    // Bring the real desktop cursor forward: EQ/DXVK blank the Win32 cursor
+    // in fullscreen (the client draws its own sprite from the mouse poll we
+    // suppress while Gusto owns the mouse), so re-assert the arrow here.
+    SetCursor(LoadCursorW(nullptr,MAKEINTRESOURCEW(32512)));
+    ShowCursor(TRUE);
     return TRUE;
   }
   if (consumed)
@@ -7534,6 +7540,22 @@ bool InstallHudHooks(HMODULE module, const ValidatedClient &validation) {
                     reinterpret_cast<void*>(&EditWndKeyHook),
                     reinterpret_cast<void**>(&originalEditWndKey));
   }
+  // Looting hook forward decls (definitions below, before DrawHudOverlay)
+  void __fastcall LootCLootWndDeactivateHook(int,int,int);
+  void __fastcall LootReleaseHook(int,int);
+  void __fastcall LootDestroyHeldHook(void*,int);
+  void __fastcall LootDropHeldItemHook(void*,int,int);
+  void __fastcall LootDropHeldMoneyHook(void*,int,int);
+  void __fastcall LootClickedTradeHook(void*,int);
+  void __fastcall LootRequestSellHook(void*,int,int);
+  void LootInstallRightClickPatch();
+  extern void(__fastcall* originalCLootWndDeactivate)(int,int,int);
+  extern void(__fastcall* originalReleaseLoot)(int,int);
+  extern void(__fastcall* originalDestroyHeld)(void*,int);
+  extern void(__fastcall* originalDropHeldItem)(void*,int,int);
+  extern void(__fastcall* originalDropHeldMoney)(void*,int,int);
+  extern void(__fastcall* originalClickedTrade)(void*,int);
+  extern void(__fastcall* originalRequestSell)(void*,int,int);
   {
     // Runtime-read detour install: if the entry already starts with an
     // eqw E9 jmp, patch length must be 5 (Gusto's trampoline relocates a
@@ -7556,6 +7578,15 @@ bool InstallHudHooks(HMODULE module, const ValidatedClient &validation) {
     installRuntime(0x43600d,5,reinterpret_cast<void*>(&GetGaugeHook),reinterpret_cast<void**>(&originalGetGauge));
     installRuntime(0x4095fe,7,reinterpret_cast<void*>(&BuffPostDrawHook),reinterpret_cast<void**>(&originalBuffPostDraw));
     installRuntime(0x40a2a4,6,reinterpret_cast<void*>(&CastPostDrawHook),reinterpret_cast<void**>(&originalCastPostDraw));
+    // Zeal looting hooks (E9-aware via installRuntime)
+    installRuntime(0x426559,5,reinterpret_cast<void*>(&LootCLootWndDeactivateHook),reinterpret_cast<void**>(&originalCLootWndDeactivate));
+    installRuntime(0x426576,5,reinterpret_cast<void*>(&LootReleaseHook),reinterpret_cast<void**>(&originalReleaseLoot));
+    installRuntime(0x4d0d88,6,reinterpret_cast<void*>(&LootDestroyHeldHook),reinterpret_cast<void**>(&originalDestroyHeld));
+    installRuntime(0x530d7e,5,reinterpret_cast<void*>(&LootDropHeldItemHook),reinterpret_cast<void**>(&originalDropHeldItem));
+    installRuntime(0x5313b3,5,reinterpret_cast<void*>(&LootDropHeldMoneyHook),reinterpret_cast<void**>(&originalDropHeldMoney));
+    installRuntime(0x43964e,11,reinterpret_cast<void*>(&LootClickedTradeHook),reinterpret_cast<void**>(&originalClickedTrade));
+    installRuntime(0x427c83,9,reinterpret_cast<void*>(&LootRequestSellHook),reinterpret_cast<void**>(&originalRequestSell));
+    LootInstallRightClickPatch();
     // Buff click-through: SidlWnd vtable swaps (Zeal hook_type_vtable slots)
     SwapZealVTableSlot(0x5e3ed4, reinterpret_cast<void*>(&BuffDownHook), reinterpret_cast<void**>(&originalBuffDown));
     SwapZealVTableSlot(0x5e3ed8, reinterpret_cast<void*>(&BuffUpHook), reinterpret_cast<void**>(&originalBuffUp));
@@ -9029,12 +9060,588 @@ bool AlarmSet(int minutes,int seconds){
   return true;
 }
 void AlarmHalt(){alarmEnabled=false;alarmStartMs=0;}
+
+// ---- Zeal looting suite (looting.cpp): hide looted corpses, loot-all /
+// loot-last, /linkall, /protect item safeguards, ctrl+right-click loot. ----
+bool lootAllPending=false;
+ULONGLONG lootNextItemTime=0;
+void* lootLastHiddenEntity=nullptr;
+std::uint16_t lootLastHiddenSpawnId=0;
+struct LootProtectedItem{int id=0;std::string name;};
+std::vector<LootProtectedItem> lootProtectedItems;
+bool lootProtectLoaded=false;
+void LootPrint(const std::string& text,int code=273){ InjectLocalChatLine(text.c_str(),code); }
+void* LootWindowPtr(){ void* w=nullptr; const auto a=VA(0x63d65c,sizeof(void*)); if(a)Read(reinterpret_cast<void*>(a),0,w); return w; }
+void* LootActiveCorpse(){ void* e=nullptr; const auto a=VA(0x7f9500,sizeof(void*)); if(a)Read(reinterpret_cast<void*>(a),0,e); return e; }
+bool LootWindowVisible(){ void* w=LootWindowPtr(); BYTE v=0; return w&&Read(w,0x50,v)&&v; }
+std::string LootItemName(void* item){ char buf[65]{}; if(item)Read(item,0,buf); buf[64]=0; return buf; }
+std::uint16_t LootItemId(void* item){ std::uint16_t id=0; if(item)Read(item,0xb4,id); return id; }
+std::string LootStripName(const std::string& s){ auto p=s.find('\''); return p==std::string::npos?s:s.substr(0,p); }
+bool LootWrite(void* base,std::size_t off,const void* data,std::size_t n){
+  SIZE_T w=0; return WriteProcessMemory(GetCurrentProcess(),static_cast<BYTE*>(base)+off,data,n,&w)&&w==n;
+}
+bool LootHideNpcCorpse(void* corpse){
+  if(!corpse)return false;
+  BYTE type=255; if(!Read(corpse,0xa8,type)||type!=2)return false;
+  void* ai=nullptr; if(!Read(corpse,0x84,ai)||!ai)return false;
+  void* va=nullptr; if(!Read(ai,0x0,va)||!va)return false;
+  const std::uint32_t one=1; LootWrite(ai,0x1b4,&one,4);
+  std::uint32_t flags=0; if(Read(va,0xc,flags))LootWrite(va,0xc,&(flags|=0x40000000u),4);
+  return true;
+}
+void LootSetLastHidden(void* corpse){
+  lootLastHiddenEntity=corpse;
+  std::uint16_t id=0; if(corpse)Read(corpse,0x94,id);
+  lootLastHiddenSpawnId=id;
+}
+void LootHandleHideLooted(){
+  bool on=false; {Guard guard;on=cfg.lootHideLooted;}
+  if(!on)return;
+  void* corpse=LootActiveCorpse();
+  if(LootHideNpcCorpse(corpse))LootSetLastHidden(corpse);
+}
+void LootHideNpcCorpses(){
+  LootPrint("Hiding all existing npc corpses.");
+  void* ent=Global(SpawnManager);
+  std::unordered_set<void*> seen;
+  int guard=0;
+  while(ent&&guard++<4096){
+    if(!seen.insert(ent).second)break;
+    LootHideNpcCorpse(ent);
+    void* next=nullptr; if(!Read(ent,0x7c,next))break;
+    ent=next;
+  }
+}
+void LootUnhideLast(){
+  void* corpse=nullptr;
+  if(lootLastHiddenEntity&&lootLastHiddenSpawnId&&Spawn(lootLastHiddenSpawnId)==lootLastHiddenEntity)corpse=lootLastHiddenEntity;
+  bool done=false;
+  if(corpse){
+    BYTE type=255; void* ai=nullptr;
+    if(Read(corpse,0xa8,type)&&type==2&&Read(corpse,0x84,ai)&&ai){
+      std::uint32_t invis=0; if(Read(ai,0x1b4,invis)&&invis){ const std::uint32_t zero=0; LootWrite(ai,0x1b4,&zero,4); done=true; }
+    }
+  }
+  if(!done)LootPrint("No valid last hidden corpse to unhide");
+  LootSetLastHidden(nullptr);
+}
+bool LootCanEquip(void* item){
+  void* ci=Global(LocalPC); if(!item||!ci)return false;
+  using CanUseFn=bool(__thiscall*)(void*,void*);
+  static CanUseFn canUse=nullptr; static bool triedUse=false;
+  if(!triedUse){triedUse=true;canUse=reinterpret_cast<CanUseFn>(VA(0x4bb8e8,5));}
+  if(!canUse||!canUse(ci,item))return false;
+  std::uint32_t equipable=0; Read(item,0xbc,equipable);
+  using CheckSlotFn=bool(__cdecl*)(void*,unsigned,unsigned,void*);
+  static CheckSlotFn checkSlot=nullptr; static bool triedSlot=false;
+  if(!triedSlot){triedSlot=true;checkSlot=reinterpret_cast<CheckSlotFn>(VA(0x4f0db4,5));}
+  if(!checkSlot)return false;
+  for(int i=0;i<21;++i){
+    void* inv=nullptr; Read(ci,0xd7c+std::size_t(i)*4,inv);
+    if(!inv&&checkSlot(ci,equipable,unsigned(i+1),item))return true;
+  }
+  return false;
+}
+bool LootCanStack(void* baseItem,void* addedItem){
+  if(!baseItem||!addedItem)return false;
+  std::uint16_t bid=0,aid=0; Read(baseItem,0xb4,bid); Read(addedItem,0xb4,aid);
+  BYTE st=0; Read(baseItem,0x114,st);
+  if(bid!=aid||!st)return false;
+  BYTE bc=0,ac=0; Read(baseItem,0x116,bc); Read(addedItem,0x116,ac);
+  return int(bc)+int(ac)<=20;
+}
+bool LootCanInventory(void* item){
+  void* ci=Global(LocalPC); if(!item||!ci)return false;
+  if(LootCanEquip(item))return true;
+  BYTE itype=255,isize=0; Read(item,0xb2,itype); Read(item,0xb1,isize);
+  for(int i=0;i<8;++i){
+    void* pack=nullptr; Read(ci,0xdd0+std::size_t(i)*4,pack); if(!pack)return true;
+    BYTE ptype=255,cap=0,szcap=0; Read(pack,0xb2,ptype); Read(pack,0x10d,cap); Read(pack,0x10f,szcap);
+    if(ptype==1&&cap>0&&szcap>=isize&&itype!=1){
+      if(LootCanStack(pack,item))return true;
+      for(int b=0;b<cap;++b){
+        void* bag=nullptr; Read(pack,0xe4+std::size_t(b)*4,bag);
+        if(!bag)return true;
+        if(LootCanStack(bag,item))return true;
+      }
+    }
+  }
+  return false;
+}
+void LootRequestSlot(int slot){
+  void* w=LootWindowPtr(); if(!w)return;
+  using Fn=void(__thiscall*)(void*,unsigned,bool);
+  static Fn fn=nullptr; static bool tried=false;
+  if(!tried){tried=true;fn=reinterpret_cast<Fn>(VA(0x426b02,5));}
+  if(fn)fn(w,unsigned(slot),true);
+}
+void LootedItemStep(){
+  void* ci=Global(LocalPC);
+  void* cursor=nullptr; if(ci)Read(ci,0xd78,cursor);
+  if(cursor){ lootAllPending=false; lootNextItemTime=0; return; }
+  void* lw=LootWindowPtr();
+  if(!lootAllPending||!lw||!LootWindowVisible()){ lootAllPending=false; return; }
+  void* corpse=LootActiveCorpse();
+  void* self=Global(addresses::LocalPlayer);
+  if(!corpse||!self){ lootAllPending=false; return; }
+  const std::string corpseName=LootStripName(LootItemName(corpse));
+  char selfBuf[32]{}; Read(self,0x01,selfBuf); selfBuf[31]=0;
+  const bool isMe=corpseName==std::string(selfBuf);
+  int itemCount=0;
+  for(int i=0;i<30;++i){ void* it=nullptr; Read(lw,0x1b8+std::size_t(i)*4,it); if(it)itemCount++; }
+  if(isMe&&itemCount==1){
+    LootPrint("Loot all but 1 item on your own corpse for safety, you may click the item to loot it yourself.",267);
+    lootAllPending=false; return;
+  }
+  bool skippedLast=false;
+  for(int i=0;i<30;++i){
+    void* item=nullptr; Read(lw,0x1b8+std::size_t(i)*4,item); if(!item)continue;
+    bool loot=false;
+    BYTE nodrop=0; Read(item,0xb0,nodrop);
+    if(isMe&&itemCount>1)loot=true;
+    else if(nodrop!=0)loot=true;
+    if(loot&&!LootCanInventory(item)){
+      LootPrint("Cannot loot "+LootItemName(item)+" - not enough inventory space");
+      lootAllPending=false; loot=false;
+    }
+    int lastItem=0; {Guard guard;lastItem=cfg.lootLastItem;}
+    if(loot&&isMe&&!skippedLast&&lastItem>0&&int(LootItemId(item))==lastItem){ loot=false; skippedLast=true; }
+    if(loot){ LootRequestSlot(i); return; }
+  }
+  lootAllPending=false;
+}
+void LootTickMainLoop(){
+  if(!lootNextItemTime)return;
+  if(!LootWindowVisible()){ lootNextItemTime=0; lootAllPending=false; return; }
+  if(GetTickCount64()>=lootNextItemTime&&lootAllPending){ LootedItemStep(); lootNextItemTime=0; }
+}
+void HudLootPacket(unsigned opcode){
+  if(opcode==0x4031)lootNextItemTime=GetTickCount64()+250;
+}
+std::string LootProtectedFileName(){
+  PlayerSnapshot player; const auto* state=GetClientState();
+  if(!state||!state->GetPlayerSnapshot(player)||player.nameValid==false)return {};
+  std::string name=player.name; const auto sp=name.find(' '); if(sp!=std::string::npos)name.resize(sp);
+  if(name.empty())return {};
+  return (SpellGameDirectory()/std::filesystem::path(std::wstring(name.begin(),name.end())+L"_protected.ini")).string();
+}
+void LootEnsureProtectedLoaded(){
+  if(lootProtectLoaded)return;
+  const std::string file=LootProtectedFileName(); if(file.empty())return;
+  lootProtectLoaded=true;
+  std::ifstream input(file,std::ios::binary); if(!input)return;
+  lootProtectedItems.clear();
+  std::string line; int errors=0;
+  while(std::getline(input,line)){
+    if(!line.empty()&&line.back()=='\r')line.pop_back();
+    auto splitLine=[&](char delim){
+      std::vector<std::string> parts; std::size_t pos=0;
+      while(true){ const auto d=line.find(delim,pos); if(d==std::string::npos){ parts.push_back(line.substr(pos)); break; } parts.push_back(line.substr(pos,d-pos)); pos=d+1; }
+      return parts;
+    };
+    auto fields=splitLine('^');
+    if(fields.size()!=2)fields=splitLine(',');
+    bool ok=false;
+    if(fields.size()==2){
+      int id=0; const auto r=std::from_chars(fields[0].data(),fields[0].data()+fields[0].size(),id);
+      if(r.ec==std::errc{}&&id>0){ lootProtectedItems.push_back({id,std::string(fields[1])}); ok=true; }
+    }
+    if(!ok&&errors++==0)LootPrint("Zeal protect error parsing line: "+line,262);
+  }
+  if(errors)LootPrint("Zeal protect failed to parse "+std::to_string(errors)+" lines",262);
+}
+void LootSaveProtectedItems(){
+  std::sort(lootProtectedItems.begin(),lootProtectedItems.end(),[](const LootProtectedItem& a,const LootProtectedItem& b){return a.id<b.id;});
+  const std::string file=LootProtectedFileName();
+  std::ofstream out(file,std::ios::binary|std::ios::trunc);
+  if(!out){ LootPrint("Error: Failed to save protected item list",262); return; }
+  for(const auto& it:lootProtectedItems)out<<it.id<<"^"<<it.name<<"\n";
+}
+void LootUpdateProtectedItem(int itemId,const std::string& name,bool addOnly=false){
+  LootEnsureProtectedLoaded();
+  auto it=std::find_if(lootProtectedItems.begin(),lootProtectedItems.end(),[itemId](const LootProtectedItem& x){return x.id==itemId;});
+  if(it==lootProtectedItems.end()){
+    LootPrint("protect: Adding item "+std::to_string(itemId)+" ("+name+") to the list");
+    lootProtectedItems.push_back({itemId,name});
+  }else if(addOnly){
+    LootPrint("protect: Item "+std::to_string(itemId)+" ("+name+") already protected");
+    return;
+  }else{
+    LootPrint("protect: Removing item "+std::to_string(itemId)+" ("+name+") from the list",262);
+    lootProtectedItems.erase(it);
+  }
+  LootSaveProtectedItems();
+}
+bool LootIsProtectedId(int itemId){
+  LootEnsureProtectedLoaded();
+  return std::find_if(lootProtectedItems.begin(),lootProtectedItems.end(),[itemId](const LootProtectedItem& x){return x.id==itemId;})!=lootProtectedItems.end();
+}
+bool LootContainerNonEmpty(void* item){
+  BYTE type=255; if(!item||!Read(item,0xb2,type)||type!=1)return false;
+  BYTE cap=0; if(!Read(item,0x10d,cap))return false;
+  for(int i=0;i<cap&&i<10;++i){ void* sub=nullptr; Read(item,0xe4+std::size_t(i)*4,sub); if(sub)return true; }
+  return false;
+}
+bool LootItemProtectedFromSelling(void* item){
+  bool enabled=false; {Guard guard;enabled=cfg.protectEnabled;}
+  if(!enabled||!item)return false;
+  const int id=int(LootItemId(item));
+  if(LootIsProtectedId(id)){ LootPrint("Zeal /protect blocked action: Use /protect off or disable protection with /protect item "+std::to_string(id),262); return true; }
+  if(LootContainerNonEmpty(item)){ LootPrint("Zeal /protect blocked non-empty container: Use /protect off",262); return true; }
+  return false;
+}
+bool LootCursorProtected(void* charInfo){
+  bool enabled=false; int protectValue=10;
+  {Guard guard;enabled=cfg.protectEnabled;protectValue=cfg.protectValue;}
+  if(!enabled||!charInfo)return false;
+  void* cursor=nullptr; Read(charInfo,0xd78,cursor);
+  if(!cursor){
+    std::uint32_t plat=0,gold=0,silver=0,copper=0;
+    Read(charInfo,0xb88,plat); Read(charInfo,0xb8c,gold); Read(charInfo,0xb90,silver); Read(charInfo,0xb94,copper);
+    const long long value=static_cast<long long>(plat)*1000+static_cast<long long>(gold)*100+static_cast<long long>(silver)*10+copper;
+    const bool block=value>=static_cast<long long>(protectValue)*1000;
+    if(block)LootPrint("Zeal /protect blocked action: Use /protect off or change /protect value",262);
+    return block;
+  }
+  const int id=int(LootItemId(cursor));
+  if(LootIsProtectedId(id)){ LootPrint("Zeal /protect blocked action: Use /protect off or disable protection with /protect item "+std::to_string(id),262); return true; }
+  if(LootContainerNonEmpty(cursor)){ LootPrint("Zeal /protect blocked non-empty container: Use /protect off",262); return true; }
+  BYTE type=255; Read(cursor,0xb2,type);
+  std::uint32_t cost=0; Read(cursor,0xc0,cost);
+  long long value=cost;
+  BYTE stackable=0; Read(cursor,0x114,stackable);
+  if(type==0&&stackable){ BYTE sc=0; Read(cursor,0x116,sc); value*=sc; }
+  if(value>=static_cast<long long>(protectValue)*1000){ LootPrint("Zeal /protect blocked action: Use /protect off or change /protect value",262); return true; }
+  return false;
+}
+bool LootTradeProtected(void* wnd){
+  bool enabled=false; {Guard guard;enabled=cfg.protectEnabled;}
+  if(!enabled||!wnd)return false;
+  void* target=nullptr; const auto ta=VA(0x7f94c8,sizeof(void*));
+  if(ta)Read(reinterpret_cast<void*>(ta),0,target);
+  BYTE ttype=255; std::uint16_t tclass=0;
+  if(!target||!Read(target,0xa8,ttype)||ttype==0)return false;
+  if(Read(target,0xa9,tclass)&&tclass==16){ LootPrint("Zeal blocked trading with banker: use /protect off",262); return true; }
+  for(int i=0;i<4;++i){ void* item=nullptr; Read(wnd,0x1d0+std::size_t(i)*4,item); if(item&&LootItemProtectedFromSelling(item))return true; }
+  return false;
+}
+void LootLogCursorAction(const char* action){
+  void* ci=Global(LocalPC); if(!ci)return;
+  void* cursor=nullptr; Read(ci,0xd78,cursor);
+  if(cursor){
+    BYTE type=255; Read(cursor,0xb2,type);
+    if(type==1){
+      BYTE cap=0; Read(cursor,0x10d,cap);
+      for(int i=0;i<cap&&i<10;++i){ void* sub=nullptr; Read(cursor,0xe4+std::size_t(i)*4,sub); if(sub)LootPrint(std::string(action)+" "+LootItemName(sub)+" in bag"); }
+    }
+    const std::string nm=LootItemName(cursor);
+    LootPrint(std::string(action)+" "+(nm.empty()?std::string("unknown"):nm));
+    return;
+  }
+  std::uint32_t plat=0,gold=0,silver=0,copper=0;
+  Read(ci,0xb88,plat); Read(ci,0xb8c,gold); Read(ci,0xb90,silver); Read(ci,0xb94,copper);
+  if(plat||gold||silver||copper)
+    LootPrint(std::string(action)+" "+std::to_string(plat)+" pp, "+std::to_string(gold)+" gp, "+std::to_string(silver)+" sp, "+std::to_string(copper)+" cp");
+}
+using LootDeactivateFn=void(__fastcall*)(int,int,int);
+LootDeactivateFn originalCLootWndDeactivate=nullptr;
+using LootReleaseFn=void(__fastcall*)(int,int);
+LootReleaseFn originalReleaseLoot=nullptr;
+void __fastcall LootCLootWndDeactivateHook(int uk,int unused,int lootwnd){
+  LootHandleHideLooted();
+  if(originalCLootWndDeactivate)originalCLootWndDeactivate(uk,unused,lootwnd);
+}
+void __fastcall LootReleaseHook(int uk,int lootwnd){
+  LootHandleHideLooted();
+  if(originalReleaseLoot)originalReleaseLoot(uk,lootwnd);
+}
+using LootDestroyFn=void(__fastcall*)(void*,int);
+LootDestroyFn originalDestroyHeld=nullptr;
+void __fastcall LootDestroyHeldHook(void* charInfo,int unused){
+  if(LootCursorProtected(charInfo))return;
+  LootLogCursorAction("Destroying");
+  if(originalDestroyHeld)originalDestroyHeld(charInfo,unused);
+}
+using LootDropFn=void(__fastcall*)(void*,int,int);
+LootDropFn originalDropHeldItem=nullptr, originalDropHeldMoney=nullptr;
+void __fastcall LootDropHeldItemHook(void* game,int unused,int printMessage){
+  if(LootCursorProtected(Global(LocalPC)))return;
+  LootLogCursorAction("Dropping");
+  if(originalDropHeldItem)originalDropHeldItem(game,unused,printMessage);
+}
+void __fastcall LootDropHeldMoneyHook(void* game,int unused,int printMessage){
+  if(LootCursorProtected(Global(LocalPC)))return;
+  LootLogCursorAction("Dropping");
+  if(originalDropHeldMoney)originalDropHeldMoney(game,unused,printMessage);
+}
+using LootTradeFn=void(__fastcall*)(void*,int);
+LootTradeFn originalClickedTrade=nullptr;
+void __fastcall LootClickedTradeHook(void* wnd,int unused){
+  if(LootTradeProtected(wnd))return;
+  if(originalClickedTrade)originalClickedTrade(wnd,unused);
+}
+using LootSellFn=void(__fastcall*)(void*,int,int);
+LootSellFn originalRequestSell=nullptr;
+void __fastcall LootRequestSellHook(void* wnd,int unused,int param){
+  void* item=nullptr;
+  if(wnd){ void* slot=nullptr; if(Read(wnd,0x288,slot)&&slot)Read(slot,0,item); }
+  if(item&&LootItemProtectedFromSelling(item))return;
+  if(originalRequestSell)originalRequestSell(wnd,unused,param);
+}
+void* origLootCorpseAddr=nullptr;
+int __fastcall LootRightClickHook(void* game,int unused,void* entity,int param){
+  bool ctrlGate=false; {Guard guard;ctrlGate=cfg.lootCtrlRightClick;}
+  if(ctrlGate){
+    void* mgr=nullptr; const auto ma=VA(0x809db4,sizeof(void*));
+    if(ma&&Read(reinterpret_cast<void*>(ma),0,mgr)&&mgr){
+      BYTE ctrl=0; Read(mgr,0x56,ctrl);
+      if(!ctrl)return 0;
+    }
+  }
+  using Fn=int(__fastcall*)(void*,int,void*,int);
+  return reinterpret_cast<Fn>(origLootCorpseAddr)(game,unused,entity,param);
+}
+void LootLinkAll(const std::string& channel,const std::string& optionalText){
+  void* lw=LootWindowPtr();
+  if(!lw||!LootWindowVisible()){ LootPrint("Looting window not visible"); return; }
+  struct Info{int id;int count;std::string name;};
+  std::vector<Info> items;
+  for(int i=0;i<30;++i){ void* it=nullptr; Read(lw,0x1b8+std::size_t(i)*4,it); if(it)items.push_back({int(LootItemId(it)),1,LootItemName(it)}); }
+  if(items.empty())return;
+  std::sort(items.begin(),items.end(),[](const Info& a,const Info& b){return a.name<b.name;});
+  bool compact=false; {Guard guard;compact=cfg.lootCompactLinkAll;}
+  if(compact&&items.size()>1){
+    std::vector<Info> unpacked=items; items.resize(1);
+    for(std::size_t i=1;i<unpacked.size();++i){
+      if(unpacked[i].id==items.back().id)items.back().count++;
+      else items.push_back(unpacked[i]);
+    }
+  }
+  const char* delimiter=nullptr; bool alt=false; {Guard guard;alt=cfg.lootAltDelimiter;}
+  delimiter=alt?" | ":", ";
+  auto linkOf=[&](const Info& in){
+    std::string s; s.push_back(char(0x12)); s+="0";
+    char idbuf[8]; std::snprintf(idbuf,sizeof(idbuf),"%06d",in.id); s+=idbuf; s+=in.name; s.push_back(char(0x12));
+    if(in.count>1)s+=" ("+std::to_string(in.count)+")";
+    return s;
+  };
+  if(!channel.empty()){
+    const int maxLinks=optionalText.empty()?10:9;
+    int linkCount=0; std::string linkText;
+    auto flush=[&](){
+      if(linkText.empty())return;
+      std::string out=linkText;
+      if(!optionalText.empty())out+=" "+optionalText;
+      void* self=Global(addresses::LocalPlayer);
+      auto sendCdecl=[&](std::uintptr_t va){
+        using Fn=int(__cdecl*)(void*,const char*);
+        static Fn fn=nullptr; 
+        fn=reinterpret_cast<Fn>(VA(va,5));
+        if(fn&&self)fn(self,out.c_str());
+      };
+      if(channel.rfind("rs",0)==0){
+        using Fn=int(__fastcall*)(void*,int,const char*);
+        static Fn fn=nullptr; static bool tried=false;
+        if(!tried){tried=true;fn=reinterpret_cast<Fn>(VA(0x49e2e8,5));}
+        void* raid=nullptr; const auto ra=VA(0x7914d0,sizeof(void*)); if(ra)Read(reinterpret_cast<void*>(ra),0,raid);
+        if(fn&&raid)fn(raid,0,out.c_str());
+      }
+      else if(channel.rfind("gs",0)==0)sendCdecl(0x4f82a8);
+      else if(channel.rfind("gu",0)==0)sendCdecl(0x4f4bd1);
+      else if(channel.rfind("ooc",0)==0)sendCdecl(0x4f8346);
+      else if(channel.rfind("auc",0)==0)sendCdecl(0x4f8325);
+      else sendCdecl(0x4f8172);
+      linkText.clear(); linkCount=0;
+    };
+    for(const auto& in:items){
+      if(linkCount)linkText+=delimiter;
+      linkCount++; linkText+=linkOf(in);
+      if(linkCount>=maxLinks)flush();
+    }
+    flush();
+    return;
+  }
+  void* mgr=nullptr; const auto ma=VA(0x63d5d0,sizeof(void*));
+  if(ma)Read(reinterpret_cast<void*>(ma),0,mgr);
+  using GetActiveFn=void*(__thiscall*)(void*);
+  static GetActiveFn getActive=nullptr; static bool triedActive=false;
+  if(!triedActive){triedActive=true;getActive=reinterpret_cast<GetActiveFn>(VA(0x41114a,5));}
+  void* chatWnd=mgr&&getActive?getActive(mgr):nullptr;
+  void* edit=nullptr; if(chatWnd)Read(chatWnd,0x138,edit);
+  if(!edit){ LootPrint("No active chat window found"); return; }
+  std::uint32_t linkCountNow=0; Read(edit,0x204,linkCountNow);
+  using ReplaceFn=void(__thiscall*)(void*,ZealCxStrView,int);
+  using AddTagFn=void(__thiscall*)(void*,int,const char*);
+  using CtorFn=void(__thiscall*)(ZealCxStrView*,const char*);
+  using FreeFn=void(__thiscall*)(const void*,void*);
+  static ReplaceFn replaceFn=nullptr; static AddTagFn addTagFn=nullptr;
+  static CtorFn ctorFn=nullptr; static FreeFn freeFn=nullptr;
+  static bool triedFns=false;
+  if(!triedFns){
+    triedFns=true;
+    replaceFn=reinterpret_cast<ReplaceFn>(VA(0x5a3f00,5));
+    addTagFn=reinterpret_cast<AddTagFn>(VA(0x5a2920,5));
+    ctorFn=reinterpret_cast<CtorFn>(VA(0x575f30,5));
+    freeFn=reinterpret_cast<FreeFn>(VA(0x575dc0,5));
+  }
+  auto replaceSel=[&](const std::string& s){
+    if(!replaceFn||!ctorFn)return;
+    ZealCxStrView tmp{}; ctorFn(&tmp,s.c_str());
+    replaceFn(edit,tmp,0);
+    if(freeFn&&tmp.data)freeFn(&tmp,tmp.data);
+  };
+  for(std::size_t i=0;i<items.size();++i){
+    if(i>0)replaceSel(delimiter);
+    if(addTagFn&&linkCountNow<10){ addTagFn(edit,items[i].id,items[i].name.c_str()); linkCountNow++; }
+    else replaceSel(items[i].name);
+    if(items[i].count>1)replaceSel(" ("+std::to_string(items[i].count)+")");
+  }
+  using SetFocusFn=void(__thiscall*)(void*);
+  static SetFocusFn setFocusFn=nullptr; static bool triedFocus=false;
+  if(!triedFocus){triedFocus=true;setFocusFn=reinterpret_cast<SetFocusFn>(VA(0x572290,5));}
+  if(setFocusFn)setFocusFn(edit);
+}
+bool LootParseLinkId(const std::string& link,int& idOut,std::string& nameOut){
+  if(link.size()<9||link.front()!=char(0x12)||link.back()!=char(0x12))return false;
+  const std::string idStr=link.substr(2,6);
+  int v=0; const auto r=std::from_chars(idStr.data(),idStr.data()+idStr.size(),v);
+  if(r.ec!=std::errc{}||v<=0)return false;
+  idOut=v; nameOut=link.substr(8,link.length()-1-8);
+  return true;
+}
+bool LootHandleCommand(const std::string& cmd,const std::vector<std::string>& args){
+  auto lowerEq=[&](const std::string& s,const char* want){ return hud::LowerAscii(s)==want; };
+  if(cmd=="/hidecorpse"||cmd=="/hc"||cmd=="/hideco"||cmd=="/hidec"){
+    if(args.size()==1&&lowerEq(args[0],"looted")){
+      bool v=false; {Guard guard;cfg.lootHideLooted=!cfg.lootHideLooted;v=cfg.lootHideLooted;}
+      Save();
+      LootPrint(v?"Corpses will be hidden after looting.":"Corpses will no longer be hidden after looting.");
+    }else if(args.size()==1&&args[0]=="showlast")LootUnhideLast();
+    else if(args.size()==1&&args[0]=="npc")LootHideNpcCorpses();
+    else LootPrint("/hidecorpse zeal options: looted, showlast, npc");
+    return true;
+  }
+  if(cmd=="/lootall"){
+    if(!LootWindowVisible())LootPrint("Looting window not visible");
+    else{ lootAllPending=true; LootedItemStep(); }
+    return true;
+  }
+  if(cmd=="/linkall"){
+    if(args.size()==1&&args[0]=="compact"){
+      bool now=false; {Guard guard;cfg.lootCompactLinkAll=!cfg.lootCompactLinkAll;now=cfg.lootCompactLinkAll;}
+      Save();
+      LootPrint("Linkall compact mode set to "+std::string(now?"on":"off"));
+      return true;
+    }
+    LootLinkAll(args.empty()?std::string():args[0],args.size()>1?args[1]:std::string());
+    return true;
+  }
+  if(cmd=="/lootlast"){
+    const char kMarker=char(0x12);
+    if(args.size()>=1&&!args[0].empty()&&args[0].front()==kMarker){
+      std::string link=args[0];
+      for(std::size_t i=1;i<args.size();++i)link+=" "+args[i];
+      int id=0; std::string nm;
+      if(LootParseLinkId(link,id,nm)){ Guard guard;cfg.lootLastItem=id; }
+      else LootPrint("Error: Invalid link item id: "+link.substr(2,6));
+    }else if(args.size()==1){
+      int v=0; const auto r=std::from_chars(args[0].data(),args[0].data()+args[0].size(),v);
+      if(r.ec==std::errc{}){ v=std::max(0,v); Guard guard;cfg.lootLastItem=v; }
+      else LootPrint("Usage: /lootlast <item#> (0 to disable) or /lootlast <itemlink>");
+    }else LootPrint("Usage: /lootlast <item#> (0 to disable) or /lootlast <itemlink>");
+    int cur=0; {Guard guard;cur=cfg.lootLastItem;}
+    Save();
+    LootPrint(cur==0?"Loot last item disabled":"Loot last item set to "+std::to_string(cur));
+    return true;
+  }
+  if(cmd=="/lootctrl"){
+    bool showUsage=false; bool now=false;
+    { Guard guard;
+      if(args.empty())cfg.lootCtrlRightClick=!cfg.lootCtrlRightClick;
+      else if(args[0]=="on")cfg.lootCtrlRightClick=true;
+      else if(args[0]=="off")cfg.lootCtrlRightClick=false;
+      else showUsage=true;
+      now=cfg.lootCtrlRightClick;
+    }
+    Save();
+    if(showUsage)LootPrint("Usage: /lootctrl, /lootctrl on, /lootctrl off");
+    LootPrint("Ctrl right click loot: "+std::string(now?"On":"Off"));
+    return true;
+  }
+  if(cmd=="/protect"){
+    LootEnsureProtectedLoaded();
+    auto printStatus=[&](){
+      bool on=false; int val=10; {Guard guard;on=cfg.protectEnabled;val=cfg.protectValue;}
+      if(on)LootPrint("protect: ON, Value: "+std::to_string(val)+" pp, ItemCount: "+std::to_string(lootProtectedItems.size()));
+      else LootPrint("protect: OFF",262);
+    };
+    if(args.size()==1&&args[0]=="on"){ Guard guard;cfg.protectEnabled=true; Save(); }
+    else if(args.size()==1&&args[0]=="off"){ Guard guard;cfg.protectEnabled=false; Save(); }
+    else if(args.size()==1&&args[0]=="list"){
+      LootPrint("Protected items: "+std::to_string(lootProtectedItems.size()));
+      for(const auto& it:lootProtectedItems)LootPrint(std::to_string(it.id)+": "+it.name);
+    }
+    else if(args.size()==1&&args[0]=="cursor"){
+      void* ci=Global(LocalPC); void* cursor=nullptr; if(ci)Read(ci,0xd78,cursor);
+      if(cursor)LootUpdateProtectedItem(int(LootItemId(cursor)),LootItemName(cursor));
+      else LootPrint("No valid item in cursor to toggle protect");
+    }
+    else if(args.size()==1&&args[0]=="worn"){
+      void* ci=Global(LocalPC);
+      if(ci)for(int i=0;i<21;++i){ void* it=nullptr; Read(ci,0xd7c+std::size_t(i)*4,it); if(it)LootUpdateProtectedItem(int(LootItemId(it)),LootItemName(it),true); }
+    }
+    else if(args.size()==2&&args[0]=="value"){
+      int v=0; const auto r=std::from_chars(args[1].data(),args[1].data()+args[1].size(),v);
+      if(r.ec==std::errc{}&&v>=0){ Guard guard;cfg.protectValue=v; Save(); }
+      else LootPrint("Usage: /protect value #: blocks destruction of items with a value > # pp");
+    }
+    else if(args.size()==2&&args[0]=="item"){
+      int v=0; const auto r=std::from_chars(args[1].data(),args[1].data()+args[1].size(),v);
+      if(r.ec==std::errc{}&&v>0)LootUpdateProtectedItem(v,"IdOnly");
+      else LootPrint("Usage: /protect item #: toggles protection of item_id == #");
+    }
+    else if(!args.empty()&&!args[0].empty()&&args[0].front()==char(0x12)){
+      std::string link=args[0];
+      for(std::size_t i=1;i<args.size();++i)link+=" "+args[i];
+      int id=0; std::string nm;
+      if(LootParseLinkId(link,id,nm))LootUpdateProtectedItem(id,nm);
+      else LootPrint("Error: Invalid link item id: "+link.substr(2,6));
+    }
+    else{
+      LootPrint("Usage: /protect on, off: enables or disables protection");
+      LootPrint("Usage: /protect list: prints the list of protected item_ids");
+      LootPrint("Usage: /protect value #: blocks destruction of items with a value > # pp");
+      LootPrint("Usage: /protect item #: toggles protection of item_id == #");
+      LootPrint("Usage: /protect <item_link>: toggles item protection from a link");
+      LootPrint("Usage: /protect cursor: toggles protection of item in cursor");
+      LootPrint("Usage: /protect worn: enables protection of all equipped items");
+    }
+    printStatus();
+    return true;
+  }
+  return false;
+}
+void LootInstallRightClickPatch(){
+  const auto site=VA(0x532981,5);
+  if(!site)return;
+  BYTE bytes[5]{}; if(!Read(reinterpret_cast<void*>(site),0,bytes)||bytes[0]!=0xE8)return;
+  std::int32_t rel=0; std::memcpy(&rel,bytes+1,4);
+  origLootCorpseAddr=reinterpret_cast<void*>(site+5+rel);
+  DWORD old=0;
+  if(!VirtualProtect(reinterpret_cast<void*>(site+1),4,PAGE_EXECUTE_READWRITE,&old))return;
+  const std::int32_t disp=static_cast<std::int32_t>(reinterpret_cast<std::intptr_t>(&LootRightClickHook)-(site+5));
+  std::memcpy(reinterpret_cast<void*>(site+1),&disp,4);
+  DWORD ign=0; VirtualProtect(reinterpret_cast<void*>(site+1),4,old,&ign);
+  FlushInstructionCache(GetCurrentProcess(),reinterpret_cast<void*>(site),5);
+}
+
 void DrawHudOverlay(IDirect3DDevice8 *device, void *render) {
   (void)render; // Quarm: viewport matrix comes from g_viewProj (frame entry)
   TickInstanceGate();
   if (!InGame() || !device)
     return;
   TickNameplateOptions();
+  LootTickMainLoop();
   Guard guard;
   ++hudFrames;
   const auto *state = GetClientState();
@@ -9152,18 +9759,9 @@ void DrawHudOverlay(IDirect3DDevice8 *device, void *render) {
     DrawAdvChatWindow(viewport);
   if (menu)
     DrawMenu(viewport);
-  if (menu || fullMap) { // software cursor: OS cursor is unreliable in DXVK exclusive fullscreen
-    const float cx = float(mouse.x), cy = float(mouse.y);
-    const float s = std::max(0.75f, cfg.scale);
-    const float pts[7][2] = {{0,0},{11,12},{6.5f,12},{9.5f,19},{7.5f,20},{4.5f,13},{0,17}};
-    auto fan = [&](float k, std::uint32_t col){
-      for (int i = 1; i + 1 < 7; ++i)
-        canvas.Tri(canvas.V(cx+pts[0][0]*s*k,cy+pts[0][1]*s*k,col),
-                   canvas.V(cx+pts[i][0]*s*k,cy+pts[i][1]*s*k,col),
-                   canvas.V(cx+pts[i+1][0]*s*k,cy+pts[i+1][1]*s*k,col));
-    };
-    fan(1.3f, 0xff000000u);
-    fan(1.0f, 0xffffffffu);
+  if (menu || fullMap) { // keep the real desktop cursor visible in fullscreen
+    SetCursor(LoadCursorW(nullptr,MAKEINTRESOURCEW(32512)));
+    ShowCursor(TRUE);
   }
   canvas.Flush();
 }
@@ -9235,8 +9833,6 @@ bool HudShouldSuppressNativeChat(int chatColor, const char* text) {
 }
 void HudChatText(const char* text, int chatColor) {
   if(!text)return;
-  { static std::ofstream diag(SpellGameDirectory()/L"gusto-chatlog.txt", std::ios::app);
-    if(diag){ char head[48]{}; std::snprintf(head,sizeof(head),"%.*s",47,text); diag<<"code="<<chatColor<<" "<<head<<"\n"; diag.flush(); } } // TEMP-DIAG
   Guard guard;
   {
     std::string stamped = HudTimestampedText(HudClassTagText(text).c_str());
@@ -9879,6 +10475,10 @@ bool HandleHudCommand(std::string_view text, std::string &reply) {
         }
       }
       reply="Usage: /follow: Enable / disable auto-follow.; Usage: /follow zeal on, /follow zeal off: Enable / disable zeal follow mode.; Usage: /follow distance <value>: Sets the follow distance in zeal mode.";
+      return true;
+    }
+    if(cmd=="/hidecorpse"||cmd=="/hc"||cmd=="/hideco"||cmd=="/hidec"||cmd=="/lootall"||cmd=="/linkall"||cmd=="/lootlast"||cmd=="/lootctrl"||cmd=="/protect"){
+      LootHandleCommand(cmd,rest(1));
       return true;
     }
     if(cmd=="/assistbar"||cmd=="/raidbars"||cmd=="/timestamp"||cmd=="/triggers"){

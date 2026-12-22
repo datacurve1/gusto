@@ -15,6 +15,7 @@ float HudAaExpPerHourPct(); // Zeal AA exp/hr percent (0..999)
 bool HudZealGaugeOverride(int id,int& value,std::string& text); // Zeal labels.cpp gauges 23-26,34,35
 bool HudAssistIncoming(unsigned opcode,const char* buffer,unsigned len); // Zeal AssistTarget packets; true=consumed
 void HudFloatingPacket(unsigned opcode,const char* buffer,unsigned len); // Zeal HPUpdate heals
+void HudLootPacket(unsigned opcode); // Zeal looting packet timer (0x4031)
 void HudCameraZonePacket(); // ZealCam zone reset (RequestClientZoneChange)
 void HudNoteCombatDamage(unsigned otherId); // bracket combat recency
 bool HudRecentCombat(unsigned otherId,unsigned windowMs);
