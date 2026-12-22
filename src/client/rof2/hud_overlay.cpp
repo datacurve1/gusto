@@ -2423,7 +2423,15 @@ bool PlaySoundAsset(int id){
   if(!tried){tried=true;play=reinterpret_cast<WavePlayFn>(VA(0x4d518b,5));}
   if(!play)return false;
   { static std::ofstream dlog(SpellGameDirectory()/L"gusto-telllog.txt", std::ios::app);
-    if(dlog){ BYTE gb=0xff; Read(manager,0x28,gb); dlog<<"SOUND id="<<id<<" mgr="<<(manager?"y":"n")<<" fn="<<(play?"y":"n")<<" gate="<<int(gb)<<"\n"; dlog.flush(); } } // TEMP-DIAG2
+    if(dlog){ BYTE gb=0xff; Read(manager,0x28,gb);
+      void* slot=nullptr; void* handle=nullptr; int stype=-1; float vol=0.f, vol2=0.f;
+      if(id>=0&&id<1024&&Read(manager,std::size_t(0xffc+id*8),slot)){
+        if(slot){ Read(slot,0x214,handle); Read(slot,0x210,stype); }
+      }
+      Read(manager,0xfec,vol); Read(manager,0xfe8,vol2);
+      dlog<<"SOUND id="<<id<<" mgr="<<(manager?"y":"n")<<" fn="<<(play?"y":"n")<<" gate="<<int(gb)
+          <<" slot="<<(slot?"y":"n")<<" handle="<<(handle?"y":"n")<<" stype="<<stype
+          <<" vol="<<vol<<" vol2="<<vol2<<"\n"; dlog.flush(); } } // TEMP-DIAG3
   { SoundGateBypass gate(manager); play(manager,id,0); }
   return true;
 }
@@ -10390,14 +10398,24 @@ bool AdvParseChannelTellNumber(const char* text,int& numOut){
   return true;
 }
 bool HudShouldSuppressNativeChat(int chatColor, const char* text) {
-  if (cfg.tellWindowsEnabled && (chatColor == 257 || chatColor == 308)) return false; // route via AddOutputText to tell windows
   if (!cfg.mainChatFiltersOff || !cfg.advChat || !text) return false;
   int tab = 0;
   int chanNum = 0;
-  if ((chatColor == 257 || chatColor == 308) && AdvParseChannelTellNumber(text, chanNum)) tab = AdvChannels; // LFG/Ports/custom arrive as tell-type lines
+  const bool chanTell = (chatColor == 257 || chatColor == 308) && AdvParseChannelTellNumber(text, chanNum);
+  if (chanTell) tab = AdvChannels; // LFG/Ports/custom arrive as tell-type lines; checked before the tell-windows bypass (they are not person tells)
+  else if (cfg.tellWindowsEnabled && (chatColor == 257 || chatColor == 308)) return false; // route via AddOutputText to tell windows
   else if (chatColor == 263 || chatColor == 314) tab = AdvOther; // /em displays in Other
   else if (!AdvChannelForColorCode(chatColor, tab)) tab = ClassifyAdvChannel(text);
-  return ((cfg.advChatFilters >> tab) & 1u) != 0;
+  if (!((cfg.advChatFilters >> tab) & 1u)) return false; // tab deselected in Gusto Chat: line returns to the native window
+  if (tab == AdvChannels) {
+    int chanIdx = -1;
+    if (chanTell) chanIdx = chanNum;
+    else if (chatColor >= 290 && chatColor <= 300) chanIdx = chatColor - 290;
+    else if (chatColor >= 315 && chatColor <= 324) chanIdx = chatColor - 314;
+    else if (AdvParseChannelTellNumber(text, chanNum)) chanIdx = chanNum;
+    if (chanIdx >= 0 && chanIdx <= 10 && !((cfg.advChannelMask >> chanIdx) & 1u)) return false; // channel unchecked in the popup: line returns to the native window
+  }
+  return true;
 }
 std::map<int,std::string> advKnownChannels; // chat channel number -> name (from "Channels: ..." system line)
 void AdvParseChannelsLine(const char* text){
