@@ -8216,11 +8216,13 @@ void RecordXtellReplyTarget(const std::string& srvColonName) {
   WriteProcessMemory(GetCurrentProcess(), reinterpret_cast<void*>(ra), buf, 64, &written);
 }
 std::map<std::string, ULONGLONG> xtellProbeDeadlines; // normSrv|lowername -> tick deadline
+ULONGLONG g_lastXtellSendTick = 0; // last cross-server tell send (invalid-command filter window)
 std::map<std::string, std::string> xtellProbeDisplay;   // key -> "Srv:Name" display form
 std::string XtellProbeKey(const std::string& srv, const std::string& name) {
   return CrosstalkNormSrv(srv) + "|" + hud::LowerAscii(name);
 }
 void CrosstalkQueueProbe(const std::string& toSrv, const std::string& toName) {
+  g_lastXtellSendTick = GetTickCount64();
   const std::string ownSrv = CrosstalkServerShortName();
   const std::string ownName = CrosstalkOwnName();
   if (CrosstalkNormSrv(toSrv) == CrosstalkNormSrv(ownSrv) &&
@@ -10820,7 +10822,9 @@ bool AdvParseChannelTellNumber(const char* text,int& numOut){
   numOut=v;
   return true;
 }
+bool XtellRecentInvalidCmd(const char* text); // defined below
 bool HudShouldSuppressNativeChat(int chatColor, const char* text) {
+  if (XtellRecentInvalidCmd(text)) return true;
   if (!cfg.mainChatFiltersOff || !cfg.advChat || !text) return false;
   int tab = 0;
   int chanNum = 0;
@@ -10868,9 +10872,14 @@ void AdvParseChannelsLine(const char* text){
 std::string AdvChanDefaultName(int chanIdx){
   switch(chanIdx){ case 1: return "General"; case 2: return "LFG"; case 3: return "Ports"; default: return {}; }
 }
+bool XtellRecentInvalidCmd(const char* text) {
+  return text && g_lastXtellSendTick && GetTickCount64() - g_lastXtellSendTick < 3000 &&
+         std::strstr(text, "That is not a valid command") != nullptr;
+}
 void HudChatText(const char* text, int chatColor) {
   if(!text)return;
   Guard guard;
+  if (XtellRecentInvalidCmd(text)) return; // game rejects the xtell-shaped command; omit entirely
   {
     std::string stamped = HudTimestampedText(HudClassTagText(text).c_str());
     int advChannel = 0;
