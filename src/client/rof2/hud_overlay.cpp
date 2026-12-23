@@ -354,6 +354,7 @@ struct Settings {
   bool exportOnCamp=false, popFlagsHide=false, popFlagsOnCamp=false; int exportFormat=0; // Zeal outputfile settings
   bool suppressMissedNotes=false, suppressOtherFizzles=false, suppressOtherPets=false, suppressLifeTapFeeling=false; // Zeal chatfilter settings
   bool nameplateExtended=true; int raidShownames=0; // Zeal nameplate extended shownames
+  bool showCursorUiHidden=true; // Zeal hide_ui_cursor ShowCursorWithUiHidden
   bool castAutoStand=true,spellBookAutoStand=true,enhancedAutoRun=false,autoFollowEnable=false; float autoFollowDistance=15.f; // Zeal player_movement
   bool netstatVisible=true,tooltipAllContainers=false; int tooltipTimeout=500; // Zeal netstat/tooltip
   bool buffPanel=false; // Gusto custom buff panel (opt-in; native timers default)
@@ -714,7 +715,7 @@ void Save() {
   put(L"Scale", cfg.scale);
   put(L"Smoothing", cfg.smoothing);
   put(L"Fov", cfg.fov); put(L"SensX",cfg.sensX); put(L"SensY",cfg.sensY); put(L"Sens3X",cfg.sens3X); put(L"Sens3Y",cfg.sens3Y); put(L"OldSens",cfg.useOldSens); put(L"CamLock",cfg.camLock); put(L"SelfClickThru",cfg.selfClickThru); put(L"PlayerClickThru",cfg.playerClickThru); put(L"LeftClickCon",cfg.leftClickCon); put(L"DampenLev",cfg.dampenLev); put(L"ToggleOverheadView",cfg.toggleOverheadView); put(L"ToggleZealView",cfg.toggleZealView); put(L"ToggleFree1View",cfg.toggleFree1View); put(L"ToggleFree2View",cfg.toggleFree2View); put(L"PanDelay",cfg.panDelay); put(L"RecastTimers",cfg.recastTimers); put(L"RecastTimersLeftAlign",cfg.recastLeftAlign); put(L"BuffClickThru",cfg.buffClickThru); put(L"ZealInput",cfg.zealInput); put(L"BrownSkeletons",cfg.brownSkeletons); put(L"LootHideLooted",cfg.lootHideLooted); put(L"LootCtrlRightClick",cfg.lootCtrlRightClick); put(L"LootCompactLinkAll",cfg.lootCompactLinkAll); put(L"LootAltDelimiter",cfg.lootAltDelimiter); put(L"LootLastItem",cfg.lootLastItem); put(L"ProtectEnabled",cfg.protectEnabled); put(L"ProtectValue",cfg.protectValue); put(L"TellWindowsEnabled",cfg.tellWindowsEnabled); put(L"TellWindowsHistory",cfg.tellWindowsHistory); put(L"ShowHelm",cfg.showHelm); put(L"LockToggleBagSlot",cfg.lockToggleBagSlot); put(L"AltTransportCats",cfg.altTransportCats); put(L"CharSelectZone",cfg.charSelectZone); put(L"MouseoverTooltips",cfg.mouseoverTooltips); put(L"MouseoverMaxWidth",cfg.mouseoverMaxWidth); put(L"MouseoverMaxHeight",cfg.mouseoverMaxHeight); put(L"MouseoverSmartScroll",cfg.mouseoverSmartScroll); put(L"EnhancedSpellInfo",cfg.enhancedSpellInfo); put(L"ShowSpellId",cfg.showSpellId); put(L"CastAutoStand",cfg.castAutoStand); put(L"SpellBookAutoStand",cfg.spellBookAutoStand); put(L"EnhancedAutoRun",cfg.enhancedAutoRun);
-  put(L"AutoFollowEnable",cfg.autoFollowEnable); put(L"AutoFollowDistance",cfg.autoFollowDistance); put(L"NetstatVisibilityState",cfg.netstatVisible); put(L"AltAllContainers",cfg.tooltipAllContainers); put(L"TooltipTime",cfg.tooltipTimeout); put(L"BuffPanel",cfg.buffPanel); put(L"SpellFxDisableSprites",cfg.spellFxDisableSprites); put(L"SpellFxBardEffects",cfg.spellFxBardEffects); put(L"SpellFxClassic",cfg.spellFxClassic); put(L"SpellFxBuffEffects",cfg.spellFxBuffEffects); put(L"SpellFxHealingEffects",cfg.spellFxHealingEffects); put(L"BandolierBagSlot",cfg.bandolierBagSlot); put(L"SingleClickGive",cfg.singleClickGive); put(L"SingleClickLogTrade",cfg.singleClickLogTrade); put(L"RightClickToEquip",cfg.rightClickEquip); put(L"ClickFromInventory",cfg.clickFromInventory); put(L"UseAltForClicky",cfg.useAltForClicky); put(L"AddGroupColors",cfg.addGroupColors); put(L"HideFakeSlots",cfg.hideFakeSlots); put(L"ClassicMusic",cfg.classicMusic); put(L"ClassicClasses",cfg.classicClasses); put(L"ExportOnCamp",cfg.exportOnCamp); put(L"ExportFormat",cfg.exportFormat); put(L"PopFlagsHide",cfg.popFlagsHide); put(L"PopFlagsOnCamp",cfg.popFlagsOnCamp); put(L"SuppressMissedNotes",cfg.suppressMissedNotes); put(L"SuppressOtherFizzles",cfg.suppressOtherFizzles); put(L"SuppressOtherPets",cfg.suppressOtherPets); put(L"SuppressLifeTapFeeling",cfg.suppressLifeTapFeeling); put(L"NameplateExtended",cfg.nameplateExtended); put(L"NameplateRaidShownames",cfg.raidShownames);
+  put(L"AutoFollowEnable",cfg.autoFollowEnable); put(L"AutoFollowDistance",cfg.autoFollowDistance); put(L"NetstatVisibilityState",cfg.netstatVisible); put(L"AltAllContainers",cfg.tooltipAllContainers); put(L"TooltipTime",cfg.tooltipTimeout); put(L"BuffPanel",cfg.buffPanel); put(L"SpellFxDisableSprites",cfg.spellFxDisableSprites); put(L"SpellFxBardEffects",cfg.spellFxBardEffects); put(L"SpellFxClassic",cfg.spellFxClassic); put(L"SpellFxBuffEffects",cfg.spellFxBuffEffects); put(L"SpellFxHealingEffects",cfg.spellFxHealingEffects); put(L"BandolierBagSlot",cfg.bandolierBagSlot); put(L"SingleClickGive",cfg.singleClickGive); put(L"SingleClickLogTrade",cfg.singleClickLogTrade); put(L"RightClickToEquip",cfg.rightClickEquip); put(L"ClickFromInventory",cfg.clickFromInventory); put(L"UseAltForClicky",cfg.useAltForClicky); put(L"AddGroupColors",cfg.addGroupColors); put(L"HideFakeSlots",cfg.hideFakeSlots); put(L"ClassicMusic",cfg.classicMusic); put(L"ClassicClasses",cfg.classicClasses); put(L"ExportOnCamp",cfg.exportOnCamp); put(L"ExportFormat",cfg.exportFormat); put(L"PopFlagsHide",cfg.popFlagsHide); put(L"PopFlagsOnCamp",cfg.popFlagsOnCamp); put(L"SuppressMissedNotes",cfg.suppressMissedNotes); put(L"SuppressOtherFizzles",cfg.suppressOtherFizzles); put(L"SuppressOtherPets",cfg.suppressOtherPets); put(L"SuppressLifeTapFeeling",cfg.suppressLifeTapFeeling); put(L"NameplateExtended",cfg.nameplateExtended); put(L"NameplateRaidShownames",cfg.raidShownames); put(L"ShowCursorWithUiHidden",cfg.showCursorUiHidden);
   put(L"MaxZoom", cfg.maxZoom);
   section.push_back(L'\0');
   if (!WritePrivateProfileSectionW(L"GustoHUD",section.c_str(),settingsPath.c_str()))
@@ -977,7 +978,7 @@ void Load() {
   cfg.enhancedAutoRun=get(L"EnhancedAutoRun",0)!=0; cfg.autoFollowEnable=get(L"AutoFollowEnable",0)!=0;
   cfg.autoFollowDistance=number(L"AutoFollowDistance",15.f,1,50); cfg.netstatVisible=get(L"NetstatVisibilityState",1)!=0; cfg.tooltipAllContainers=get(L"AltAllContainers",0)!=0;
   cfg.tooltipTimeout=std::clamp(get(L"TooltipTime",500),0,60000); cfg.buffPanel=get(L"BuffPanel",0)!=0;
-  cfg.spellFxDisableSprites=get(L"SpellFxDisableSprites",0)!=0; cfg.spellFxBardEffects=std::clamp(get(L"SpellFxBardEffects",0),0,3); cfg.spellFxClassic=get(L"SpellFxClassic",0)!=0; cfg.spellFxBuffEffects=std::clamp(get(L"SpellFxBuffEffects",-1),-1,1); cfg.spellFxHealingEffects=std::clamp(get(L"SpellFxHealingEffects",-1),-1,1); cfg.bandolierBagSlot=std::clamp(get(L"BandolierBagSlot",0),0,8); cfg.singleClickGive=get(L"SingleClickGive",0)!=0; cfg.singleClickLogTrade=get(L"SingleClickLogTrade",0)!=0; cfg.rightClickEquip=get(L"RightClickToEquip",0)!=0; cfg.clickFromInventory=get(L"ClickFromInventory",1)!=0; cfg.useAltForClicky=get(L"UseAltForClicky",1)!=0; cfg.addGroupColors=get(L"AddGroupColors",0)!=0; cfg.hideFakeSlots=get(L"HideFakeSlots",0)!=0; cfg.classicMusic=get(L"ClassicMusic",0)!=0; cfg.classicClasses=get(L"ClassicClasses",0)!=0; cfg.exportOnCamp=get(L"ExportOnCamp",0)!=0; cfg.exportFormat=std::clamp(get(L"ExportFormat",0),0,1); cfg.popFlagsHide=get(L"PopFlagsHide",0)!=0; cfg.popFlagsOnCamp=get(L"PopFlagsOnCamp",0)!=0; cfg.suppressMissedNotes=get(L"SuppressMissedNotes",0)!=0; cfg.suppressOtherFizzles=get(L"SuppressOtherFizzles",0)!=0; cfg.suppressOtherPets=get(L"SuppressOtherPets",0)!=0; cfg.suppressLifeTapFeeling=get(L"SuppressLifeTapFeeling",0)!=0; cfg.nameplateExtended=get(L"NameplateExtended",1)!=0; cfg.raidShownames=std::clamp(get(L"NameplateRaidShownames",0),0,7);
+  cfg.spellFxDisableSprites=get(L"SpellFxDisableSprites",0)!=0; cfg.spellFxBardEffects=std::clamp(get(L"SpellFxBardEffects",0),0,3); cfg.spellFxClassic=get(L"SpellFxClassic",0)!=0; cfg.spellFxBuffEffects=std::clamp(get(L"SpellFxBuffEffects",-1),-1,1); cfg.spellFxHealingEffects=std::clamp(get(L"SpellFxHealingEffects",-1),-1,1); cfg.bandolierBagSlot=std::clamp(get(L"BandolierBagSlot",0),0,8); cfg.singleClickGive=get(L"SingleClickGive",0)!=0; cfg.singleClickLogTrade=get(L"SingleClickLogTrade",0)!=0; cfg.rightClickEquip=get(L"RightClickToEquip",0)!=0; cfg.clickFromInventory=get(L"ClickFromInventory",1)!=0; cfg.useAltForClicky=get(L"UseAltForClicky",1)!=0; cfg.addGroupColors=get(L"AddGroupColors",0)!=0; cfg.hideFakeSlots=get(L"HideFakeSlots",0)!=0; cfg.classicMusic=get(L"ClassicMusic",0)!=0; cfg.classicClasses=get(L"ClassicClasses",0)!=0; cfg.exportOnCamp=get(L"ExportOnCamp",0)!=0; cfg.exportFormat=std::clamp(get(L"ExportFormat",0),0,1); cfg.popFlagsHide=get(L"PopFlagsHide",0)!=0; cfg.popFlagsOnCamp=get(L"PopFlagsOnCamp",0)!=0; cfg.suppressMissedNotes=get(L"SuppressMissedNotes",0)!=0; cfg.suppressOtherFizzles=get(L"SuppressOtherFizzles",0)!=0; cfg.suppressOtherPets=get(L"SuppressOtherPets",0)!=0; cfg.suppressLifeTapFeeling=get(L"SuppressLifeTapFeeling",0)!=0; cfg.nameplateExtended=get(L"NameplateExtended",1)!=0; cfg.raidShownames=std::clamp(get(L"NameplateRaidShownames",0),0,7); cfg.showCursorUiHidden=get(L"ShowCursorWithUiHidden",1)!=0;
   CfApplyLifetapFilter();
   CcApplyByte();
 }
@@ -2126,6 +2127,7 @@ void Action(int a) {
   case 357: { Guard guard; cfg.hideFakeSlots=!cfg.hideFakeSlots; } HfsUpdateVisibility(); break;
   case 358: { Guard guard; cfg.classicMusic=!cfg.classicMusic; } break;
   case 359: { Guard guard; cfg.classicClasses=!cfg.classicClasses; } CcApplyByte(); break;
+  case 373: { Guard guard; cfg.showCursorUiHidden=!cfg.showCursorUiHidden; } break;
   case 360: { Guard guard; cfg.exportOnCamp=!cfg.exportOnCamp; } break;
   case 361: { Guard guard; cfg.popFlagsHide=!cfg.popFlagsHide; } break;
   case 362: { Guard guard; cfg.popFlagsOnCamp=!cfg.popFlagsOnCamp; } break;
@@ -4206,6 +4208,7 @@ void DrawMenu(const D3DVIEWPORT8 &view) {
     row("Autofire (ranged)",AfEnabled(),348);
     adjust("Bandolier preferred bag: "+std::to_string(cfg.bandolierBagSlot),349,350);
     row("Hide empty bag slots",cfg.hideFakeSlots,357);
+    row("Cursor while UI hidden (F10)",cfg.showCursorUiHidden,373);
   } else if (menuPage==11) {
     header("Spell effects");
     adjust("Bard song effects (0-3): "+std::to_string(cfg.spellFxBardEffects),340,341);
@@ -11239,6 +11242,99 @@ void LootInstallRightClickPatch(){
   FlushInstructionCache(GetCurrentProcess(),reinterpret_cast<void*>(site),5);
 }
 
+
+// ---- Zeal hide_ui_cursor.cpp port (/uicursor) + entity_manager Dump ----
+void HudDrawUiCursor() {
+  bool enabled = false;
+  { Guard guard; enabled = cfg.showCursorUiHidden; }
+  if (!enabled || !InGame()) return;
+  int screenMode = 0;
+  const auto ma = VA(0x63b918, 4); // ScreenMode (3 = UI hidden/F10)
+  if (ma) Read(reinterpret_cast<void*>(ma), 0, screenMode);
+  if (screenMode != 3) return; // client draws its own cursor with UI visible
+  BYTE rmb = 0;
+  const auto ra = VA(0x7985ea, 1); // right-mouse-look down
+  if (ra) Read(reinterpret_cast<void*>(ra), 0, rmb);
+  if (rmb) return;
+  if (window && GetForegroundWindow() != GetAncestor(window, GA_ROOT)) return;
+  std::int16_t mx = 32767, my = 32767;
+  const auto xa = VA(0x798580, 2), ya = VA(0x798582, 2);
+  if (!xa || !ya) return;
+  Read(reinterpret_cast<void*>(xa), 0, mx);
+  Read(reinterpret_cast<void*>(ya), 0, my);
+  if (mx == 32767 || my == 32767) return;
+  void* mgr = IdWndManager();
+  const int sw = mgr ? IdIntAt(mgr, 0xbc) : 0;
+  const int sh = mgr ? IdIntAt(mgr, 0xc0) : 0;
+  if (sw > 0 && sh > 0 && (mx < 0 || my < 0 || mx >= sw || my >= sh)) return;
+  POINT pt{mx, my};
+  ScalePointToHudSpace(pt);
+  const float viewH = hudViewH > 0 ? hudViewH : (float)(sh > 0 ? sh : 1080);
+  const float scale = 20.f * std::clamp(viewH / 1080.f, 0.8f, 3.f) / 19.f;
+  static const float kOutline[7][2] = {{0, 0}, {0, 16}, {4, 12}, {7, 18}, {9, 17}, {6, 11}, {11, 11}};
+  static const int kTris[5][3] = {{0, 1, 2}, {0, 2, 5}, {0, 5, 6}, {2, 3, 4}, {2, 4, 5}};
+  float ox[7], oy[7];
+  for (int i = 0; i < 7; ++i) {
+    ox[i] = (float)pt.x + kOutline[i][0] * scale;
+    oy[i] = (float)pt.y + kOutline[i][1] * scale;
+  }
+  for (const auto& t : kTris)
+    canvas.Tri(canvas.V(ox[t[0]], oy[t[0]], 0xffffffffu), canvas.V(ox[t[1]], oy[t[1]], 0xffffffffu),
+               canvas.V(ox[t[2]], oy[t[2]], 0xffffffffu));
+  const float lw = std::clamp(scale * 0.07f, 1.f, 3.f);
+  for (int i = 0; i < 7; ++i) {
+    const int j = (i + 1) % 7;
+    canvas.Line(ox[i], oy[i], ox[j], oy[j], 0xff000000u, lw);
+  }
+}
+void EmDumpEntities() {
+  void* head = nullptr;
+  const auto ha = VA(0x7f9498, sizeof(void*));
+  if (ha) Read(reinterpret_cast<void*>(ha), 0, head);
+  struct Row { std::uint16_t id; BYTE type; std::string name; void* ent; };
+  std::vector<Row> rows;
+  for (void* ent = head; ent && rows.size() < 10000;) {
+    char buf[64] = {};
+    Read(ent, 0x01, buf);
+    buf[63] = 0;
+    std::uint16_t id = 0;
+    Read(ent, 0x94, id);
+    BYTE type = 255;
+    Read(ent, 0xa8, type);
+    rows.push_back({id, type, buf, ent});
+    void* next = nullptr;
+    if (!Read(ent, 0x7c, next)) break;
+    ent = next;
+  }
+  SsPrint("Num entities: " + std::to_string(rows.size()) + ", Num in manager: " +
+          std::to_string(rows.size()));
+  for (const auto& r : rows) {
+    if (r.type != 0) continue; // players only (Zeal checks validity first)
+    if (r.id && Spawn(r.id) == r.ent) {
+      char buf[192];
+      std::snprintf(buf, sizeof(buf), "[%u]: name: %s, entity: 0x%08x", (unsigned)r.id, r.name.c_str(),
+                    (unsigned)(std::uintptr_t)r.ent);
+      SsPrint(buf);
+    } else {
+      SsPrint("MISMATCH: client[" + std::to_string(r.id) + "] entity does not match for name: " + r.name);
+    }
+  }
+  int missing = 0, missingCorpses = 0;
+  for (const auto& r : rows) {
+    if (r.id && Spawn(r.id) == r.ent) continue;
+    if (r.type == 2) {
+      ++missingCorpses;
+    } else {
+      ++missing;
+      SsPrint("MISSING: entity[" + std::to_string(r.id) + "]: " + r.name);
+      if (!r.id || Spawn(r.id) != r.ent)
+        SsPrint("IDARRAY MISMATCH: entity[" + std::to_string(r.id) + "]: " + r.name);
+    }
+  }
+  if (missingCorpses) SsPrint("Missing corpse count: " + std::to_string(missingCorpses));
+  (void)missing;
+}
+
 void DrawHudOverlay(IDirect3DDevice8 *device, void *render) {
   (void)render; // Quarm: viewport matrix comes from g_viewProj (frame entry)
   TickInstanceGate();
@@ -11433,6 +11529,7 @@ void DrawHudOverlay(IDirect3DDevice8 *device, void *render) {
     ShowCursor(TRUE);
   }
   ZealSetInternalCursorEnable(!osCursor && !panHiding);
+  HudDrawUiCursor(); // Zeal hide_ui_cursor: arrow while UI hidden (F10)
   canvas.Flush();
 }
 void RemoveHudSpawn(std::uint32_t id,void* object) {
@@ -20299,6 +20396,18 @@ bool HandleHudCommand(std::string_view text, std::string &reply) {
       QeHandleExport(rest(1));
       return true;
     }
+    if(cmd=="/uicursor"){
+      const auto args=rest(1);
+      if(args.size()>=1&&hud::LowerAscii(args[0])=="on"){ {Guard guard; cfg.showCursorUiHidden=true;} }
+      else if(args.size()>=1&&hud::LowerAscii(args[0])=="off"){ {Guard guard; cfg.showCursorUiHidden=false;} }
+      else if(args.empty()){ {Guard guard; cfg.showCursorUiHidden=!cfg.showCursorUiHidden;} }
+      else SsPrint("Usage: /uicursor [on|off]");
+      bool now=false; {Guard guard; now=cfg.showCursorUiHidden;}
+      Save();
+      SsPrint(std::string("Cursor with UI hidden is ")+(now?"on":"off"));
+      return true;
+    }
+    if(root&&sub=="entities"){ EmDumpEntities(); return true; }
     if(cmd=="/shownames"){
       if(SnHandleShownames(rest(1)))return true;
       return false; // extended nameplates off: native /shownames
