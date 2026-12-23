@@ -98,6 +98,8 @@ using IdInspectFn = void(__cdecl*)(void*);
 extern IdSetItemFn originalSetItem;
 extern IdSetSpellFn originalSetSpell;
 extern IdInspectFn originalMsgInspectItem;
+BYTE IdByteAt(const void* p, std::size_t off); // fwd: defined with item-display block
+int IdIntAt(const void* p, std::size_t off);
 void MoTick();
 void MoOnZone();
 void MoSetMouseoverEnabled(bool);
@@ -1206,6 +1208,11 @@ public:
     return std::vector<Vertex>(vertices.begin() + static_cast<long>(begin),
                                 vertices.end());
   }
+  bool clipEnabled=false;
+  float clipL=0, clipT=0, clipR=0, clipB=0;
+  void SetClipRect(bool en,float l,float tt,float r,float b){
+    clipEnabled=en; clipL=l-.5f; clipT=tt-.5f; clipR=r-.5f; clipB=b-.5f; // V() stores at -0.5
+  }
   void Depth(bool enabled,float z=0){
     if(enabled!=depthEnabled){Flush();depthEnabled=enabled;
       device->SetRenderState(D3DRS_ZENABLE,enabled?D3DZB_TRUE:D3DZB_FALSE);
@@ -1218,10 +1225,50 @@ public:
            float v = 0.5f / AtlasHeight) {
     return {x - .5f, y - .5f, vertexDepth, 1, c, u, v};
   }
-  void Tri(Vertex a, Vertex b, Vertex c) {
+  void EmitTri(Vertex a, Vertex b, Vertex c) {
     if (vertices.size() > 60000)
       Flush();
     vertices.insert(vertices.end(), {a, b, c});
+  }
+  static Vertex LerpVertex(const Vertex& a, const Vertex& b, float tt) {
+    Vertex o;
+    o.x = a.x + (b.x - a.x) * tt; o.y = a.y + (b.y - a.y) * tt;
+    o.z = a.z + (b.z - a.z) * tt; o.rhw = a.rhw + (b.rhw - a.rhw) * tt;
+    o.u = a.u + (b.u - a.u) * tt; o.v = a.v + (b.v - a.v) * tt;
+    auto ch = [&](int sh) {
+      const int ca = (int)((a.color >> sh) & 0xffu), cb = (int)((b.color >> sh) & 0xffu);
+      return (std::uint32_t)std::clamp(int(ca + (cb - ca) * tt + .5f), 0, 255) << sh;
+    };
+    o.color = ch(24) | ch(16) | ch(8) | ch(0);
+    return o;
+  }
+  void Tri(Vertex a, Vertex b, Vertex c) {
+    if (!clipEnabled) { EmitTri(a, b, c); return; }
+    Vertex poly[16];
+    int n = 3;
+    poly[0] = a; poly[1] = b; poly[2] = c;
+    const float bounds[4] = {clipL, clipR, clipT, clipB};
+    for (int plane = 0; plane < 4 && n > 0; ++plane) {
+      Vertex out[16];
+      int m = 0;
+      auto inside = [&](const Vertex& v) {
+        return plane == 0 ? v.x >= bounds[0] : plane == 1 ? v.x <= bounds[1] : plane == 2 ? v.y >= bounds[2] : v.y <= bounds[3];
+      };
+      auto coord = [&](const Vertex& v) { return plane < 2 ? v.x : v.y; };
+      for (int i = 0; i < n; ++i) {
+        const Vertex& cur = poly[i];
+        const Vertex& prv = poly[(i + n - 1) % n];
+        const bool curIn = inside(cur), prvIn = inside(prv);
+        if (curIn != prvIn) {
+          const float dc = coord(cur) - bounds[plane], dp = coord(prv) - bounds[plane];
+          out[m++] = LerpVertex(prv, cur, dp / (dp - dc));
+        }
+        if (curIn) out[m++] = cur;
+      }
+      n = m;
+      for (int i = 0; i < n; ++i) poly[i] = out[i];
+    }
+    for (int i = 1; i + 1 < n; ++i) EmitTri(poly[0], poly[i], poly[i + 1]);
   }
   void Rect(float x, float y, float w, float h, std::uint32_t c) {
     auto a = V(x, y, c), b = V(x + w, y, c), d = V(x, y + h, c),
@@ -8105,20 +8152,50 @@ void DrawHudQuarmWorldPass(IDirect3DDevice8* device) {
     // per-frame buttons reset.
     canvas.Depth(false);
     buttons.clear();
-    if (cfg.advChat) DrawAdvChatWindow(view);
-    if (menu) DrawMenu(view);
-    { // TEMP-DIAG6 viewport-offset clip test: rect at abs (100,100) drawn under viewport origin (300,50) should appear shifted/clipped
-      D3DVIEWPORT8 sv{};
-      if (SUCCEEDED(device->GetViewport(&sv))) {
-        D3DVIEWPORT8 sub = sv;
-        sub.X = 300; sub.Y = 50; sub.Width = sv.Width - 300;
-        device->SetViewport(&sub);
-        canvas.Rect(100, 100, 140, 60, 0xffff00ff);
-        canvas.Rect(400, 100, 140, 60, 0xff00ff00);
-        canvas.Flush();
-        device->SetViewport(&sv);
+    if (cfg.advChat) {
+      // Occlusion by visible native windows (pInstWindows range, excluding the
+      // two manager hacks): subtract their rects from the chat rect and draw
+      // the chat layer clipped to the remainder, so native windows opened
+      // over the chat area cover it like they cover Main Chat.
+      struct OccRect { float l, t, r, b; };
+      OccRect chatR;
+      if (advChatBounds.w > 0)
+        chatR = {advChatBounds.x, advChatBounds.y, advChatBounds.x + advChatBounds.w, advChatBounds.y + advChatBounds.h};
+      else
+        chatR = {cfg.advChatX, cfg.advChatY, cfg.advChatX + cfg.advChatW, cfg.advChatY + cfg.advChatH};
+      std::vector<OccRect> vis{chatR};
+      for (std::uintptr_t va = 0x63d5d4; va <= 0x63d6b0 && !vis.empty(); va += 4) {
+        void* wnd = ZealWindowPtr(va);
+        if (!wnd) continue;
+        if (!IdByteAt(wnd, 0x50)) continue; // IsVisible
+        if (IdByteAt(wnd, 0x52)) continue;  // IsMinimized
+        const OccRect wr{(float)IdIntAt(wnd, 0x30), (float)IdIntAt(wnd, 0x34),
+                         (float)IdIntAt(wnd, 0x38), (float)IdIntAt(wnd, 0x3c)};
+        if (wr.r <= wr.l || wr.b <= wr.t) continue;
+        std::vector<OccRect> next;
+        for (const auto& r : vis) {
+          const float il = std::max(r.l, wr.l), it = std::max(r.t, wr.t);
+          const float ir = std::min(r.r, wr.r), ib = std::min(r.b, wr.b);
+          if (il >= ir || it >= ib) { next.push_back(r); continue; }
+          if (r.t < it) next.push_back({r.l, r.t, r.r, it});
+          if (ib < r.b) next.push_back({r.l, ib, r.r, r.b});
+          if (r.l < il) next.push_back({r.l, it, il, ib});
+          if (ir < r.r) next.push_back({ir, it, r.r, ib});
+        }
+        vis = std::move(next);
+      }
+      if (vis.size() == 1 && vis[0].l == chatR.l && vis[0].t == chatR.t &&
+          vis[0].r == chatR.r && vis[0].b == chatR.b) {
+        DrawAdvChatWindow(view);
+      } else {
+        for (const auto& r : vis) {
+          canvas.SetClipRect(true, r.l, r.t, r.r, r.b);
+          DrawAdvChatWindow(view);
+        }
+        canvas.SetClipRect(false, 0, 0, 0, 0);
       }
     }
+    if (menu) DrawMenu(view);
   }
   canvas.Flush();
   device->ApplyStateBlock(saved);
