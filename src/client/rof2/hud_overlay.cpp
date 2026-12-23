@@ -12041,6 +12041,12 @@ bool MelodyHandleStopsong() { return !MelodyIsSingingSong(); } // true=swallow (
 
 
 bool HandleHudCommand(std::string_view text, std::string &reply) {
+  { // Arm the invalid-command filter for tell-shaped submissions (xtell or native tell errors).
+    std::string_view sv=text;
+    const auto sp=sv.find_first_of(" 	");
+    std::string_view first=sp==std::string_view::npos?sv:sv.substr(0,sp);
+    if(first=="/tell"||first=="/t"||first=="/ct") g_lastXtellSendTick=GetTickCount64();
+  }
   if(HandlePipeCommand(text,reply))return true;
   std::istringstream input{std::string(text)};
   std::string cmd, sub, value;
