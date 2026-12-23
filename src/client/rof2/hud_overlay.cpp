@@ -172,6 +172,11 @@ void __fastcall PcPercentConvertHook(void*, int, char*, int); // Zeal chat DoPer
 extern void(__fastcall* originalPercentConvert)(void*, int, char*, int);
 bool AiTryAutoInvite(const char* text, int chatColor, std::string& replaced); // Zeal chat auto-raid-invite
 void CcApplyByte(); // Zeal chat set_classes threshold byte
+void __cdecl PhysProcessHook(void*, int, int); // Zeal physics ProcessPhysics
+int __fastcall PhysMovePlayerHook(void*, int, void*); // Zeal physics MovePlayer
+extern void(__cdecl* originalProcessPhysics)(void*, int, int);
+extern int(__fastcall* originalMovePlayer)(void*, int, void*);
+void PhysInstall(); void PhysTick();
 void __fastcall IdSetItemHook(void*, int, void*, bool);
 void __fastcall IdSetSpellHook(void*, int, int, bool, int);
 void __cdecl IdInspectItemHook(void*);
@@ -6610,6 +6615,7 @@ int __cdecl ProcessMouseAndGetKeyHook(){
   HbTick(); // Zeal ui_hotbutton /timer render
   HfsTick(); // Zeal ui_hide_fake_slots delayed visibility check
   RdTick(); // Zeal raid.cpp queued raidmove sender
+  PhysTick(); // Zeal physics.cpp move-timer reset on zone
   return result;
 }
 using ProcMouseFn=void(__fastcall*)(void*,void*,int);
@@ -8174,6 +8180,9 @@ bool InstallHudHooks(HMODULE module, const ValidatedClient &validation) {
     installRuntime(0x49dbc1,12,reinterpret_cast<void*>(&RdSetLootTypeHook),reinterpret_cast<void**>(&originalRaidSetLootType)); // Zeal raid SetLootTypeResponse (len12)
     { const BYTE four=4; ZealWriteGameBytes(0x49e182,&four,1); ZealWriteGameBytes(0x42fab3,&four,1); } // Zeal raid: allow 4 loot types in options UI
     installRuntime(0x538110,13,reinterpret_cast<void*>(&PcPercentConvertHook),reinterpret_cast<void**>(&originalPercentConvert)); // Zeal chat DoPercentConvert (len13: prologue only, no rel branches)
+    installRuntime(0x54d964,15,reinterpret_cast<void*>(&PhysProcessHook),reinterpret_cast<void**>(&originalProcessPhysics)); // Zeal physics ProcessPhysics (len15)
+    installRuntime(0x504765,13,reinterpret_cast<void*>(&PhysMovePlayerHook),reinterpret_cast<void**>(&originalMovePlayer)); // Zeal physics MovePlayer (len13)
+    PhysInstall(); // Zeal physics: lev fall multiplier operand + move timers
     installRuntime(0x53d026,9,reinterpret_cast<void*>(&GetZoneInfoHook),reinterpret_cast<void**>(&originalGetZoneInfo));
     installRuntime(0x528e16,9,reinterpret_cast<void*>(&ProcessDeathHook),reinterpret_cast<void**>(&originalProcessDeath));
     installRuntime(0x4c0dab,9,reinterpret_cast<void*>(&CanIBreatheHook),reinterpret_cast<void**>(&originalCanIBreathe));
@@ -16165,6 +16174,86 @@ bool HudZealBind(unsigned cmd, int isdown) {
     case 252: assistTriggerRefresh = true; return true;
     case 255: ZbAutoInventory(); return true;
     default: return false;
+  }
+}
+
+
+// ---- Zeal physics.cpp port (60fps movement/physics rate limits) ----
+// Detours: ProcessPhysics 0x54D964 (len-15 steal), MovePlayer 0x504765
+// (len-13 steal); neither stolen prefix contains a relative branch.
+void(__cdecl* originalProcessPhysics)(void*, int, int) = nullptr;
+int(__fastcall* originalMovePlayer)(void*, int, void*) = nullptr;
+float g_levFallMultiplier = 0.15f;
+std::vector<unsigned int> g_physMoveTimers;
+bool PhysCanMove(short spawnId) {
+  if (spawnId < 0 || spawnId >= (short)g_physMoveTimers.size()) return true;
+  const unsigned int now = MelodyGameTimeMs();
+  unsigned int& slot = g_physMoveTimers[(std::size_t)spawnId];
+  if (now - slot < 16) return false; // 1000/60 frametime
+  slot = now;
+  return true;
+}
+void __cdecl PhysProcessHook(void* ent, int missile, int effect) {
+  void* charsel = ZealWindowPtr(0x63d5d8); // Windows->CharacterSelect
+  if (charsel && IdByteAt(charsel, 0x171) != 0) { // Explore mode: pass through
+    if (originalProcessPhysics) originalProcessPhysics(ent, missile, effect);
+    return;
+  }
+  void* self = SsSelfEnt();
+  if (ent && missile == 0 && ent == self) {
+    void* actor = nullptr;
+    Read(ent, 0x84, actor);
+    if (actor) {
+      static unsigned int prevTime = 0;
+      static bool prevInit = false;
+      const unsigned int now = MelodyGameTimeMs();
+      const unsigned int timeDiff = prevInit ? now - prevTime : 0;
+      prevTime = now;
+      prevInit = true;
+      unsigned int physTimer = 0;
+      Read(actor, 0x58, physTimer); // ActorInfo::PhysicsTimer
+      if (now - physTimer >= 16) {
+        if (originalProcessPhysics) originalProcessPhysics(ent, missile, effect);
+      }
+      const float v = (float)timeDiff * 0.02f;
+      const auto ga = VA(0x7d01dc, 4);
+      if (ga) {
+        SIZE_T w = 0;
+        WriteProcessMemory(GetCurrentProcess(), reinterpret_cast<void*>(ga), &v, 4, &w);
+      }
+      return;
+    }
+  }
+  if (originalProcessPhysics) originalProcessPhysics(ent, missile, effect);
+}
+int __fastcall PhysMovePlayerHook(void* t, int u, void* ent) {
+  bool canMove = false;
+  if (ent) {
+    std::uint16_t sid = 0;
+    Read(ent, 0x94, sid); // Entity::SpawnId
+    canMove = PhysCanMove((short)sid);
+  }
+  const bool charSelect = ZealWindowPtr(0x63d5d8) != nullptr;
+  if (canMove || charSelect) return originalMovePlayer ? originalMovePlayer(t, u, ent) : 1;
+  return 1;
+}
+void PhysInstall() {
+  if (g_physMoveTimers.empty()) g_physMoveTimers.assign(5000, 0);
+  // Zeal: write the lev_fall_multiplier float address over the embedded
+  // constant operand of the fadd at 0x54E130 (imm32 at 0x54E132).
+  const auto a = VA(0x54e132, 4);
+  if (a) {
+    const std::uint32_t ptr = (std::uint32_t)(std::uintptr_t)&g_levFallMultiplier;
+    SIZE_T w = 0;
+    WriteProcessMemory(GetCurrentProcess(), reinterpret_cast<void*>(a), &ptr, 4, &w);
+  }
+}
+void PhysTick() {
+  static void* lastSelf = nullptr;
+  void* self = SsSelfEnt();
+  if (self != lastSelf) { // Zeal clears timers on EnterZone/CharacterSelect
+    lastSelf = self;
+    std::fill(g_physMoveTimers.begin(), g_physMoveTimers.end(), 0);
   }
 }
 

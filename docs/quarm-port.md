@@ -112,7 +112,11 @@ commands via IssuePetCommand, AutoFire bind, corpse targeting, map and
 nameplate toggles mapped to Gusto settings, merchant Buy/Sell stack,
 tell-window closes, loot-target, native assist/range-attack calls,
 AutoInventory; 211/212/229/237-241 registered as no-op stubs like
-Zeal's). Rendering
+Zeal's), physics rate limits (`physics.cpp`: ProcessPhysics capped at
+60fps for self with frametime fixup at 0x7D01DC, per-spawn
+MovePlayer 60fps gate, levitation fall multiplier operand;
+`patches.cpp` was already fully ported in ZealApplyClientPatches).
+Rendering
 layers:
 Gusto Chat/menu draw in the BeginScene world pass clipped (CPU
 triangle clip) by visible native window rects so native windows
