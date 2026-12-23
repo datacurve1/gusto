@@ -1792,6 +1792,7 @@ void Action(int a) {
   }
   if(a==140){menuPage=8;return;}
   if(a==141){menuPage=9;return;}
+  if(a==142){menuPage=10;return;}
   if (a>=100 && a<108) { menuPage=a-100; return; }
   if(a==500||a==501){colorGroup=(colorGroup+(a==500?2:1))%3;return;}
   if(a==595){SetNameplatePalettes(hud::DefaultNameplatePalettes());Save();return;}
@@ -3811,12 +3812,12 @@ void DrawMenu(const D3DVIEWPORT8 &view) {
   canvas.Text(x+menuW-24*s,y+10*s,"X",Danger,1,s);
   buttons.push_back({x+menuW-36*s,y,36*s,36*s,3});
   y+=40*s;
-  const char* pages[]={"Map","Combat","Bars","Nameplates","Camera","Tags","Death / FD","Pipes","Chat","Colors"};
-  for (int i=0;i<10;++i) {
+  const char* pages[]={"Map","Combat","Bars","Nameplates","Camera","Tags","Death / FD","Pipes","Chat","Colors","Misc."};
+  for (int i=0;i<11;++i) {
     float bx=x+10*s+(i%4)*90*s,by=y+(i/4)*29*s;
     canvas.Rect(bx,by,86*s,25*s,menuPage==i?0xff2b4059:0xff202936);
     canvas.Text(bx+6*s,by+5*s,pages[i],menuPage==i?Accent:TextColor,0,s);
-    buttons.push_back({bx,by,86*s,25*s,i==8?140:i==9?141:100+i});
+    buttons.push_back({bx,by,86*s,25*s,i==8?140:i==9?141:i==10?142:100+i});
   }
   y+=100*s;
   auto row=[&](const char* label,bool on,int action) {
@@ -3846,16 +3847,13 @@ void DrawMenu(const D3DVIEWPORT8 &view) {
     row("Friendly pet arrows",cfg.pets,43); row("Show group player arrows",cfg.group,7);
     row("Show raid player arrows",cfg.raid,37);
     row("Map labels (expanded map)",cfg.labels,21);
-    row("Exp/hour bar",cfg.expRateShow,177);
     for (int i=0;i<4;++i) { auto label="Layer "+std::to_string(i); row(label.c_str(),cfg.layers&(1<<i),30+i); }
     adjust("Auto Z above: "+std::to_string(cfg.above),19,18);
     adjust("Auto Z below: "+std::to_string(cfg.below),26,27);
     adjust("Map range: "+std::to_string(int(hud::MapRanges[cfg.zoom])),1,2);
-    adjust("HUD scale (%): "+std::to_string(int(cfg.scale*100)),68,69);
     row("Expanded map",fullMap,70);
     row("Map windowed",cfg.mapWindowed,178); row("Map window frame",cfg.mapFrame,179);
     adjust("Map window opacity %: "+std::to_string(int(cfg.mapOpacity*100+.5f)),181,182);
-    adjust("Char select backdrop: "+CsMenuZoneLabel(),330,331);
     action("Reload map files",20);
     canvas.Text(x+14*s,y,"Arrow size: "+std::to_string(int(cfg.arrowScale*100))+"%",TextColor,0,s);
     y+=18*s;
@@ -3874,17 +3872,8 @@ void DrawMenu(const D3DVIEWPORT8 &view) {
     adjust("Floating text size: "+std::to_string(int(hud::FloatTextScales[std::clamp(cfg.floatSizeIdx,0,4)]*100+.5f))+"%",183,184);
     row("Buff timers",cfg.buffTimers,185);
     row("Custom buff panel",cfg.buffPanel,274);
-    row("Netstat",cfg.netstatVisible,276);
-    row("Alt: all container tooltips",cfg.tooltipAllContainers,277);
-    row("Brown skeletons",cfg.brownSkeletons,275);
-    row("Cast auto-stand",cfg.castAutoStand,278);
-    row("Spellbook auto-stand",cfg.spellBookAutoStand,279);
-    row("Enhanced auto-run",cfg.enhancedAutoRun,280);
-    row("Auto-follow patches",cfg.autoFollowEnable,281);
     row("Spell recast timers",cfg.recastTimers,270);
     row("Recast timers left-aligned",cfg.recastLeftAlign,271);
-    row("Buff window click-through",cfg.buffClickThru,272);
-    row("Approx tick bar",cfg.tickBar,186);
     canvas.Text(x+14*s,y+12*s,"Green healing uses received HP changes.",TextColor,0,s); y+=26*s;
     header("Overlays");
     row("Target-of-target bar",cfg.assistBar,150); row("Raid HP bars",cfg.raidBars,151);
@@ -3908,13 +3897,6 @@ void DrawMenu(const D3DVIEWPORT8 &view) {
     row("Gusto Chat filters native Main Chat",cfg.mainChatFiltersOff,229);
     row("Crosstalk relay chat (/ct)",cfg.crosstalk,230);
     row("Zeal native chat input",cfg.zealInput,273);
-    row("Show helm",cfg.showHelm,286);
-    row("Alt transport spell categories",cfg.altTransportCats,287);
-    row("Lock toggle bag slot (cycle)",cfg.lockToggleBagSlot>0,288);
-    row("Mouseover tooltips",cfg.mouseoverTooltips,289);
-    row("Enhanced spell info",cfg.enhancedSpellInfo,290);
-    row("Show spell ID",cfg.showSpellId,291);
-    row("Mouseover smart scroll",cfg.mouseoverSmartScroll,292);
     adjust("Adv chat opacity: "+std::to_string(int(cfg.advChatOpacity*100.f))+"%",322,323);
     adjust("Adv chat emoticons: "+std::to_string(int(cfg.advChatEmoticonScale*100.f))+"%",324,325);
     header("Sounds");
@@ -4037,6 +4019,29 @@ void DrawMenu(const D3DVIEWPORT8 &view) {
       canvas.Text(x+14*s,y+8*s,"on the Nameplates page.",TextColor,0,s);y+=24*s;
     }
     action("Reset nameplate colors to defaults",595);
+  } else if (menuPage==10) {
+    header("HUD & misc");
+    row("Exp/hour bar",cfg.expRateShow,177);
+    adjust("HUD scale (%): "+std::to_string(int(cfg.scale*100)),68,69);
+    row("Approx tick bar",cfg.tickBar,186);
+    row("Netstat",cfg.netstatVisible,276);
+    adjust("Char select backdrop: "+CsMenuZoneLabel(),330,331);
+    header("Movement & casting");
+    row("Cast auto-stand",cfg.castAutoStand,278);
+    row("Spellbook auto-stand",cfg.spellBookAutoStand,279);
+    row("Enhanced auto-run",cfg.enhancedAutoRun,280);
+    row("Auto-follow patches",cfg.autoFollowEnable,281);
+    row("Buff window click-through",cfg.buffClickThru,272);
+    row("Brown skeletons",cfg.brownSkeletons,275);
+    row("Alt: all container tooltips",cfg.tooltipAllContainers,277);
+    header("Helm, bags & spells");
+    row("Show helm",cfg.showHelm,286);
+    row("Alt transport spell categories",cfg.altTransportCats,287);
+    row("Lock toggle bag slot (cycle)",cfg.lockToggleBagSlot>0,288);
+    row("Mouseover tooltips",cfg.mouseoverTooltips,289);
+    row("Enhanced spell info",cfg.enhancedSpellInfo,290);
+    row("Show spell ID",cfg.showSpellId,291);
+    row("Mouseover smart scroll",cfg.mouseoverSmartScroll,292);
   }
 }
 
