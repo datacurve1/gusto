@@ -13111,6 +13111,47 @@ void SsInstallBindsRegistry() {
   SsBindsAdd(215, "OpenCloseContainers", 64 | 2); // UI | Commands
   SsBindsAdd(223, "SlowMoveRight", 1);            // Movement
   SsBindsAdd(224, "SlowMoveLeft", 1);             // Movement
+  // Zeal zeal.cpp bind expansion (categories: Movement=1 Commands=2 Target=8 Chat=32 UI=64 Macros=128)
+  SsBindsAdd(211, "StrafeLeft", 1);
+  SsBindsAdd(212, "StrafeRight", 1);
+  SsBindsAdd(213, "CycleTargetNPC", 8);
+  SsBindsAdd(214, "CycleTargetPC", 8);
+  SsBindsAdd(216, "ToggleLastTwo", 8);
+  SsBindsAdd(217, "ReplyTarget", 8);
+  SsBindsAdd(218, "PetAttack", 2);
+  SsBindsAdd(219, "PetGuard", 2);
+  SsBindsAdd(220, "PetBack", 2);
+  SsBindsAdd(221, "PetFollow", 2);
+  SsBindsAdd(222, "PetSit", 2);
+  SsBindsAdd(225, "AutoFire", 2);
+  SsBindsAdd(226, "TargetNPCCorpse", 8);
+  SsBindsAdd(227, "TargetPCCorpse", 8);
+  SsBindsAdd(228, "ToggleMap", 64);
+  SsBindsAdd(229, "ToggleMapBackground", 64);
+  SsBindsAdd(230, "ToggleMapZoom", 64);
+  SsBindsAdd(231, "ToggleMapLabels", 64);
+  SsBindsAdd(232, "ToggleMapLevelUp", 64);
+  SsBindsAdd(233, "ToggleMapLevelDown", 64);
+  SsBindsAdd(234, "ToggleMapShowRaid", 64);
+  SsBindsAdd(235, "ToggleNameplateColors", 8);
+  SsBindsAdd(236, "ToggleNameplateConColors", 8);
+  SsBindsAdd(237, "FlashMapMemberNames", 64);
+  SsBindsAdd(238, "ToggleNameplateSelf", 8);
+  SsBindsAdd(239, "ToggleNameplateX", 8);
+  SsBindsAdd(240, "ToggleNameplateRaidPets", 8);
+  SsBindsAdd(241, "ToggleMapGridLines", 64);
+  SsBindsAdd(242, "ToggleMapInteractiveMode", 64);
+  SsBindsAdd(243, "CycleTargetPCCorpses", 8);
+  SsBindsAdd(244, "BuySell", 64);
+  SsBindsAdd(245, "CloseAllTellWindows", 32);
+  SsBindsAdd(246, "LootTarget", 2);
+  SsBindsAdd(247, "PetHealth", 2);
+  SsBindsAdd(248, "CloseRecentTellWindow", 32);
+  SsBindsAdd(249, "PetHold", 2);
+  SsBindsAdd(250, "Assist", 8);
+  SsBindsAdd(251, "RangeAttack", 2);
+  SsBindsAdd(252, "AssistRefresh", 8);
+  SsBindsAdd(255, "AutoInventory", 2 | 128);
   const std::uint32_t namesImm = static_cast<std::uint32_t>(reinterpret_cast<std::uintptr_t>(g_ssKeyMapNames));
   const std::uint32_t sectionImm = static_cast<std::uint32_t>(reinterpret_cast<std::uintptr_t>(g_ssKeyMapIniSection));
   ZealWriteGameBytes(0x52507a, reinterpret_cast<const BYTE*>(&namesImm), 4);
@@ -15940,6 +15981,191 @@ bool CbHandleOptChat(const std::vector<std::string>& args) {
   }
   SsPrint("Usage: /optchat <rs | gs | rsgs> <message>");
   return true;
+}
+
+
+// ---- Zeal binds expansion (zeal.cpp add_bind registry 211-255) ----
+// Dispatch runs from QuarmExecuteCmd (tag_hooks.cpp). Zeal callbacks gate
+// on keydown + chat-input-free; registered cmds are consumed either way
+// (the game has no native handler for cmd >= 211).
+void ZbPetCommand(int cmd, short spawnId) {
+  void* gameObj = nullptr;
+  const auto ga = VA(0x809478, sizeof(void*));
+  if (ga) Read(reinterpret_cast<void*>(ga), 0, gameObj);
+  if (!gameObj) return;
+  const auto a = VA(0x547749, 5); // Game::IssuePetCommand
+  if (!a) return;
+  using Fn = void(__thiscall*)(void*, int, short);
+  reinterpret_cast<Fn>(a)(gameObj, cmd, spawnId);
+}
+void ZbBuySellStack() {
+  if (!InGame()) return;
+  void* merch = ZealWindowPtr(0x63d664); // Windows->Merchant
+  if (!merch || !IdByteAt(merch, 0x50)) return;
+  void* mgr = IdWndManager();
+  if (!mgr) return;
+  const DWORD sel = IdDwordAt(merch, 0x284); // InventoryItemSlot
+  void* btn = nullptr;
+  Read(merch, sel >= 6000 && sel < 6080 ? std::size_t(0x294) : std::size_t(0x298), btn);
+  if (!btn || !IdByteAt(btn, 0x51)) return; // BuyButton / SellButton IsEnabled
+  const BYTE shift = IdByteAt(mgr, 0x55);
+  const BYTE ctrl = IdByteAt(mgr, 0x56);
+  const BYTE alt = IdByteAt(mgr, 0x57);
+  auto setKey = [&](std::size_t off, BYTE v) {
+    SIZE_T w = 0;
+    WriteProcessMemory(GetCurrentProcess(), static_cast<BYTE*>(mgr) + off, &v, 1, &w);
+  };
+  setKey(0x55, 1);
+  setKey(0x56, 0);
+  setKey(0x57, 0);
+  int quantity = -1;
+  void* tbl = nullptr;
+  if (Read(merch, 0, tbl) && tbl) {
+    void* fn = nullptr;
+    Read(static_cast<BYTE*>(tbl) + 0x84, 0, fn); // CXWnd::WndNotification slot
+    if (fn) {
+      using Fn = int(__thiscall*)(void*, int, int, int);
+      reinterpret_cast<Fn>(fn)(merch, (int)(std::uintptr_t)merch, 29, (int)(std::uintptr_t)&quantity);
+    }
+  }
+  setKey(0x55, shift);
+  setKey(0x56, ctrl);
+  setKey(0x57, alt);
+}
+void ZbCloseAllTellWindows() {
+  bool enabled = false;
+  { Guard guard; enabled = cfg.tellWindowsEnabled; }
+  if (!enabled) return;
+  void* mgr = TellChatManager();
+  if (!mgr) return;
+  const int maxW = TellMaxWindows(mgr);
+  for (int i = 0; i < maxW; ++i) {
+    void* w = TellWndAt(mgr, i);
+    if (w && IdByteAt(w, 0x50) && TellIsTellWindow(w)) BdWndDeactivate(w);
+  }
+}
+void ZbCloseRecentTellWindow() {
+  bool enabled = false;
+  { Guard guard; enabled = cfg.tellWindowsEnabled; }
+  if (!enabled) return;
+  while (!tellRecent.empty()) {
+    std::string name = tellRecent.front();
+    tellRecent.pop_front();
+    void* w = TellFindWnd(name);
+    if (w && IdByteAt(w, 0x50)) {
+      BdWndDeactivate(w);
+      return;
+    }
+  }
+}
+void ZbAutoInventory() {
+  void* ci = SsCharInfo();
+  if (!ci) return;
+  void* item = BdCursorItem(ci);
+  if (!item) return;
+  if (LootCanInventory(item)) {
+    const auto a = VA(0x4f0eeb, 5); // GameInternal::auto_inventory
+    if (!a) return;
+    using Fn = void(__cdecl*)(void*, void**, int);
+    reinterpret_cast<Fn>(a)(ci, reinterpret_cast<void**>(static_cast<BYTE*>(ci) + 0xd78), 0);
+  } else {
+    InjectLocalChatLine(("Cannot auto inventory " + BdItemName(item)).c_str(), 273);
+  }
+}
+bool HudZealBind(unsigned cmd, int isdown) {
+  switch (cmd) {
+    case 211: case 212: case 229: case 237: case 238: case 239: case 240: case 241:
+      return true; // Zeal stubs / no Gusto equivalent yet (registered for options parity)
+    default:
+      break;
+  }
+  if (!isdown || ZealChatInputActive()) return true;
+  switch (cmd) {
+    case 213: HudCycleNext(1); return true;
+    case 214: HudCycleNext(0); return true;
+    case 216: HudToggleLastTwo(false); return true;
+    case 217: {
+      const auto a = VA(0x4ff62d, 5); // GameInternal::ReplyTarget(self, "")
+      if (a) {
+        using Fn = int(__cdecl*)(void*, const char*);
+        reinterpret_cast<Fn>(a)(SsSelfEnt(), "");
+      }
+      return true;
+    }
+    case 218: {
+      void* t = AfTarget();
+      if (t) {
+        std::uint16_t id = 0;
+        Read(t, 0x94, id);
+        ZbPetCommand(7, (short)id); // PetCommand::Attack
+      }
+      return true;
+    }
+    case 219: ZbPetCommand(5, 0); return true;  // Guard
+    case 220: ZbPetCommand(1, 0); return true;  // Back
+    case 221: ZbPetCommand(8, 0); return true;  // Follow
+    case 222: ZbPetCommand(9, 0); return true;  // Sit
+    case 225: AfSetAutoFire(!AfEnabled(), true); return true;
+    case 226: HudCycleNearest(2); return true;
+    case 227: HudCycleNearest(3); return true;
+    case 228: {
+      fullMap = !fullMap;
+      { Guard guard; cfg.mapExpanded = fullMap; }
+      Save();
+      return true;
+    }
+    case 230: { Guard guard; cfg.zoom = (cfg.zoom + 1) % 5; } Save(); return true;
+    case 231: { Guard guard; cfg.labels = !cfg.labels; } Save(); return true;
+    case 232: { Guard guard; cfg.layers = std::min(15, cfg.layers + 1); } Save(); return true;
+    case 233: { Guard guard; cfg.layers = std::max(0, cfg.layers - 1); } Save(); return true;
+    case 234: { Guard guard; cfg.raid = !cfg.raid; } Save(); return true;
+    case 235: {
+      auto o = GetNameplateOptions();
+      const bool v = !o.conColors;
+      o.conColors = v;
+      o.playerStatusColors = v;
+      o.playerClassColors = v;
+      SetNameplateOptions(o);
+      return true;
+    }
+    case 236: {
+      auto o = GetNameplateOptions();
+      o.conColors = !o.conColors;
+      SetNameplateOptions(o);
+      return true;
+    }
+    case 242: { Guard guard; cfg.mapWindowed = !cfg.mapWindowed; } Save(); return true;
+    case 243: HudCycleNext(3); return true;
+    case 244: ZbBuySellStack(); return true;
+    case 245: ZbCloseAllTellWindows(); return true;
+    case 246: {
+      const auto a = VA(0x4fb5ae, 5); // do_loot()
+      if (a) reinterpret_cast<void (*)()>(a)();
+      return true;
+    }
+    case 247: ZbPetCommand(4, 0); return true;  // Health
+    case 248: ZbCloseRecentTellWindow(); return true;
+    case 249: ZbPetCommand(12, 0); return true; // Hold
+    case 250: {
+      const auto a = VA(0x4fd7dc, 5); // do_assist(self, "")
+      if (a) reinterpret_cast<void (*)(void*, const char*)>(a)(SsSelfEnt(), "");
+      return true;
+    }
+    case 251: {
+      const auto ra = VA(0x7cd844, 1);
+      BYTE ready = 0;
+      if (ra) Read(reinterpret_cast<void*>(ra), 0, ready);
+      if (ready) {
+        const BYTE z = 0;
+        ZealWriteGameBytes(0x7cd844, &z, 1);
+        AfDoAttack(11, 0);
+      }
+      return true;
+    }
+    case 252: assistTriggerRefresh = true; return true;
+    case 255: ZbAutoInventory(); return true;
+    default: return false;
+  }
 }
 
 void HfsTick() {

@@ -1173,6 +1173,7 @@ void __cdecl QuarmExecuteCmd(unsigned int cmd, int isdown, int unk2) {
     if (HudSlowTurnBind(cmd, isdown)) return;
     cmd = (cmd == 223 ? 5 : 6);
   }
+  if (HudZealBind(cmd, isdown)) return; // Zeal binds expansion (pet/map/nameplate/tell/loot)
   if (HudTellBind(cmd, isdown)) return; // Zeal tell-window reply/chat binds
   if (HudMovementBind(cmd, isdown)) return; // Zeal movement/spellcast binds (cmd 1 may consume)
   if (g_origExecuteCmd) g_origExecuteCmd(cmd, isdown, unk2);

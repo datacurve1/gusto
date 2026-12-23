@@ -32,6 +32,7 @@ bool HudMovementBind(unsigned cmd,int isdown); // Zeal player_movement; true=con
 void HudToggleAllContainers(); // Zeal utils toggle-all-containers (bind cmd 215)
 bool HudSlowTurnBind(unsigned cmd,int isdown); // Zeal slow-turn binds 223/224; true=swallowed
 bool HudToggleContainersBind(int isdown); // Zeal toggle-containers bind gate (cmd 215)
+bool HudZealBind(unsigned cmd,int isdown); // Zeal binds expansion 211-255; true=consumed
 bool HudAssistOutgoing(unsigned opcode,const char* buffer,unsigned len);
 // Quarm frame entries: world pass inside the game's scene (BeginScene
 // hook), overlay pass in its own Begin/EndScene (EndScene hook).

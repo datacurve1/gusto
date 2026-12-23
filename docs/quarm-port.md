@@ -106,7 +106,13 @@ notice + options byte patches), chat leftovers (`chat.cpp`:
 `/zealinput`, `/autoconsent`, `/classicclasses` level-threshold byte,
 `/autoraidinvite` password tell trigger, `/optchat` rs/gs/rsgs,
 `/loc noprint`, `/log` text, `%mana/%hp/%loc/%th` percent
-replacements via the DoPercentConvert detour). Rendering
+replacements via the DoPercentConvert detour), bind expansion
+(`zeal.cpp` registry 211-255: cycle/toggle-last-two/reply-target, pet
+commands via IssuePetCommand, AutoFire bind, corpse targeting, map and
+nameplate toggles mapped to Gusto settings, merchant Buy/Sell stack,
+tell-window closes, loot-target, native assist/range-attack calls,
+AutoInventory; 211/212/229/237-241 registered as no-op stubs like
+Zeal's). Rendering
 layers:
 Gusto Chat/menu draw in the BeginScene world pass clipped (CPU
 triangle clip) by visible native window rects so native windows
