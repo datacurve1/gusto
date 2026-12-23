@@ -482,8 +482,13 @@ std::vector<ChatBubbleSegment> ParseBubbleSegments(std::string_view message) {
           close != std::string_view::npos ? close : message.size();
       const std::string_view body = message.substr(i + 1, spanEnd - i - 1);
       std::string display;
-      if (body.size() > 55) {
-        display = std::string(body.substr(55));
+      const bool takpShort = close != std::string_view::npos && body.size() >= 8 && body.size() < 56 &&
+                             std::all_of(body.begin(), body.begin() + 7, [](char c) { return c >= '0' && c <= '9'; });
+      if (takpShort) {
+        display = std::string(body.substr(7));
+        if (!display.empty() && display.front() == ' ') display.erase(display.begin());
+      } else if (body.size() > 56) {
+        display = std::string(body.substr(56));
       } else {
         std::size_t k = 0;
         while (k < body.size() &&
@@ -530,7 +535,9 @@ std::vector<ChatBubbleSegment> ParseBubbleSegments(std::string_view message) {
         if (isDialog)
           out.push_back({disp, false, kw, false, true});
         else
-          out.push_back({disp, true, std::string(body.substr(0, 55)), false});
+          out.push_back({disp, true,
+                         std::string(body.substr(0, takpShort ? (7 + (body.size() > 7 && body[7] == ' ' ? 1 : 0)) : 56)),
+                         false});
       }
       i = close == std::string_view::npos ? message.size() : close + 1;
       continue;
@@ -606,8 +613,8 @@ std::vector<ChatBubbleSegment> ParseBubbleSegments(std::string_view message) {
             linkClose + 1 < message.size() && message[linkClose + 1] == ']') {
           const std::string_view lbody = message.substr(i + 2, linkClose - i - 2);
           std::string disp;
-          if (lbody.size() > 55) {
-            disp = std::string(lbody.substr(55));
+          if (lbody.size() > 56) {
+            disp = std::string(lbody.substr(56));
           } else {
             std::size_t k = 0;
             while (k < lbody.size() &&
@@ -670,7 +677,27 @@ std::vector<ChatBubbleSegment> ParseBubbleSegments(std::string_view message) {
 }
 DialogLinkInfo DecodeDialogLinkBody(std::string_view body) {
   DialogLinkInfo info;
-  if (body.size() < 55) return info;
+  if (body.size() < 56) {
+    // TAKP short forms: pure decimal id, or %07d id + optional space + name.
+    const bool allDigits = !body.empty() &&
+        std::all_of(body.begin(), body.end(), [](char c) { return c >= '0' && c <= '9'; });
+    if (allDigits && body.size() <= 7) {
+      std::uint32_t id = 0;
+      for (char c : body) id = id * 10 + std::uint32_t(c - '0');
+      info.itemId = id;
+      info.valid = id != 0;
+      return info;
+    }
+    if (body.size() >= 8 &&
+        std::all_of(body.begin(), body.begin() + 7, [](char c) { return c >= '0' && c <= '9'; })) {
+      std::uint32_t id = 0;
+      for (int i = 0; i < 7; ++i) id = id * 10 + std::uint32_t(body[i] - '0');
+      info.itemId = id;
+      info.valid = id != 0;
+      return info;
+    }
+    return info;
+  }
   auto hexAt = [&](std::size_t pos, std::size_t len) -> std::uint32_t {
     std::uint32_t v = 0;
     for (std::size_t i = 0; i < len && pos + i < body.size(); ++i) {

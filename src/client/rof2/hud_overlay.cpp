@@ -4891,7 +4891,7 @@ void OpenBubbleItemTip(const BubbleLinkHit& hit, float clickX, float clickY) {
   bubbleItemTip.title = hit.display;
   bubbleItemTip.body = hit.body;
   bubbleItemTip.lines.clear();
-  if (!hit.stml && hit.body.size() >= 55) {
+  if (!hit.stml && hit.body.size() >= 7) {
     const auto info = hud::DecodeDialogLinkBody(hit.body);
     if (info.valid) {
       PipeItem(int(info.itemId),hit.display); // Zeal write_item (item display filled)
