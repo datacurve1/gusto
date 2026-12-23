@@ -129,6 +129,8 @@ extern GsGetStringFn originalGetString;
 void AfTick(); // Zeal autofire.cpp Main (per-frame)
 void AfSetAutoFire(bool enabled, bool doPrint);
 bool AfEnabled();
+void BdTick(); // Zeal bandolier.cpp tick
+void BdCycleBag(int dir);
 void __fastcall IdSetItemHook(void*, int, void*, bool);
 void __fastcall IdSetSpellHook(void*, int, int, bool, int);
 void __cdecl IdInspectItemHook(void*);
@@ -274,6 +276,7 @@ struct Settings {
   int mouseoverMaxWidth=0, mouseoverMaxHeight=0;
   bool spellFxDisableSprites=false, spellFxClassic=false; // Zeal spell_effects.cpp
   int spellFxBardEffects=0, spellFxBuffEffects=-1, spellFxHealingEffects=-1;
+  int bandolierBagSlot=0; // Zeal BandolierBagSlot (0=off, 1-8 preferred swap bag)
   bool castAutoStand=true,spellBookAutoStand=true,enhancedAutoRun=false,autoFollowEnable=false; float autoFollowDistance=15.f; // Zeal player_movement
   bool netstatVisible=true,tooltipAllContainers=false; int tooltipTimeout=500; // Zeal netstat/tooltip
   bool buffPanel=false; // Gusto custom buff panel (opt-in; native timers default)
@@ -634,7 +637,7 @@ void Save() {
   put(L"Scale", cfg.scale);
   put(L"Smoothing", cfg.smoothing);
   put(L"Fov", cfg.fov); put(L"SensX",cfg.sensX); put(L"SensY",cfg.sensY); put(L"Sens3X",cfg.sens3X); put(L"Sens3Y",cfg.sens3Y); put(L"OldSens",cfg.useOldSens); put(L"CamLock",cfg.camLock); put(L"SelfClickThru",cfg.selfClickThru); put(L"PlayerClickThru",cfg.playerClickThru); put(L"LeftClickCon",cfg.leftClickCon); put(L"DampenLev",cfg.dampenLev); put(L"ToggleOverheadView",cfg.toggleOverheadView); put(L"ToggleZealView",cfg.toggleZealView); put(L"ToggleFree1View",cfg.toggleFree1View); put(L"ToggleFree2View",cfg.toggleFree2View); put(L"PanDelay",cfg.panDelay); put(L"RecastTimers",cfg.recastTimers); put(L"RecastTimersLeftAlign",cfg.recastLeftAlign); put(L"BuffClickThru",cfg.buffClickThru); put(L"ZealInput",cfg.zealInput); put(L"BrownSkeletons",cfg.brownSkeletons); put(L"LootHideLooted",cfg.lootHideLooted); put(L"LootCtrlRightClick",cfg.lootCtrlRightClick); put(L"LootCompactLinkAll",cfg.lootCompactLinkAll); put(L"LootAltDelimiter",cfg.lootAltDelimiter); put(L"LootLastItem",cfg.lootLastItem); put(L"ProtectEnabled",cfg.protectEnabled); put(L"ProtectValue",cfg.protectValue); put(L"TellWindowsEnabled",cfg.tellWindowsEnabled); put(L"TellWindowsHistory",cfg.tellWindowsHistory); put(L"ShowHelm",cfg.showHelm); put(L"LockToggleBagSlot",cfg.lockToggleBagSlot); put(L"AltTransportCats",cfg.altTransportCats); put(L"CharSelectZone",cfg.charSelectZone); put(L"MouseoverTooltips",cfg.mouseoverTooltips); put(L"MouseoverMaxWidth",cfg.mouseoverMaxWidth); put(L"MouseoverMaxHeight",cfg.mouseoverMaxHeight); put(L"MouseoverSmartScroll",cfg.mouseoverSmartScroll); put(L"EnhancedSpellInfo",cfg.enhancedSpellInfo); put(L"ShowSpellId",cfg.showSpellId); put(L"CastAutoStand",cfg.castAutoStand); put(L"SpellBookAutoStand",cfg.spellBookAutoStand); put(L"EnhancedAutoRun",cfg.enhancedAutoRun);
-  put(L"AutoFollowEnable",cfg.autoFollowEnable); put(L"AutoFollowDistance",cfg.autoFollowDistance); put(L"NetstatVisibilityState",cfg.netstatVisible); put(L"AltAllContainers",cfg.tooltipAllContainers); put(L"TooltipTime",cfg.tooltipTimeout); put(L"BuffPanel",cfg.buffPanel); put(L"SpellFxDisableSprites",cfg.spellFxDisableSprites); put(L"SpellFxBardEffects",cfg.spellFxBardEffects); put(L"SpellFxClassic",cfg.spellFxClassic); put(L"SpellFxBuffEffects",cfg.spellFxBuffEffects); put(L"SpellFxHealingEffects",cfg.spellFxHealingEffects);
+  put(L"AutoFollowEnable",cfg.autoFollowEnable); put(L"AutoFollowDistance",cfg.autoFollowDistance); put(L"NetstatVisibilityState",cfg.netstatVisible); put(L"AltAllContainers",cfg.tooltipAllContainers); put(L"TooltipTime",cfg.tooltipTimeout); put(L"BuffPanel",cfg.buffPanel); put(L"SpellFxDisableSprites",cfg.spellFxDisableSprites); put(L"SpellFxBardEffects",cfg.spellFxBardEffects); put(L"SpellFxClassic",cfg.spellFxClassic); put(L"SpellFxBuffEffects",cfg.spellFxBuffEffects); put(L"SpellFxHealingEffects",cfg.spellFxHealingEffects); put(L"BandolierBagSlot",cfg.bandolierBagSlot);
   put(L"MaxZoom", cfg.maxZoom);
   section.push_back(L'\0');
   if (!WritePrivateProfileSectionW(L"GustoHUD",section.c_str(),settingsPath.c_str()))
@@ -897,7 +900,7 @@ void Load() {
   cfg.enhancedAutoRun=get(L"EnhancedAutoRun",0)!=0; cfg.autoFollowEnable=get(L"AutoFollowEnable",0)!=0;
   cfg.autoFollowDistance=number(L"AutoFollowDistance",15.f,1,50); cfg.netstatVisible=get(L"NetstatVisibilityState",1)!=0; cfg.tooltipAllContainers=get(L"AltAllContainers",0)!=0;
   cfg.tooltipTimeout=std::clamp(get(L"TooltipTime",500),0,60000); cfg.buffPanel=get(L"BuffPanel",0)!=0;
-  cfg.spellFxDisableSprites=get(L"SpellFxDisableSprites",0)!=0; cfg.spellFxBardEffects=std::clamp(get(L"SpellFxBardEffects",0),0,3); cfg.spellFxClassic=get(L"SpellFxClassic",0)!=0; cfg.spellFxBuffEffects=std::clamp(get(L"SpellFxBuffEffects",-1),-1,1); cfg.spellFxHealingEffects=std::clamp(get(L"SpellFxHealingEffects",-1),-1,1);
+  cfg.spellFxDisableSprites=get(L"SpellFxDisableSprites",0)!=0; cfg.spellFxBardEffects=std::clamp(get(L"SpellFxBardEffects",0),0,3); cfg.spellFxClassic=get(L"SpellFxClassic",0)!=0; cfg.spellFxBuffEffects=std::clamp(get(L"SpellFxBuffEffects",-1),-1,1); cfg.spellFxHealingEffects=std::clamp(get(L"SpellFxHealingEffects",-1),-1,1); cfg.bandolierBagSlot=std::clamp(get(L"BandolierBagSlot",0),0,8);
 }
 void UpdateZoom() {
   // Quarm/Zeal has no RoF2 max-zoom constant to patch: Zeal clamps zoom
@@ -2026,6 +2029,8 @@ void Action(int a) {
   case 346: SeCycleHeal(1); break;
   case 347: SeToggleDisableSprites(); break;
   case 348: AfSetAutoFire(!AfEnabled(), true); break;
+  case 349: BdCycleBag(-1); break;
+  case 350: BdCycleBag(1); break;
   case 229: cfg.mainChatFiltersOff=!cfg.mainChatFiltersOff; break; // per-tab suppression in ChatHook
   case 230: cfg.crosstalk=!cfg.crosstalk; if(!cfg.crosstalk){CrosstalkStop();g_xtWorkerActive=false;g_xtWorkerKey.clear();} break;
   case 41: cfg.healing=!cfg.healing; break;
@@ -4067,6 +4072,7 @@ void DrawMenu(const D3DVIEWPORT8 &view) {
     adjust(std::string("Heal spell effects: ")+(cfg.spellFxHealingEffects==1?"classic":cfg.spellFxHealingEffects==0?"default":"global"),345,346);
     row("Disable sprite effects (crash patch)",cfg.spellFxDisableSprites,347);
     row("Autofire (ranged)",AfEnabled(),348);
+    adjust("Bandolier preferred bag: "+std::to_string(cfg.bandolierBagSlot),349,350);
   }
 }
 
@@ -6531,6 +6537,7 @@ int __cdecl ProcessMouseAndGetKeyHook(){
   MoTick(); // Zeal mouseover/item_display lazy init + process frame
   SeEnsureInitialized(); // Zeal spell_effects: sprite crash patch + deferred spell DB sync
   AfTick(); // Zeal autofire.cpp MainLoop
+  BdTick(); // Zeal bandolier.cpp swap-step tick
   return result;
 }
 using ProcMouseFn=void(__fastcall*)(void*,void*,int);
@@ -6986,7 +6993,7 @@ std::vector<std::string> ZealCommandMatches(const std::string& prefix){
       if(!name.empty()&&ZealStartsWithCi(name,prefix)&&(localized.empty()||name!=localized))result.push_back(name);
     }
   }
-  static const char* kGustoCommands[]={"/gusto","/assistbar","/raidbars","/targetring","/timestamp","/triggers","/abbreviatedchat","/classchatcolors","/ct","/tag","/pipe","/pipedelay","/pipeverbose","/pipespells","/pipeconsider","/camera","/map","/minimap","/fcd","/drag","/sit","/autoaaswitch","/buffpos","/helptarget","/resetexp","/targetprevious","/tellconsent","/replyconsent","/consentclerics","/consentmonks","/consentrogues","/melody","/mel","/stopsong","/ctjoin","/spelleffects","/spellfx","/autofire","/af"};
+  static const char* kGustoCommands[]={"/gusto","/assistbar","/raidbars","/targetring","/timestamp","/triggers","/abbreviatedchat","/classchatcolors","/ct","/tag","/pipe","/pipedelay","/pipeverbose","/pipespells","/pipeconsider","/camera","/map","/minimap","/fcd","/drag","/sit","/autoaaswitch","/buffpos","/helptarget","/resetexp","/targetprevious","/tellconsent","/replyconsent","/consentclerics","/consentmonks","/consentrogues","/melody","/mel","/stopsong","/ctjoin","/spelleffects","/spellfx","/autofire","/af","/bandolier","/band","/bd"};
   for(const char* c:kGustoCommands)
     if(ZealStartsWithCi(c,prefix)&&std::find(result.begin(),result.end(),c)==result.end())result.push_back(c);
   return result;
@@ -14257,6 +14264,477 @@ void AfTick() {
   AfSuppressFaultMessages(false); // Always re-enable before exiting.
 }
 
+// ---- Zeal game_functions inventory helpers (bandolier dependencies) ----
+void* BdDisplay() {
+  void* d = nullptr;
+  const auto a = VA(0x7f9510, sizeof(void*));
+  if (a) Read(reinterpret_cast<void*>(a), 0, d);
+  return d;
+}
+int BdItemId(void* item) { return item ? IdWordAt(item, 0xb4) : 0; }
+std::string BdItemName(void* item) {
+  char buf[64] = {};
+  if (item) Read(item, 0, buf);
+  buf[63] = 0;
+  return buf;
+}
+bool BdWndActivated(void* wnd) { return wnd && IdByteAt(wnd, 0x134) != 0; }
+void BdWndDeactivate(void* wnd) {
+  if (!wnd) return;
+  void* tbl = nullptr;
+  if (!Read(wnd, 0, tbl) || !tbl) return;
+  void* fn = nullptr;
+  Read(static_cast<BYTE*>(tbl) + 0x88, 0, fn); // CXWnd vtable Deactivate slot
+  if (!fn) return;
+  using Fn = void(__thiscall*)(void*);
+  reinterpret_cast<Fn>(fn)(wnd);
+}
+bool BdCanUseItem(void* ci, void* item) {
+  if (!ci || !item) return false;
+  const auto a = VA(0x4bb8e8, 5);
+  if (!a) return false;
+  using Fn = bool(__thiscall*)(void*, void*);
+  return reinterpret_cast<Fn>(a)(ci, item);
+}
+bool BdCanItemEquipInSlot(void* ci, void* item, int slot) {
+  if (!ci || !item) return false;
+  const auto a = VA(0x4f0db4, 5);
+  if (!a) return false;
+  using Fn = bool(__cdecl*)(void*, unsigned int, unsigned int, void*);
+  return reinterpret_cast<Fn>(a)(ci, IdDwordAt(item, 0xbc), static_cast<unsigned int>(slot), item);
+}
+bool BdCanGoInBag(void* item, void* bag) {
+  if (!item || !bag) return false;
+  const auto a = VA(0x4f11a3, 5);
+  if (!a) return false;
+  using Fn = int(__cdecl*)(void*, void*, int);
+  return reinterpret_cast<Fn>(a)(item, bag, 0) != 0;
+}
+bool BdCanGoInSlot(void* item, int slotId, bool checkEmpty = false) {
+  void* ci = SsCharInfo();
+  if (!ci || !item) return false;
+  if (slotId >= 1 && slotId <= 21) { // equipment slots
+    if (!BdCanItemEquipInSlot(ci, item, slotId)) return false;
+    void* cur = nullptr;
+    Read(ci, std::size_t(0xd7c + (slotId - 1) * 4), cur);
+    return BdCanUseItem(ci, item) && (!checkEmpty || !cur);
+  }
+  if (slotId >= 22 && slotId <= 29) { // pack slots
+    void* cur = nullptr;
+    Read(ci, std::size_t(0xdd0 + (slotId - 22) * 4), cur);
+    return !checkEmpty || !cur;
+  }
+  if (slotId >= 250 && slotId <= 329) { // container slots
+    const int bagSlot = (slotId - 250) / 10;
+    const int bagIdx = (slotId - 250) % 10;
+    void* bag = nullptr;
+    Read(ci, std::size_t(0xdd0 + bagSlot * 4), bag);
+    if (!bag || IdByteAt(bag, 0xb2) != 1) return false;
+    if (bagIdx >= IdByteAt(bag, 0x10d)) return false;
+    void* cur = nullptr;
+    Read(bag, std::size_t(0xe4 + bagIdx * 4), cur);
+    return BdCanGoInBag(item, bag) && (!checkEmpty || !cur);
+  }
+  return false;
+}
+bool BdIsInvSlot(int slotId) {
+  return (slotId >= 1 && slotId <= 21) || (slotId >= 22 && slotId <= 29) ||
+         (slotId >= 250 && slotId <= 329);
+}
+bool BdMoveItem(int from, int to, int printError, int combine) {
+  void* mgr = nullptr;
+  const auto ma = VA(0x63d6b4, sizeof(void*));
+  if (ma) Read(reinterpret_cast<void*>(ma), 0, mgr);
+  if (!mgr) return false;
+  const auto a = VA(0x422b1c, 5);
+  if (!a) return false;
+  using Fn = bool(__thiscall*)(void*, int, int, int, int);
+  return reinterpret_cast<Fn>(a)(mgr, from, to, printError, combine);
+}
+void BdHandleMaterial(void* disp, void* ci, short slot, void* newItem, void* oldItem) {
+  const auto a = VA(0x4a28b0, 5);
+  if (!a) return;
+  using Fn = void(__thiscall*)(void*, void*, short, void*, void*);
+  reinterpret_cast<Fn>(a)(disp, ci, slot, newItem, oldItem);
+}
+void BdDoItemSlot(void* disp, void* self, int slot) {
+  const auto a = VA(0x4a9c8a, 5);
+  if (!a) return;
+  using Fn = void(__thiscall*)(void*, void*, int);
+  reinterpret_cast<Fn>(a)(disp, self, slot);
+}
+void BdUpdateLight(void* ci) {
+  const auto a = VA(0x4f0c7b, 5);
+  if (!a) return;
+  using Fn = void(__cdecl*)(void*);
+  reinterpret_cast<Fn>(a)(ci);
+}
+void BdWavePlay(int idx) {
+  void* mgr = nullptr;
+  const auto ma = VA(0x63dea8, sizeof(void*));
+  if (ma) Read(reinterpret_cast<void*>(ma), 0, mgr);
+  if (!mgr) return;
+  const auto a = VA(0x4d518b, 5);
+  if (!a) return;
+  using Fn = void(__thiscall*)(void*, int, int);
+  reinterpret_cast<Fn>(a)(mgr, idx, 0);
+}
+void* BdCursorItem(void* ci) {
+  void* p = nullptr;
+  if (ci) Read(ci, 0xd78, p);
+  return p;
+}
+bool BdPickupItem(int itemSlot, void* item) {
+  void* self = SsSelfEnt();
+  void* ci = SsCharInfo();
+  void* disp = BdDisplay();
+  if (!self || !ci || !disp) return false;
+  if (itemSlot >= 1 && itemSlot <= 21)
+    BdHandleMaterial(disp, ci, static_cast<short>(itemSlot), BdCursorItem(ci), item);
+  void* cursorItem = BdCursorItem(ci);
+  const int fromSlot = cursorItem ? 0 : itemSlot;
+  const int toSlot = cursorItem ? itemSlot : 0;
+  const bool result = BdMoveItem(fromSlot, toSlot, 1, 0);
+  if (fromSlot == 0) {
+    void* ca = ZealWindowPtr(0x63d640); // CursorAttachment wnd
+    if (ca) BdWndDeactivate(ca);
+  }
+  if (result) {
+    if (itemSlot == 13 || itemSlot == 14 || itemSlot == 11) BdDoItemSlot(disp, self, itemSlot);
+    if (itemSlot <= 29) BdUpdateLight(ci);
+    BdWavePlay(0x92);
+  }
+  const BYTE set = BdCursorItem(ci) ? 1 : 0; // Display.CursorItemSet (+0x40)
+  SIZE_T w = 0;
+  WriteProcessMemory(GetCurrentProcess(), static_cast<BYTE*>(disp) + 0x40, &set, 1, &w);
+  return BdCursorItem(ci) == item;
+}
+const char* BdSwapThroughCursor(int firstSlot, int secondSlot) {
+  void* qty = ZealWindowPtr(0x63d658); // Quantity wnd
+  if (!qty || BdWndActivated(qty)) return "You are too busy to swap items!";
+  void* self = SsSelfEnt();
+  void* ci = SsCharInfo();
+  void* actor = nullptr;
+  if (self) Read(self, 0x84, actor);
+  if (!self || !actor || !ci || IdWordAt(ci, 0x9e) != 0 || !MelodyIsOkToTransact() || !BdDisplay())
+    return "You are too busy to swap items!";
+  if (IdWordAt(actor, 0x27c) != 0xffff && !MelodyIsSingingSong())
+    return "You cannot swap items when casting!";
+  if (BdCursorItem(ci) || IdDwordAt(ci, 0xb94) || IdDwordAt(ci, 0xb8c) || IdDwordAt(ci, 0xb88) ||
+      IdDwordAt(ci, 0xb90))
+    return "You cannot swap items when holding something in the cursor!";
+  void* ca = ZealWindowPtr(0x63d640);
+  if (!ca || BdWndActivated(ca)) return "You cannot swap items when the cursor is busy!";
+  if (!BdIsInvSlot(firstSlot) || !BdIsInvSlot(secondSlot))
+    return "You can only swap between inventory slots on your character!";
+  if (firstSlot == secondSlot) return "Ignoring pointless swap.";
+  void* firstItem = MelodyGetItemFromSlot(firstSlot, false);
+  void* secondItem = MelodyGetItemFromSlot(secondSlot, false);
+  if (!firstItem && !secondItem) return "Ignoring swapping empty slots.";
+  if ((firstItem && IdByteAt(firstItem, 0xb2) != 0) ||
+      (secondItem && IdByteAt(secondItem, 0xb2) != 0))
+    return "You can only swap common equipment (not bags or special items)!";
+  if (firstItem && !BdCanGoInSlot(firstItem, secondSlot))
+    return "The first item can not be moved to the second slot!";
+  if (secondItem && !BdCanGoInSlot(secondItem, firstSlot))
+    return "The second item can not be moved to the first slot!";
+  if (firstItem && !BdPickupItem(firstSlot, firstItem)) return "Failed to pickup the first item";
+  if (!BdPickupItem(secondSlot, secondItem)) return "Failed to swap the second item with the cursor";
+  if (secondItem && !BdPickupItem(firstSlot, nullptr)) return "Failed to place the second item";
+  return nullptr;
+}
+int BdFindItemInInventory(int itemId, const std::vector<int>& ignoreSlots) {
+  if (itemId <= 0) return -1;
+  void* ci = SsCharInfo();
+  if (!ci) return -1;
+  auto ignored = [&](int s) {
+    return std::find(ignoreSlots.begin(), ignoreSlots.end(), s) != ignoreSlots.end();
+  };
+  for (int pack = 0; pack < 8; ++pack) {
+    void* bag = nullptr;
+    Read(ci, std::size_t(0xdd0 + pack * 4), bag);
+    if (!bag) continue;
+    if (BdItemId(bag) == itemId) {
+      const int gid = 22 + pack;
+      if (!ignored(gid)) return gid;
+    }
+    if (IdByteAt(bag, 0xb2) != 1) continue;
+    BYTE cap = IdByteAt(bag, 0x10d);
+    if (cap > 10) cap = 10;
+    for (int s = 0; s < cap; ++s) {
+      void* it = nullptr;
+      Read(bag, std::size_t(0xe4 + s * 4), it);
+      if (it && BdItemId(it) == itemId) {
+        const int gid = 250 + pack * 10 + s;
+        if (!ignored(gid)) return gid;
+      }
+    }
+  }
+  return -1;
+}
+
+// ---- Zeal bandolier.cpp port ----
+constexpr int kBdSlots[4] = {13, 14, 11, 21}; // primary, secondary, range, ammo (global ids)
+struct BdStep { int from = -1; int to = -1; };
+std::vector<BdStep> g_bdSteps;
+std::map<int, int> g_bdOriginalPos;
+void BdPrint(const std::string& s) { InjectLocalChatLine(s.c_str(), 273); }
+void BdPrintFail(const std::string& s) { InjectLocalChatLine(s.c_str(), 289); }
+std::string BdIniPath() {
+  std::string who = "unknown";
+  if (void* ci = SsCharInfo()) {
+    char buf[64] = {};
+    Read(ci, 0, buf);
+    buf[63] = 0;
+    who = buf;
+  }
+  auto path = SpellGameDirectory() / std::filesystem::path(who + "_bandolier.ini");
+  return path.string();
+}
+bool BdValidName(const std::string& n) {
+  if (n.empty() || n.size() > 32) {
+    BdPrintFail("Invalid bandolier name");
+    return false;
+  }
+  return true;
+}
+bool BdIniExists(const std::string& path, const std::string& sec) {
+  char buf[16] = {};
+  return GetPrivateProfileStringA(sec.c_str(), "0", "", buf, sizeof(buf), path.c_str()) > 0;
+}
+int BdFindEmpty(void* item, const std::vector<int>& reserved) {
+  auto isRes = [&](int s) {
+    return std::find(reserved.begin(), reserved.end(), s) != reserved.end();
+  };
+  const auto it = g_bdOriginalPos.find(BdItemId(item));
+  if (it != g_bdOriginalPos.end()) {
+    const int slot = it->second;
+    if (!isRes(slot) && BdCanGoInSlot(item, slot, true)) return slot;
+  }
+  int bagSlot = 0;
+  { Guard guard; bagSlot = cfg.bandolierBagSlot; }
+  if (bagSlot > 0 && bagSlot <= 8) {
+    const int start = 250 + 10 * (bagSlot - 1);
+    for (int s = start; s < start + 10; ++s)
+      if (!isRes(s) && BdCanGoInSlot(item, s, true)) return s;
+  }
+  for (int s = 329; s >= 250; --s)
+    if (!isRes(s) && BdCanGoInSlot(item, s, true)) return s;
+  for (int s = 29; s >= 22; --s)
+    if (!isRes(s) && BdCanGoInSlot(item, s, true)) return s;
+  return -1;
+}
+bool BdCheckCanSwap(void* ci) {
+  void* qty = ZealWindowPtr(0x63d658);
+  if (!qty || BdWndActivated(qty)) {
+    BdPrintFail("You are too busy to swap items!");
+    return false;
+  }
+  void* self = SsSelfEnt();
+  void* actor = nullptr;
+  if (self) Read(self, 0x84, actor);
+  if (!self || !actor || !ci || IdWordAt(ci, 0x9e) != 0 || !MelodyIsOkToTransact() || !BdDisplay()) {
+    BdPrintFail("You are too busy to equip bandolier set!");
+    return false;
+  }
+  if (IdWordAt(actor, 0x27c) != 0xffff && !MelodyIsSingingSong()) {
+    BdPrintFail("You cannot swap items when casting!");
+    return false;
+  }
+  if (BdCursorItem(ci) || IdDwordAt(ci, 0xb94) || IdDwordAt(ci, 0xb8c) || IdDwordAt(ci, 0xb88) ||
+      IdDwordAt(ci, 0xb90)) {
+    BdPrintFail("You cannot swap items when holding something in the cursor!");
+    return false;
+  }
+  void* ca = ZealWindowPtr(0x63d640);
+  if (!ca || BdWndActivated(ca)) {
+    BdPrintFail("You cannot swap items when the cursor is busy!");
+    return false;
+  }
+  return true;
+}
+void BdSave(const std::string& name) {
+  if (!BdValidName(name)) return;
+  const auto path = BdIniPath();
+  BdPrint("Saving bandolier set [" + name + "]");
+  if (!SsCharInfo()) return;
+  for (int i = 0; i < 4; ++i) {
+    void* item = MelodyGetItemFromSlot(kBdSlots[i], false);
+    WritePrivateProfileStringA(name.c_str(), std::to_string(i).c_str(),
+                               std::to_string(BdItemId(item)).c_str(), path.c_str());
+  }
+}
+void BdRemove(const std::string& name) {
+  const auto path = BdIniPath();
+  BdPrint("Removing bandolier set [" + name + "]");
+  if (!WritePrivateProfileSectionA(name.c_str(), nullptr, path.c_str()))
+    BdPrintFail("Error removing bandolier set [" + name + "]");
+}
+void BdLoad(const std::string& name) {
+  if (!g_bdSteps.empty()) {
+    BdPrint("Already swapping bandolier sets, please wait");
+    return;
+  }
+  if (!BdValidName(name)) return;
+  const auto path = BdIniPath();
+  if (!BdIniExists(path, name)) {
+    BdPrintFail("The bandolier set [" + name + "] does not exist");
+    return;
+  }
+  BdPrint("Loading bandolier set [" + name + "]");
+  void* ci = SsCharInfo();
+  if (!ci) return;
+  if (!BdCheckCanSwap(ci)) return;
+  struct MovedItem { int slot; void* item; };
+  std::vector<MovedItem> moved;
+  void* equipped[4] = {};
+  int ids[4] = {};
+  for (int i = 0; i < 4; ++i) {
+    equipped[i] = MelodyGetItemFromSlot(kBdSlots[i], false);
+    ids[i] = (int)GetPrivateProfileIntA(name.c_str(), std::to_string(i).c_str(), 0, path.c_str());
+  }
+  bool emptySlot = (!ids[0] || !ids[1] || !equipped[0] || !equipped[1]);
+  bool unload = emptySlot &&
+                ((equipped[0] && BdItemId(equipped[0]) != ids[0]) ||
+                 (equipped[1] && BdItemId(equipped[1]) != ids[1]));
+  for (int i = 0; i < 4; ++i) {
+    if (unload && equipped[i] && (kBdSlots[i] == 13 || kBdSlots[i] == 14)) {
+      std::vector<int> reserved;
+      for (const auto& m : moved) reserved.push_back(m.slot);
+      const int store = BdFindEmpty(equipped[i], reserved);
+      if (store == -1) {
+        BdPrintFail("No empty inventory slot to unequip [" + BdItemName(equipped[i]) +
+                    "], canceling set load.");
+        g_bdSteps.clear();
+        return;
+      }
+      g_bdSteps.push_back({kBdSlots[i], store});
+      moved.push_back({store, equipped[i]});
+      equipped[i] = nullptr;
+    }
+  }
+  const bool bothEmpty = (kBdSlots[2] == 11 && !ids[2]) && (kBdSlots[3] == 21 && !ids[3]);
+  std::vector<int> used;
+  for (int i = 3; i >= 0; --i) {
+    const int itemId = ids[i];
+    const bool noLoadEligible = bothEmpty && (kBdSlots[i] == 11 || kBdSlots[i] == 21);
+    if ((itemId == 0 && (noLoadEligible || !equipped[i])) ||
+        (equipped[i] && BdItemId(equipped[i]) == itemId))
+      continue;
+    int loadSlot = -1;
+    if (itemId > 0) {
+      for (auto it = moved.begin(); it != moved.end(); ++it) {
+        if (it->item && BdItemId(it->item) == itemId) {
+          loadSlot = it->slot;
+          moved.erase(it);
+          break;
+        }
+      }
+      for (int j = i - 1; j >= 0 && loadSlot < 0; --j) {
+        if (equipped[j] && BdItemId(equipped[j]) == itemId) {
+          loadSlot = kBdSlots[j];
+          equipped[j] = nullptr;
+        }
+      }
+      if (loadSlot < 0) {
+        loadSlot = BdFindItemInInventory(itemId, used);
+        if (loadSlot > 0) {
+          g_bdOriginalPos[itemId] = loadSlot;
+          used.push_back(loadSlot);
+        }
+      }
+      if (loadSlot == -1) {
+        BdPrintFail("Item with ID [" + std::to_string(itemId) +
+                    "] not found in inventory for bandolier set [" + name + "], canceling set load.");
+        g_bdSteps.clear();
+        return;
+      }
+    }
+    int storeSlot = -1;
+    if (equipped[i]) {
+      const bool canSwap = (loadSlot > 21 && BdCanGoInSlot(equipped[i], loadSlot));
+      std::vector<int> reserved;
+      for (const auto& m : moved) reserved.push_back(m.slot);
+      storeSlot = canSwap ? loadSlot : BdFindEmpty(equipped[i], reserved);
+      if (storeSlot == -1) {
+        BdPrintFail("No empty inventory slot to unequip [" + BdItemName(equipped[i]) +
+                    "], canceling set load.");
+        g_bdSteps.clear();
+        return;
+      }
+      moved.push_back({storeSlot, equipped[i]});
+      equipped[i] = nullptr;
+    }
+    if (storeSlot != loadSlot && storeSlot != -1) g_bdSteps.push_back({kBdSlots[i], storeSlot});
+    if (loadSlot != -1) g_bdSteps.push_back({loadSlot, kBdSlots[i]});
+  }
+  if (g_bdSteps.empty()) {
+    BdPrint("Bandolier set [" + name + "] is already equipped");
+    return;
+  }
+}
+void BdTick() {
+  static void* lastSelf = nullptr;
+  void* self = SsSelfEnt();
+  if (self != lastSelf) { // Zeal clears swap state on InitUI (zone)
+    lastSelf = self;
+    g_bdSteps.clear();
+    g_bdOriginalPos.clear();
+  }
+  if (g_bdSteps.empty()) return;
+  const BdStep step = g_bdSteps.front();
+  if (const char* err = BdSwapThroughCursor(step.from, step.to)) {
+    BdPrintFail(err);
+    g_bdSteps.clear();
+    return;
+  }
+  g_bdSteps.erase(g_bdSteps.begin());
+  if (g_bdSteps.empty()) BdPrint("Bandolier set swap complete");
+}
+void BdCycleBag(int dir) {
+  int v = 0;
+  { Guard guard; cfg.bandolierBagSlot = (cfg.bandolierBagSlot + dir + 9) % 9; v = cfg.bandolierBagSlot; }
+  Save();
+  BdPrint("Preferred Bandolier bag: " + std::to_string(v) + (v ? "" : " (off)"));
+}
+bool BdHandleCommand(const std::vector<std::string>& args) {
+  // args = tokens after /bandolier (or /band, /bd)
+  if (args.size() == 1 && hud::LowerAscii(args[0]) == "list") {
+    const auto path = BdIniPath();
+    char buf[8192] = {};
+    const DWORD n = GetPrivateProfileSectionNamesA(buf, sizeof(buf), path.c_str());
+    std::vector<std::string> sets;
+    if (n > 0 && n < sizeof(buf)) {
+      for (DWORD i = 0; i + 1 < n;) {
+        sets.emplace_back(buf + i);
+        i += (DWORD)sets.back().size() + 1;
+      }
+    }
+    BdPrint("--- bandolier sets (" + std::to_string(sets.size()) + ") ---");
+    for (auto& s : sets) BdPrint(s);
+    BdPrint("--- end of bandolier sets ---");
+    return true;
+  }
+  if (args.size() == 2 && SsSelfEnt() && SsCharInfo()) {
+    const std::string sub = hud::LowerAscii(args[0]);
+    if (sub == "save") { BdSave(args[1]); return true; }
+    if (sub == "delete" || sub == "remove") { BdRemove(args[1]); return true; }
+    if (sub == "load") { BdLoad(args[1]); return true; }
+    if (sub == "bag") {
+      int slot = 0;
+      if (ParseIntArg(args[1], slot) && slot > 0 && slot <= 8) {
+        { Guard guard; cfg.bandolierBagSlot = slot; }
+        Save();
+        BdPrint("Preferred Bandolier bag set to pack slot " + std::to_string(slot));
+      }
+      return true;
+    }
+  }
+  BdPrint("usage: /band save/load/delete <name>, /band list, /band bag <1 to 8>");
+  return true;
+}
+
+
 
 
 std::string IdCxTextAt(void* wnd, std::size_t off) { return TellCxTextFrom(wnd, off); } // CXSTR at wnd+off
@@ -16359,6 +16837,10 @@ bool HandleHudCommand(std::string_view text, std::string &reply) {
       auto args=rest(cmd=="/spelleffects"||cmd=="/spellfx"?1:2);
       for(auto& a:args)a=hud::LowerAscii(a);
       SeHandleCommand(args);
+      return true;
+    }
+    if(cmd=="/bandolier"||cmd=="/band"||cmd=="/bd"||(root&&(sub=="bandolier"||sub=="band"||sub=="bd"))){
+      BdHandleCommand(rest(cmd=="/bandolier"||cmd=="/band"||cmd=="/bd"?1:2));
       return true;
     }
     if(cmd=="/autofire"||cmd=="/af"||(root&&(sub=="autofire"||sub=="af"))){

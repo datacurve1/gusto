@@ -78,7 +78,11 @@ classic-vs-default modes, per-spell overrides persisted to
 "Spell effects" rows), autofire (`autofire.cpp`: `/autofire`/`/af`
 ranged auto-fire with fault-message suppression via the
 `game_str.cpp` GetString detour at `0x550EFE` (len-5 steal), drag-string
-replacements, combat-music selection; Misc toggle). Rendering layers:
+replacements, combat-music selection; Misc toggle), bandolier
+(`bandolier.cpp`: `/bandolier`/`/band`/`/bd` save/load/delete/list/bag
+sets in per-char `<Name>_bandolier.ini`, cursor-mediated swap steps via
+Zeal's `swap_inventory_slot_items_through_cursor` port; Misc preferred-bag
+row). Rendering layers:
 Gusto Chat/menu draw in the BeginScene world pass clipped (CPU
 triangle clip) by visible native window rects so native windows
 occlude them like Main Chat; overhead bars, chat bubbles, tag text
