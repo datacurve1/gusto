@@ -127,7 +127,9 @@ Gusto's three chat suppression sites, lifetap-feeling level byte;
 extended channel-map routing not ported), inspect alt-click
 (`ui_inspect.cpp`: shared InvSlotWnd LButtonDown hook scoped to
 inspect-window children, item name->id lookup in an embedded copy of
-Zeal's item table, view request via OP_ItemLinkResponse). Rendering
+Zeal's item table, view request via OP_ItemLinkResponse), /shownames raid (`nameplate.cpp`
+subset: separate shownames level while in raid with cache/restore on
+raid transitions, extended-nameplate gate). Rendering
 layers:
 Gusto Chat/menu draw in the BeginScene world pass clipped (CPU
 triangle clip) by visible native window rects so native windows
