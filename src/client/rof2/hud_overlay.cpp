@@ -113,6 +113,7 @@ extern void* g_idMouseoverWindow;
 BYTE IdByteAt(const void* p, std::size_t off); // fwd: defined with item-display block
 int IdIntAt(const void* p, std::size_t off);
 void IdInstallCrashFilter();
+extern ULONGLONG g_moZoneTick; // mouseover section
 void CdInitSnapshots(); // stale-trampoline guard for SetItem/SetSpell originals
 void MoTick();
 void MoOnZone();
@@ -14388,7 +14389,14 @@ bool IdMoWindowValid(void* wnd) {
   void* tbl = nullptr;
   if (!Read(wnd, 0, tbl) || !tbl) return false;
   const auto defVa = VA(0x5e5a98, sizeof(void*));
-  return defVa && tbl == reinterpret_cast<void*>(defVa);
+  if (!defVa || tbl != reinterpret_cast<void*>(defVa)) return false;
+  // Windows created mid-zone-transition can have the right vtable but
+  // uninitialized children; SetItem on those jumps through garbage.
+  void* desc = nullptr;
+  void* icon = nullptr;
+  if (!Read(wnd, 0x134, desc) || !desc) return false;
+  if (!Read(wnd, 0x13c, icon) || !icon) return false;
+  return true;
 }
 void IdWndCallSlot(void* wnd, std::size_t off) {
   if (!IdMoWindowValid(wnd)) return; // stale/freed window (zone transition): never call through it
@@ -14469,6 +14477,10 @@ void IdDestroyWindows() {
 void IdEnsureWindows() {
   if (g_idWindowsReady) return;
   if (!InGame() || !SsCharInfo() || !SsSelfEnt() || !IdItemWndGlobal()) return;
+  // Creating ItemDisplay windows during the zone transition races the game's
+  // own UI teardown/build and yields malformed windows (crash on first
+  // SetItem). Wait for the UI to settle.
+  if (g_moZoneTick && GetTickCount64() - g_moZoneTick < 1500) return;
   g_idMouseoverWindow = IdCreateDisplayWindow();
   if (g_idMouseoverWindow) {
     const DWORD zero = 0;
@@ -14659,6 +14671,7 @@ void* g_moGemVtbl = nullptr;
 void* g_moBuffBtnVtbl = nullptr;
 void* g_moSongWnd = nullptr;
 int g_moSlotIndex = -1;
+ULONGLONG g_moZoneTick = 0; // last zone change (window-create delay guard)
 bool g_moAcquired = false;
 bool g_moVtablesPatched = false;
 bool g_moBuffPatched = false, g_moGemPatched = false, g_moBookMapped = false;
@@ -15305,7 +15318,10 @@ void MoTick() {
   if (!g_moVtablesPatched) MoInitUiRest();
   MoProcessFrame();
 }
-void MoOnZone() { IdDestroyWindows(); }
+void MoOnZone() {
+  g_moZoneTick = GetTickCount64();
+  IdDestroyWindows();
+}
 
 
 // ---- Zeal character_select.cpp port (fork-adapted) ----
