@@ -131,6 +131,14 @@ void AfSetAutoFire(bool enabled, bool doPrint);
 bool AfEnabled();
 void BdTick(); // Zeal bandolier.cpp tick
 void BdCycleBag(int dir);
+void __fastcall GvQtyPickupItemHook(void*, int);
+int __fastcall GvMoveMoneyHook(void*, int, int, int, int, int, int, char);
+void __fastcall GvMoveItemHook(void*, int, int, int, int, int);
+extern void(__fastcall* originalQtyPickupItem)(void*, int);
+extern int(__fastcall* originalMoveMoney)(void*, int, int, int, int, int, int, char);
+extern void(__fastcall* originalInvSlotMoveItem)(void*, int, int, int, int, int);
+void GvTick(); // Zeal npc_give.cpp tick
+void GvToggleGive(); void GvToggleLogTrade();
 void __fastcall IdSetItemHook(void*, int, void*, bool);
 void __fastcall IdSetSpellHook(void*, int, int, bool, int);
 void __cdecl IdInspectItemHook(void*);
@@ -277,6 +285,7 @@ struct Settings {
   bool spellFxDisableSprites=false, spellFxClassic=false; // Zeal spell_effects.cpp
   int spellFxBardEffects=0, spellFxBuffEffects=-1, spellFxHealingEffects=-1;
   int bandolierBagSlot=0; // Zeal BandolierBagSlot (0=off, 1-8 preferred swap bag)
+  bool singleClickGive=false, singleClickLogTrade=false; // Zeal npc_give settings
   bool castAutoStand=true,spellBookAutoStand=true,enhancedAutoRun=false,autoFollowEnable=false; float autoFollowDistance=15.f; // Zeal player_movement
   bool netstatVisible=true,tooltipAllContainers=false; int tooltipTimeout=500; // Zeal netstat/tooltip
   bool buffPanel=false; // Gusto custom buff panel (opt-in; native timers default)
@@ -637,7 +646,7 @@ void Save() {
   put(L"Scale", cfg.scale);
   put(L"Smoothing", cfg.smoothing);
   put(L"Fov", cfg.fov); put(L"SensX",cfg.sensX); put(L"SensY",cfg.sensY); put(L"Sens3X",cfg.sens3X); put(L"Sens3Y",cfg.sens3Y); put(L"OldSens",cfg.useOldSens); put(L"CamLock",cfg.camLock); put(L"SelfClickThru",cfg.selfClickThru); put(L"PlayerClickThru",cfg.playerClickThru); put(L"LeftClickCon",cfg.leftClickCon); put(L"DampenLev",cfg.dampenLev); put(L"ToggleOverheadView",cfg.toggleOverheadView); put(L"ToggleZealView",cfg.toggleZealView); put(L"ToggleFree1View",cfg.toggleFree1View); put(L"ToggleFree2View",cfg.toggleFree2View); put(L"PanDelay",cfg.panDelay); put(L"RecastTimers",cfg.recastTimers); put(L"RecastTimersLeftAlign",cfg.recastLeftAlign); put(L"BuffClickThru",cfg.buffClickThru); put(L"ZealInput",cfg.zealInput); put(L"BrownSkeletons",cfg.brownSkeletons); put(L"LootHideLooted",cfg.lootHideLooted); put(L"LootCtrlRightClick",cfg.lootCtrlRightClick); put(L"LootCompactLinkAll",cfg.lootCompactLinkAll); put(L"LootAltDelimiter",cfg.lootAltDelimiter); put(L"LootLastItem",cfg.lootLastItem); put(L"ProtectEnabled",cfg.protectEnabled); put(L"ProtectValue",cfg.protectValue); put(L"TellWindowsEnabled",cfg.tellWindowsEnabled); put(L"TellWindowsHistory",cfg.tellWindowsHistory); put(L"ShowHelm",cfg.showHelm); put(L"LockToggleBagSlot",cfg.lockToggleBagSlot); put(L"AltTransportCats",cfg.altTransportCats); put(L"CharSelectZone",cfg.charSelectZone); put(L"MouseoverTooltips",cfg.mouseoverTooltips); put(L"MouseoverMaxWidth",cfg.mouseoverMaxWidth); put(L"MouseoverMaxHeight",cfg.mouseoverMaxHeight); put(L"MouseoverSmartScroll",cfg.mouseoverSmartScroll); put(L"EnhancedSpellInfo",cfg.enhancedSpellInfo); put(L"ShowSpellId",cfg.showSpellId); put(L"CastAutoStand",cfg.castAutoStand); put(L"SpellBookAutoStand",cfg.spellBookAutoStand); put(L"EnhancedAutoRun",cfg.enhancedAutoRun);
-  put(L"AutoFollowEnable",cfg.autoFollowEnable); put(L"AutoFollowDistance",cfg.autoFollowDistance); put(L"NetstatVisibilityState",cfg.netstatVisible); put(L"AltAllContainers",cfg.tooltipAllContainers); put(L"TooltipTime",cfg.tooltipTimeout); put(L"BuffPanel",cfg.buffPanel); put(L"SpellFxDisableSprites",cfg.spellFxDisableSprites); put(L"SpellFxBardEffects",cfg.spellFxBardEffects); put(L"SpellFxClassic",cfg.spellFxClassic); put(L"SpellFxBuffEffects",cfg.spellFxBuffEffects); put(L"SpellFxHealingEffects",cfg.spellFxHealingEffects); put(L"BandolierBagSlot",cfg.bandolierBagSlot);
+  put(L"AutoFollowEnable",cfg.autoFollowEnable); put(L"AutoFollowDistance",cfg.autoFollowDistance); put(L"NetstatVisibilityState",cfg.netstatVisible); put(L"AltAllContainers",cfg.tooltipAllContainers); put(L"TooltipTime",cfg.tooltipTimeout); put(L"BuffPanel",cfg.buffPanel); put(L"SpellFxDisableSprites",cfg.spellFxDisableSprites); put(L"SpellFxBardEffects",cfg.spellFxBardEffects); put(L"SpellFxClassic",cfg.spellFxClassic); put(L"SpellFxBuffEffects",cfg.spellFxBuffEffects); put(L"SpellFxHealingEffects",cfg.spellFxHealingEffects); put(L"BandolierBagSlot",cfg.bandolierBagSlot); put(L"SingleClickGive",cfg.singleClickGive); put(L"SingleClickLogTrade",cfg.singleClickLogTrade);
   put(L"MaxZoom", cfg.maxZoom);
   section.push_back(L'\0');
   if (!WritePrivateProfileSectionW(L"GustoHUD",section.c_str(),settingsPath.c_str()))
@@ -900,7 +909,7 @@ void Load() {
   cfg.enhancedAutoRun=get(L"EnhancedAutoRun",0)!=0; cfg.autoFollowEnable=get(L"AutoFollowEnable",0)!=0;
   cfg.autoFollowDistance=number(L"AutoFollowDistance",15.f,1,50); cfg.netstatVisible=get(L"NetstatVisibilityState",1)!=0; cfg.tooltipAllContainers=get(L"AltAllContainers",0)!=0;
   cfg.tooltipTimeout=std::clamp(get(L"TooltipTime",500),0,60000); cfg.buffPanel=get(L"BuffPanel",0)!=0;
-  cfg.spellFxDisableSprites=get(L"SpellFxDisableSprites",0)!=0; cfg.spellFxBardEffects=std::clamp(get(L"SpellFxBardEffects",0),0,3); cfg.spellFxClassic=get(L"SpellFxClassic",0)!=0; cfg.spellFxBuffEffects=std::clamp(get(L"SpellFxBuffEffects",-1),-1,1); cfg.spellFxHealingEffects=std::clamp(get(L"SpellFxHealingEffects",-1),-1,1); cfg.bandolierBagSlot=std::clamp(get(L"BandolierBagSlot",0),0,8);
+  cfg.spellFxDisableSprites=get(L"SpellFxDisableSprites",0)!=0; cfg.spellFxBardEffects=std::clamp(get(L"SpellFxBardEffects",0),0,3); cfg.spellFxClassic=get(L"SpellFxClassic",0)!=0; cfg.spellFxBuffEffects=std::clamp(get(L"SpellFxBuffEffects",-1),-1,1); cfg.spellFxHealingEffects=std::clamp(get(L"SpellFxHealingEffects",-1),-1,1); cfg.bandolierBagSlot=std::clamp(get(L"BandolierBagSlot",0),0,8); cfg.singleClickGive=get(L"SingleClickGive",0)!=0; cfg.singleClickLogTrade=get(L"SingleClickLogTrade",0)!=0;
 }
 void UpdateZoom() {
   // Quarm/Zeal has no RoF2 max-zoom constant to patch: Zeal clamps zoom
@@ -2031,6 +2040,8 @@ void Action(int a) {
   case 348: AfSetAutoFire(!AfEnabled(), true); break;
   case 349: BdCycleBag(-1); break;
   case 350: BdCycleBag(1); break;
+  case 351: GvToggleGive(); break;
+  case 352: GvToggleLogTrade(); break;
   case 229: cfg.mainChatFiltersOff=!cfg.mainChatFiltersOff; break; // per-tab suppression in ChatHook
   case 230: cfg.crosstalk=!cfg.crosstalk; if(!cfg.crosstalk){CrosstalkStop();g_xtWorkerActive=false;g_xtWorkerKey.clear();} break;
   case 41: cfg.healing=!cfg.healing; break;
@@ -4073,6 +4084,8 @@ void DrawMenu(const D3DVIEWPORT8 &view) {
     row("Disable sprite effects (crash patch)",cfg.spellFxDisableSprites,347);
     row("Autofire (ranged)",AfEnabled(),348);
     adjust("Bandolier preferred bag: "+std::to_string(cfg.bandolierBagSlot),349,350);
+    row("Single-click give (Shift/Ctrl)",cfg.singleClickGive,351);
+    row("Log trade additions",cfg.singleClickLogTrade,352);
   }
 }
 
@@ -6538,6 +6551,7 @@ int __cdecl ProcessMouseAndGetKeyHook(){
   SeEnsureInitialized(); // Zeal spell_effects: sprite crash patch + deferred spell DB sync
   AfTick(); // Zeal autofire.cpp MainLoop
   BdTick(); // Zeal bandolier.cpp swap-step tick
+  GvTick(); // Zeal npc_give.cpp tick
   return result;
 }
 using ProcMouseFn=void(__fastcall*)(void*,void*,int);
@@ -6993,7 +7007,7 @@ std::vector<std::string> ZealCommandMatches(const std::string& prefix){
       if(!name.empty()&&ZealStartsWithCi(name,prefix)&&(localized.empty()||name!=localized))result.push_back(name);
     }
   }
-  static const char* kGustoCommands[]={"/gusto","/assistbar","/raidbars","/targetring","/timestamp","/triggers","/abbreviatedchat","/classchatcolors","/ct","/tag","/pipe","/pipedelay","/pipeverbose","/pipespells","/pipeconsider","/camera","/map","/minimap","/fcd","/drag","/sit","/autoaaswitch","/buffpos","/helptarget","/resetexp","/targetprevious","/tellconsent","/replyconsent","/consentclerics","/consentmonks","/consentrogues","/melody","/mel","/stopsong","/ctjoin","/spelleffects","/spellfx","/autofire","/af","/bandolier","/band","/bd"};
+  static const char* kGustoCommands[]={"/gusto","/assistbar","/raidbars","/targetring","/timestamp","/triggers","/abbreviatedchat","/classchatcolors","/ct","/tag","/pipe","/pipedelay","/pipeverbose","/pipespells","/pipeconsider","/camera","/map","/minimap","/fcd","/drag","/sit","/autoaaswitch","/buffpos","/helptarget","/resetexp","/targetprevious","/tellconsent","/replyconsent","/consentclerics","/consentmonks","/consentrogues","/melody","/mel","/stopsong","/ctjoin","/spelleffects","/spellfx","/autofire","/af","/bandolier","/band","/bd","/singleclick"};
   for(const char* c:kGustoCommands)
     if(ZealStartsWithCi(c,prefix)&&std::find(result.begin(),result.end(),c)==result.end())result.push_back(c);
   return result;
@@ -8089,6 +8103,9 @@ bool InstallHudHooks(HMODULE module, const ValidatedClient &validation) {
     installRuntime(0x4e81c6,7,reinterpret_cast<void*>(&IdInspectItemHook),reinterpret_cast<void**>(&originalMsgInspectItem)); // Zeal item_display inspect response (len7: stolen cmp excludes the rel8 je at +7)
     installRuntime(0x4cb510,10,reinterpret_cast<void*>(&MelodyStopCastHook),reinterpret_cast<void**>(&originalStopCast)); // Zeal melody StopCast
     installRuntime(0x550efe,5,reinterpret_cast<void*>(&GsGetStringHook),reinterpret_cast<void**>(&originalGetString)); // Zeal game_str GetString (len5: stolen pushes exclude rel32 call)
+    installRuntime(0x42f65a,16,reinterpret_cast<void*>(&GvQtyPickupItemHook),reinterpret_cast<void**>(&originalQtyPickupItem)); // Zeal npc_give QtyPickupItem (len16 excludes rel32)
+    installRuntime(0x530fd3,16,reinterpret_cast<void*>(&GvMoveMoneyHook),reinterpret_cast<void**>(&originalMoveMoney)); // Zeal npc_give CEverquestMoveMoney (len16 excludes rel32 je)
+    installRuntime(0x422b1c,16,reinterpret_cast<void*>(&GvMoveItemHook),reinterpret_cast<void**>(&originalInvSlotMoveItem)); // Zeal npc_give CInvSlotMgrMoveItem (len16)
     installRuntime(0x53d026,9,reinterpret_cast<void*>(&GetZoneInfoHook),reinterpret_cast<void**>(&originalGetZoneInfo));
     installRuntime(0x528e16,9,reinterpret_cast<void*>(&ProcessDeathHook),reinterpret_cast<void**>(&originalProcessDeath));
     installRuntime(0x4c0dab,9,reinterpret_cast<void*>(&CanIBreatheHook),reinterpret_cast<void**>(&originalCanIBreathe));
@@ -14734,6 +14751,241 @@ bool BdHandleCommand(const std::vector<std::string>& args) {
   return true;
 }
 
+// ---- Zeal npc_give.cpp port (/singleclick) ----
+// Detours (all len-16 steals exclude the first relative branch):
+// QtyPickupItem 0x42F65A, CEverquestMoveMoney 0x530FD3, CInvSlotMgrMoveItem 0x422B1C.
+void(__fastcall* originalQtyPickupItem)(void*, int) = nullptr;
+int(__fastcall* originalMoveMoney)(void*, int, int, int, int, int, int, char) = nullptr;
+void(__fastcall* originalInvSlotMoveItem)(void*, int, int, int, int, int) = nullptr;
+void* g_giveWaitItem = nullptr;
+int g_giveBagIndex = 0;
+bool GvEnabled() {
+  bool v = false;
+  { Guard guard; v = cfg.singleClickGive; }
+  return v;
+}
+bool GvLogTrade() {
+  bool v = false;
+  { Guard guard; v = cfg.singleClickLogTrade; }
+  return v;
+}
+bool GvShiftOrCtrl() {
+  const auto a = VA(0x799738, 8); // KeyboardModifiers {Shift, Ctrl, Alt}
+  if (!a) return false;
+  int shift = 0, ctrl = 0;
+  Read(reinterpret_cast<void*>(a), 0, shift);
+  Read(reinterpret_cast<void*>(a + 4), 0, ctrl);
+  return shift != 0 || ctrl != 0;
+}
+bool GvIsNewUi() {
+  BYTE b = 0;
+  const auto a = VA(0x8092d8, 1);
+  if (a) Read(reinterpret_cast<void*>(a), 0, b);
+  return b != 0;
+}
+bool GvCursorHasMoney(void* ci) {
+  return ci && (IdDwordAt(ci, 0xb94) || IdDwordAt(ci, 0xb8c) || IdDwordAt(ci, 0xb88) ||
+                IdDwordAt(ci, 0xb90));
+}
+bool GvGiveOrTradeActive() {
+  void* give = ZealWindowPtr(0x63d678);
+  if (give && IdByteAt(give, 0x50)) return true;
+  void* trade = ZealWindowPtr(0x63d668);
+  return trade && IdByteAt(trade, 0x50) != 0;
+}
+void* GvActiveTradeskillContainer() {
+  void* mgr = nullptr;
+  const auto ma = VA(0x63d6b8, sizeof(void*));
+  if (ma) Read(reinterpret_cast<void*>(ma), 0, mgr);
+  if (!mgr) return nullptr;
+  void* world = nullptr;
+  Read(mgr, 0x48, world); // ContainerMgr::pWorldItems
+  if (world) {
+    if (IdByteAt(world, 0x10e) && IdByteAt(world, 0x10c) >= 9) {
+      for (int i = 0; i < 0x11; ++i) {
+        void* wnd = nullptr;
+        Read(mgr, std::size_t(4 + i * 4), wnd);
+        void* info = nullptr;
+        if (wnd) Read(wnd, 0x138, info);
+        if (wnd && info == world) return IdByteAt(wnd, 0x50) ? wnd : nullptr;
+      }
+    }
+    return nullptr;
+  }
+  if (g_giveBagIndex < 1 || g_giveBagIndex > 8) return nullptr;
+  void* ci = SsCharInfo();
+  if (!ci) return nullptr;
+  void* itemInfo = nullptr;
+  Read(ci, std::size_t(0xdd0 + (g_giveBagIndex - 1) * 4), itemInfo);
+  for (int i = 0; i < 0x11; ++i) {
+    void* wnd = nullptr;
+    Read(mgr, std::size_t(4 + i * 4), wnd);
+    if (!wnd || !IdByteAt(wnd, 0x50)) continue;
+    void* info = nullptr;
+    Read(wnd, 0x138, info);
+    if (info && info == itemInfo && IdByteAt(info, 0x10e) && IdByteAt(info, 0x10c) >= 9) return wnd;
+  }
+  return nullptr;
+}
+bool GvGateOpen() {
+  return GvEnabled() && GvIsNewUi() && GvShiftOrCtrl() &&
+         (GvGiveOrTradeActive() || GvActiveTradeskillContainer() != nullptr);
+}
+void GvHandleItemInCursor() {
+  g_giveWaitItem = nullptr;
+  void* ci = SsCharInfo();
+  if (!ci || !BdCursorItem(ci) || GvCursorHasMoney(ci)) return;
+  if (!GvGateOpen()) return;
+  g_giveWaitItem = BdCursorItem(ci);
+}
+void GvHandleItemPickup(int fromSlot) {
+  g_giveWaitItem = nullptr;
+  if (fromSlot == 0) return;
+  void* ci = SsCharInfo();
+  if (!ci || BdCursorItem(ci) || GvCursorHasMoney(ci)) return;
+  if (!GvGateOpen()) return;
+  if (fromSlot >= 22 && fromSlot <= 29) {
+    Read(ci, std::size_t(0xdd0 + (fromSlot - 22) * 4), g_giveWaitItem);
+    return;
+  }
+  if (fromSlot >= 250 && fromSlot < 330) {
+    const int bagIndex = (fromSlot - 250) / 10;
+    const int bagSlot = (fromSlot - 250) % 10;
+    void* bag = nullptr;
+    Read(ci, std::size_t(0xdd0 + bagIndex * 4), bag);
+    if (!bag || IdByteAt(bag, 0xb2) != 1 || bagSlot >= IdByteAt(bag, 0x10d)) return;
+    Read(bag, std::size_t(0xe4 + bagSlot * 4), g_giveWaitItem);
+  }
+}
+void __fastcall GvQtyPickupItemHook(void* qtyWnd, int unused) {
+  void* ci = SsCharInfo();
+  const bool emptyCursor = ci && !BdCursorItem(ci);
+  if (originalQtyPickupItem) originalQtyPickupItem(qtyWnd, unused);
+  if (ci && emptyCursor && BdCursorItem(ci)) GvHandleItemInCursor();
+}
+void __fastcall GvMoveItemHook(void* mgr, int unused, int fromSlot, int toSlot, int printError, int unknown) {
+  if (fromSlot == 0 && toSlot >= 3000 && toSlot < 3008 && GvLogTrade()) {
+    void* ci = SsCharInfo();
+    void* item = ci ? BdCursorItem(ci) : nullptr;
+    if (item) InjectLocalChatLine(("Adding " + BdItemName(item) + " to trade window").c_str(), 273);
+  }
+  g_giveWaitItem = nullptr; // ClearItem
+  if (fromSlot != 0 && toSlot == 0 && printError == 1 && unknown == 1) GvHandleItemPickup(fromSlot);
+  if (originalInvSlotMoveItem) originalInvSlotMoveItem(mgr, unused, fromSlot, toSlot, printError, unknown);
+}
+int __fastcall GvMoveMoneyHook(void* game, int unused, int src, int dest, int srcType, int dstType, int amount,
+                               char doCheck) {
+  const int result = originalMoveMoney ? originalMoveMoney(game, unused, src, dest, srcType, dstType, amount, doCheck) : 0;
+  if (result && src == 0 && dest == 3 && amount != 0 && GvLogTrade()) {
+    if (srcType >= 0 && srcType <= 3) {
+      const char* what = srcType == 0 ? "pp" : srcType == 1 ? "gp" : srcType == 2 ? "sp" : "cp";
+      InjectLocalChatLine(("Adding " + std::to_string(amount) + " " + what + " to trade window").c_str(), 273);
+    }
+    void* tw = ZealWindowPtr(0x63d668);
+    if (tw)
+      InjectLocalChatLine(("Your total added money is: " + std::to_string(IdIntAt(tw, 0x1c0)) +
+                           " PP, " + std::to_string(IdIntAt(tw, 0x1c4)) + " GP, " +
+                           std::to_string(IdIntAt(tw, 0x1c8)) + " SP, " + std::to_string(IdIntAt(tw, 0x1cc)) +
+                           " CP").c_str(),
+                          273);
+  }
+  return result;
+}
+bool GvIsProtectedFromSelling(void* item) {
+  bool on = false;
+  { Guard guard; on = cfg.protectEnabled; }
+  if (!on || !item) return false;
+  if (LootIsProtectedId(BdItemId(item))) return true;
+  return LootContainerNonEmpty(item);
+}
+void GvTick() {
+  if (!SsCharInfo()) { // Zeal resets on CharacterSelect
+    g_giveWaitItem = nullptr;
+    g_giveBagIndex = 0;
+    return;
+  }
+  if (!g_giveWaitItem) return;
+  void* target = g_giveWaitItem;
+  g_giveWaitItem = nullptr; // single attempt
+  void* ci = SsCharInfo();
+  if (!ci || BdCursorItem(ci) != target || IdByteAt(target, 0xb2) != 0 || IdByteAt(target, 0xb0) == 0 ||
+      !InGame())
+    return;
+  if (GvIsProtectedFromSelling(target)) {
+    InjectLocalChatLine("Zeal disabled the single click move to trade or craft", 273);
+    return;
+  }
+  if (GvGiveOrTradeActive()) {
+    void* tradeTarget = nullptr;
+    const auto ta = VA(0x7f94c8, sizeof(void*));
+    if (ta) Read(reinterpret_cast<void*>(ta), 0, tradeTarget);
+    void* tradeWnd = ZealWindowPtr(0x63d668);
+    if (!tradeTarget || !tradeWnd) return;
+    BYTE ttype = 255;
+    Read(tradeTarget, 0xa8, ttype);
+    if (ttype != 1) return; // NPC only (player trade disabled in Zeal pending client-path work)
+    void* giveWnd = ZealWindowPtr(0x63d678);
+    if (!giveWnd || !IdByteAt(giveWnd, 0x50)) return;
+    for (int i = 0; i < 4; ++i) {
+      void* gi = nullptr;
+      Read(tradeWnd, std::size_t(0x1d0 + i * 4), gi);
+      if (!gi) {
+        BdMoveItem(0, i + 0xbb8, 0, 1);
+        break;
+      }
+    }
+    return;
+  }
+  void* wnd = GvActiveTradeskillContainer();
+  if (!wnd) return;
+  void* info = nullptr;
+  Read(wnd, 0x138, info);
+  if (!info) return;
+  if (IdByteAt(info, 0x10f) < IdByteAt(target, 0xb1)) return; // SizeCapacity < item Size
+  const int numSlots = IdByteAt(info, 0x10d);
+  for (int i = 0; i < numSlots && i < 10; ++i) {
+    void* inv = nullptr;
+    Read(wnd, std::size_t(0x13c + i * 4), inv);
+    if (!inv) continue;
+    void* slot = nullptr;
+    Read(inv, 0x118, slot);
+    void* slotItem = nullptr;
+    if (slot) Read(slot, 0x10, slotItem);
+    if (slot && !slotItem) {
+      BdMoveItem(0, (int)IdDwordAt(inv, 0x100), 0, 1);
+      break;
+    }
+  }
+}
+void GvToggleGive() {
+  bool now = false;
+  { Guard guard; cfg.singleClickGive = !cfg.singleClickGive; now = cfg.singleClickGive; }
+  Save();
+  InjectLocalChatLine(now ? "Single click give: ON" : "Single click give: OFF", 273);
+}
+void GvToggleLogTrade() {
+  { Guard guard; cfg.singleClickLogTrade = !cfg.singleClickLogTrade; }
+  Save();
+}
+bool GvHandleCommand(const std::vector<std::string>& args) {
+  // args = tokens after /singleclick
+  if (args.empty()) {
+    GvToggleGive();
+    return true;
+  }
+  if (args.size() == 2 && hud::LowerAscii(args[0]) == "bag") {
+    int value = 0;
+    if (ParseIntArg(args[1], value)) {
+      g_giveBagIndex = value;
+      InjectLocalChatLine(("Single click bag index set to " + std::to_string(value)).c_str(), 273);
+    }
+    return true;
+  }
+  InjectLocalChatLine("Usage: /singleclick to toggle, /singleclick bag # (1-8, 0 disables)", 273);
+  return true;
+}
+
+
 
 
 
@@ -16837,6 +17089,10 @@ bool HandleHudCommand(std::string_view text, std::string &reply) {
       auto args=rest(cmd=="/spelleffects"||cmd=="/spellfx"?1:2);
       for(auto& a:args)a=hud::LowerAscii(a);
       SeHandleCommand(args);
+      return true;
+    }
+    if(cmd=="/singleclick"||(root&&sub=="singleclick")){
+      GvHandleCommand(rest(cmd=="/singleclick"?1:2));
       return true;
     }
     if(cmd=="/bandolier"||cmd=="/band"||cmd=="/bd"||(root&&(sub=="bandolier"||sub=="band"||sub=="bd"))){

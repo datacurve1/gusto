@@ -82,7 +82,9 @@ replacements, combat-music selection; Misc toggle), bandolier
 (`bandolier.cpp`: `/bandolier`/`/band`/`/bd` save/load/delete/list/bag
 sets in per-char `<Name>_bandolier.ini`, cursor-mediated swap steps via
 Zeal's `swap_inventory_slot_items_through_cursor` port; Misc preferred-bag
-row). Rendering layers:
+row), single-click give (`npc_give.cpp`: `/singleclick` toggle/bag,
+Shift/Ctrl pickup auto-move to give/trade/tradeskill windows, trade
+logging via QtyPickupItem/MoveMoney/MoveItem detours). Rendering layers:
 Gusto Chat/menu draw in the BeginScene world pass clipped (CPU
 triangle clip) by visible native window rects so native windows
 occlude them like Main Chat; overhead bars, chat bubbles, tag text
