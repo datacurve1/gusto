@@ -14389,6 +14389,7 @@ void* g_moSongWnd = nullptr;
 int g_moSlotIndex = -1;
 bool g_moAcquired = false;
 bool g_moVtablesPatched = false;
+bool g_moBuffPatched = false, g_moGemPatched = false, g_moBookMapped = false;
 bool g_moSuppressState = false;
 int g_moNativeMaxWidth = 0, g_moNativeMaxHeight = 0;
 std::map<void*, int> g_moSpellBookIconMap;
@@ -14718,6 +14719,7 @@ void MoRunUpdate(int slotKey, int mouseX, int mouseY, PopulateFn populate) {
   MoRepositionWindow(mouseX, mouseY);
   g_moSlotIndex = slotKey;
 }
+void MoDiag(const std::string& s); // TEMP-DIAG fwd
 void MoShowItem(void* item, int slotIndex, int mouseX, int mouseY) {
   if (!g_idMouseoverWindow || !MoEnabled()) return;
   MoRunUpdate(slotIndex, mouseX, mouseY, [&] {
@@ -14728,6 +14730,7 @@ void MoShowItem(void* item, int slotIndex, int mouseX, int mouseY) {
 }
 void MoShowSpell(int spellId, int mouseX, int mouseY, bool isBuff = false) {
   if (!g_idMouseoverWindow || !MoEnabled()) return;
+  { char b[160]; std::snprintf(b, sizeof(b), "MOSHOW spell=%d buff=%d acq=%d origGem=%p", spellId, isBuff ? 1 : 0, g_moAcquired ? 1 : 0, g_moOrigGemMouseMove); MoDiag(b); } // TEMP-DIAG
   MoRunUpdate(spellId, mouseX, mouseY, [&] {
     if (originalSetSpell) originalSetSpell(g_idMouseoverWindow, 0, spellId, true, 0);
     IdUpdateSetSpellText(g_idMouseoverWindow, spellId, isBuff);
@@ -14890,11 +14893,26 @@ int __fastcall MoBuffBtnWheelHook(void* wnd, int unused, int mouseX, int mouseY,
     return reinterpret_cast<MoOrigWheelFn>(g_moOrigBuffBtnWheelMove)(wnd, mouseX, mouseY, wheelDelta, unknown);
   return 0;
 }
+void MoDiag(const std::string& s) { // TEMP-DIAG (remove after mouseover flash fix)
+  static std::ofstream dlog(SpellGameDirectory() / L"gusto-telllog.txt", std::ios::app);
+  if (dlog) { dlog << s << "\n"; dlog.flush(); }
+}
 void MoProcessFrame() {
   const bool active = g_idMouseoverWindow && IdWndIsActivated(g_idMouseoverWindow) && MoEnabled();
   void* mgr = active ? IdWndManager() : nullptr;
   void* hovered = mgr ? SsReadPtrAt(mgr, 0x3c) : nullptr;
+  static void* lastHov = nullptr;
+  static bool lastValid = false;
+  static bool lastActive = false;
   if (!hovered) {
+    if (lastHov || g_moSlotIndex != -1) {
+      char b[192];
+      std::snprintf(b, sizeof(b), "MOFRAME active=%d hov=null slot=%d lastValid=%d", active ? 1 : 0, g_moSlotIndex, lastValid ? 1 : 0);
+      MoDiag(b);
+    }
+    lastHov = nullptr;
+    lastValid = false;
+    lastActive = active;
     MoSuppressNative(false);
     MoHideWindow();
     return;
@@ -14911,57 +14929,81 @@ void MoProcessFrame() {
   const bool isSpellBookIcon = spellBook && parent && parent == spellBook &&
                                g_moSpellBookIconMap.find(hovered) != g_moSpellBookIconMap.end();
   const bool overValid = isInvSlot || isSpellGem || isSpellBookIcon || isBuffButton;
+  if (hovered != lastHov || overValid != lastValid || active != lastActive) {
+    char b[320];
+    std::snprintf(b, sizeof(b),
+                  "MOFRAME active=%d hov=%p hovVtbl=%p hovMM=%p gemHook=%p origGem=%p parent=%p inv=%d gem=%d buff=%d book=%d valid=%d slot=%d",
+                  active ? 1 : 0, hovered, hovVtbl, hovMouseMove,
+                  reinterpret_cast<void*>(&MoGemMouseMoveHook), g_moOrigGemMouseMove, parent,
+                  isInvSlot ? 1 : 0, isSpellGem ? 1 : 0, isBuffButton ? 1 : 0, isSpellBookIcon ? 1 : 0,
+                  overValid ? 1 : 0, g_moSlotIndex);
+    MoDiag(b);
+    lastHov = hovered;
+    lastValid = overValid;
+    lastActive = active;
+  }
   MoSuppressNative(overValid);
   if (!overValid) MoHideWindow();
 }
-void MoPatchInstanceVtable(void* firstWnd, void* moveHook, void* wheelHook, void** origMove, void** origWheel,
-                           void** hookedOut) {
-  if (!firstWnd) return;
-  void* vtbl = SsReadPtrAt(firstWnd, 0);
-  if (!vtbl) return;
-  if (SsReadPtrAt(vtbl, 0x5c) == reinterpret_cast<void*>(moveHook)) return;
-  *origMove = SsReadPtrAt(vtbl, 0x5c);
-  *origWheel = SsReadPtrAt(vtbl, 0x60);
-  *hookedOut = vtbl;
-  SsWriteVTableSlot(vtbl, 0x5c, reinterpret_cast<void*>(moveHook));
-  SsWriteVTableSlot(vtbl, 0x60, reinterpret_cast<void*>(wheelHook));
+void MoPatchAllVtables(const std::vector<void*>& wnds, void* moveHook, void* wheelHook, void** origMove,
+                       void** origWheel, void** hookedOut) {
+  std::vector<void*> seen;
+  for (void* w : wnds) {
+    if (!w) continue;
+    void* vtbl = SsReadPtrAt(w, 0);
+    if (!vtbl) continue;
+    bool dup = false;
+    for (void* s : seen) if (s == vtbl) dup = true;
+    if (dup) continue;
+    seen.push_back(vtbl);
+    if (SsReadPtrAt(vtbl, 0x5c) == reinterpret_cast<void*>(moveHook)) continue;
+    if (!*origMove) *origMove = SsReadPtrAt(vtbl, 0x5c);
+    if (!*origWheel) *origWheel = SsReadPtrAt(vtbl, 0x60);
+    if (!*hookedOut) *hookedOut = vtbl;
+    SsWriteVTableSlot(vtbl, 0x5c, reinterpret_cast<void*>(moveHook));
+    SsWriteVTableSlot(vtbl, 0x60, reinterpret_cast<void*>(wheelHook));
+  }
 }
 void MoInitUiRest() {
-  g_moSongWnd = nullptr;
-  g_moSpellBookIconMap.clear();
-  if (MoEnabled() && g_idMouseoverWindow && !g_moAcquired) MoAcquireWindow(g_idMouseoverWindow);
+  if (!g_moAcquired && MoEnabled() && g_idMouseoverWindow) MoAcquireWindow(g_idMouseoverWindow);
   void* buffWnd = ZealWindowPtr(0x63d638);
-  if (buffWnd) {
+  if (!g_moBuffPatched && buffWnd) {
+    std::vector<void*> btns;
     for (int i = 0; i < 15; ++i) {
       void* btn = SsReadPtrAt(buffWnd, std::size_t(0x17c + i * 4));
-      if (btn) {
-        MoPatchInstanceVtable(btn, reinterpret_cast<void*>(&MoBuffBtnMouseMoveHook),
-                              reinterpret_cast<void*>(&MoBuffBtnWheelHook), &g_moOrigBuffBtnMouseMove,
-                              &g_moOrigBuffBtnWheelMove, &g_moBuffBtnVtbl);
-        break;
-      }
+      if (btn) btns.push_back(btn);
+    }
+    if (!btns.empty()) {
+      MoPatchAllVtables(btns, reinterpret_cast<void*>(&MoBuffBtnMouseMoveHook),
+                        reinterpret_cast<void*>(&MoBuffBtnWheelHook), &g_moOrigBuffBtnMouseMove,
+                        &g_moOrigBuffBtnWheelMove, &g_moBuffBtnVtbl);
+      g_moBuffPatched = true;
     }
   }
   void* castWnd = ZealWindowPtr(0x63d648);
-  if (castWnd) {
+  if (!g_moGemPatched && castWnd) {
+    std::vector<void*> gems;
     for (int i = 0; i < 8; ++i) {
       void* gem = SsReadPtrAt(castWnd, std::size_t(0x13c + i * 4));
-      if (gem) {
-        MoPatchInstanceVtable(gem, reinterpret_cast<void*>(&MoGemMouseMoveHook),
-                              reinterpret_cast<void*>(&MoGemWheelHook), &g_moOrigGemMouseMove,
-                              &g_moOrigGemWheelMove, &g_moGemVtbl);
-        break;
-      }
+      if (gem) gems.push_back(gem);
+    }
+    if (!gems.empty()) {
+      MoPatchAllVtables(gems, reinterpret_cast<void*>(&MoGemMouseMoveHook),
+                        reinterpret_cast<void*>(&MoGemWheelHook), &g_moOrigGemMouseMove,
+                        &g_moOrigGemWheelMove, &g_moGemVtbl);
+      g_moGemPatched = true;
     }
   }
   void* spellBook = ZealWindowPtr(0x63d64c);
-  if (spellBook) {
+  if (!g_moBookMapped && spellBook) {
+    g_moSpellBookIconMap.clear();
     for (int i = 0; i < 16; ++i) {
       void* btn = SsGetChildItem(spellBook, "SBW_Spell" + std::to_string(i));
       if (btn) g_moSpellBookIconMap[btn] = i;
     }
+    if (!g_moSpellBookIconMap.empty()) g_moBookMapped = true;
   }
-  g_moVtablesPatched = true;
+  g_moVtablesPatched = g_moBuffPatched && g_moGemPatched && g_moBookMapped;
 }
 void MoCleanUi() {
   MoReleaseWindow();
@@ -14974,6 +15016,9 @@ void MoCleanUi() {
   g_moSpellBookIconMap.clear();
   g_moSongWnd = nullptr;
   g_moVtablesPatched = false;
+  g_moBuffPatched = false;
+  g_moGemPatched = false;
+  g_moBookMapped = false;
 }
 void MoTick() {
   IdEnsureWindows();
