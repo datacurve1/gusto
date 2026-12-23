@@ -14383,7 +14383,15 @@ void IdSetItemWndGlobal(void* wnd) {
   const auto a = VA(0x63d5e0, sizeof(void*));
   if (a) SsWriteMemAt(reinterpret_cast<void*>(a), &wnd, sizeof(void*));
 }
+bool IdMoWindowValid(void* wnd) {
+  if (!wnd) return false;
+  void* tbl = nullptr;
+  if (!Read(wnd, 0, tbl) || !tbl) return false;
+  const auto defVa = VA(0x5e5a98, sizeof(void*));
+  return defVa && tbl == reinterpret_cast<void*>(defVa);
+}
 void IdWndCallSlot(void* wnd, std::size_t off) {
+  if (!IdMoWindowValid(wnd)) return; // stale/freed window (zone transition): never call through it
   if (!wnd) return;
   void* tbl = SsReadPtrAt(wnd, 0);
   void* fn = tbl ? SsReadPtrAt(tbl, off) : nullptr;
@@ -14427,14 +14435,16 @@ void* IdCreateDisplayWindow() {
 void* IdGetAvailableWindow(int itemId) {
   if (itemId >= 0) {
     for (void* w : g_idPoolWindows) {
-      if (w && IdWndIsVisible(w) && IdByteAt(w, 0x230) != 0 &&
+      if (IdMoWindowValid(w) && IdWndIsVisible(w) && IdByteAt(w, 0x230) != 0 &&
           (int)IdWordAt(w, std::size_t(0x14c + 0xb4)) == itemId)
         return w;
     }
   }
   for (void* w : g_idPoolWindows)
-    if (w && !IdWndIsVisible(w)) return w;
-  return g_idPoolWindows.empty() ? nullptr : g_idPoolWindows.back();
+    if (IdMoWindowValid(w) && !IdWndIsVisible(w)) return w;
+  for (auto it = g_idPoolWindows.rbegin(); it != g_idPoolWindows.rend(); ++it)
+    if (IdMoWindowValid(*it)) return *it;
+  return nullptr;
 }
 void IdDestroyDisplayWindow(void* wnd) {
   if (!wnd) return;
@@ -14670,7 +14680,7 @@ bool MoEnabled() {
 }
 void MoHideWindow() {
   void* wnd = g_idMouseoverWindow;
-  if (!wnd) return;
+  if (!IdMoWindowValid(wnd)) { g_moSlotIndex = -1; return; }
   const int wdt = (int)IdDwordAt(wnd, 0x38) - (int)IdDwordAt(wnd, 0x30);
   const int hgt = (int)IdDwordAt(wnd, 0x3c) - (int)IdDwordAt(wnd, 0x34);
   const int x = -10000, y = -10000;
@@ -14982,7 +14992,7 @@ void MoRunUpdate(int slotKey, int mouseX, int mouseY, PopulateFn populate) {
   g_moSlotIndex = slotKey;
 }
 void MoShowItem(void* item, int slotIndex, int mouseX, int mouseY) {
-  if (!g_idMouseoverWindow || !MoEnabled()) return;
+  if (!IdMoWindowValid(g_idMouseoverWindow) || !MoEnabled()) return;
   MoRunUpdate(slotIndex, mouseX, mouseY, [&] {
     if (CdOrigStale(g_snapSetItem)) {
       char nm[64] = {};
@@ -14995,7 +15005,7 @@ void MoShowItem(void* item, int slotIndex, int mouseX, int mouseY) {
   });
 }
 void MoShowSpell(int spellId, int mouseX, int mouseY, bool isBuff = false) {
-  if (!g_idMouseoverWindow || !MoEnabled()) return;
+  if (!IdMoWindowValid(g_idMouseoverWindow) || !MoEnabled()) return;
   MoRunUpdate(spellId, mouseX, mouseY, [&] {
     if (CdOrigStale(g_snapSetSpell)) {
       if (void* sp = SsSpellById(spellId)) IdCxSetAt(g_idMouseoverWindow, 0x60, SsSpellName(sp));
@@ -15267,6 +15277,28 @@ void MoCleanUi() {
   g_moBookMapped = false;
 }
 void MoTick() {
+  if (g_idWindowsReady && !IdMoWindowValid(g_idMouseoverWindow)) {
+    // Zone transition freed our windows under us (destroy raced the recreate
+    // tick): drop the stale pointers WITHOUT calling into them and rebuild.
+    g_idPoolWindows.clear();
+    g_idMouseoverWindow = nullptr;
+    g_idItemCache.clear();
+    g_idWindowsReady = false;
+    g_moGemVtbl = nullptr;
+    g_moBuffBtnVtbl = nullptr;
+    g_moOrigGemMouseMove = nullptr;
+    g_moOrigGemWheelMove = nullptr;
+    g_moOrigBuffBtnMouseMove = nullptr;
+    g_moOrigBuffBtnWheelMove = nullptr;
+    g_moSpellBookIconMap.clear();
+    g_moSongWnd = nullptr;
+    g_moVtablesPatched = false;
+    g_moBuffPatched = false;
+    g_moGemPatched = false;
+    g_moBookMapped = false;
+    g_moAcquired = false;
+    g_moSlotIndex = -1;
+  }
   IdEnsureWindows();
   if (!g_idWindowsReady) return;
   if (MoEnabled() && !g_moAcquired && g_idMouseoverWindow) MoAcquireWindow(g_idMouseoverWindow);
