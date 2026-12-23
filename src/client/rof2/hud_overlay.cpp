@@ -13832,11 +13832,14 @@ const std::vector<std::string>& IdSpellInfoLines() {
   static bool loaded = false;
   if (loaded) return lines;
   loaded = true;
-  HRSRC r = FindResourceW(nullptr, MAKEINTRESOURCEW(1), MAKEINTRESOURCEW(10));
+  HMODULE ownMod = nullptr;
+  GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                     reinterpret_cast<LPCWSTR>(&IdSpellInfoLines), &ownMod);
+  HRSRC r = ownMod ? FindResourceW(ownMod, MAKEINTRESOURCEW(1), MAKEINTRESOURCEW(10)) : nullptr;
   if (r) {
-    HGLOBAL h = LoadResource(nullptr, r);
+    HGLOBAL h = LoadResource(ownMod, r);
     const void* data = h ? LockResource(h) : nullptr;
-    const DWORD sz = data ? SizeofResource(nullptr, r) : 0;
+    const DWORD sz = data ? SizeofResource(ownMod, r) : 0;
     if (data && sz) {
       std::string blob(static_cast<const char*>(data), sz);
       std::size_t start = 0;
