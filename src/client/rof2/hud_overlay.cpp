@@ -1546,7 +1546,9 @@ void AdvUpdateSuppress(bool on) {
   if (!advSuppressEvent) return;
   if (on) SetEvent(advSuppressEvent); else ResetEvent(advSuppressEvent);
 }
+int advSearchFocus = 0; // 0 none, 1 sound search, 2 emote search (declared before AdvSetFocus uses it)
 void AdvSetFocus(bool on) {
+  if (on) advSearchFocus = 0;
   if (on == advChatFocus) { if (on) AdvUpdateSuppress(true); return; }
   advChatFocus = on;
   if (on) advChatCursor = advChatInput.size();
@@ -1564,6 +1566,8 @@ bool advSoundsTried = false;
 bool advEmoteOpen = false;
 bool advEmoteTried = false;
 int advPanelScroll = 0; // rows scrolled in the sound/emote panels
+std::string advSoundSearch, advEmoteSearch; // panel filter text
+Button advSearchRect{}; // search box rect (set during panel draw)
 Button advScrollTrack{}, advScrollThumb{};
 bool advScrollDragging = false;
 float advScrollGrabDy = 0, advScrollRangeTop = 0, advScrollRangeH = 0;
@@ -1847,8 +1851,8 @@ void Action(int a) {
   auto tags=GetTagDisplayOptions();
   if(a>=6000 && a<7000){const int idx=a-6000;const auto& roster=RaidRoster();if(idx>=0&&idx<int(roster.size())){std::string cmd="/target "+roster[idx].name;SubmitHudCommand(cmd.c_str());}return;}
 
-  if (a == 326) { advSoundOpen = !advSoundOpen; if (advSoundOpen) { advEmoteOpen = false; AdvReloadSounds(); advPanelScroll = 0; } return; }
-  if (a == 327) { advEmoteOpen = !advEmoteOpen; if (advEmoteOpen) { advSoundOpen = false; AdvReloadEmotes(); advPanelScroll = 0; } return; }
+  if (a == 326) { advSoundOpen = !advSoundOpen; if (advSoundOpen) { advEmoteOpen = false; AdvReloadSounds(); advPanelScroll = 0; } else advSearchFocus = 0; return; }
+  if (a == 327) { advEmoteOpen = !advEmoteOpen; if (advEmoteOpen) { advSoundOpen = false; AdvReloadEmotes(); advPanelScroll = 0; } else advSearchFocus = 0; return; }
   if (a >= 10000) { // sound panel items (moved out of the 400s: collided with Colors actions 500-595)
     const int idx = a - 10000;
     EnsureAdvSoundsLoaded();
@@ -2357,6 +2361,13 @@ LRESULT CALLBACK HudWndProc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp) {
             break;
           }
       }
+      if ((advSoundOpen || advEmoteOpen) && Inside(x, y, advSearchRect)) {
+        advSearchFocus = advSoundOpen ? 1 : 2;
+        popupHandled = true; // reuse gate: skip log-hit processing below
+        if (advChatFocus) AdvSetFocus(false);
+      } else if (advSearchFocus && !Inside(x, y, advSearchRect)) {
+        advSearchFocus = 0;
+      }
       bool button = popupHandled;
       if (!popupHandled) {
       for (const auto& hit : advHits) {
@@ -2572,6 +2583,30 @@ LRESULT CALLBACK HudWndProc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp) {
       ownedRight = false;
       blockRightUntil = GetTickCount64() + 250;
       consumed = true;
+    } else if (message == WM_KEYDOWN && advSearchFocus != 0) {
+      consumed = true;
+      std::string& search = advSearchFocus == 1 ? advSoundSearch : advEmoteSearch;
+      bool changed = false;
+      if ((GetKeyState(VK_CONTROL) & 0x8000) != 0 && wp == 'A') { if (!search.empty()) { search.clear(); changed = true; } }
+      else if (wp == VK_RETURN || wp == VK_ESCAPE) advSearchFocus = 0;
+      else if (wp == VK_BACK) { if (!search.empty()) { search.pop_back(); changed = true; } }
+      else if (wp == VK_UP && (GetKeyState(VK_SHIFT) & 0x8000)) advPanelScroll = std::min(100000, advPanelScroll + 3);
+      else if (wp == VK_DOWN && (GetKeyState(VK_SHIFT) & 0x8000)) advPanelScroll = std::max(0, advPanelScroll - 3);
+      else if (wp == VK_UP && !(GetKeyState(VK_SHIFT) & 0x8000)) advPanelScroll = std::min(100000, advPanelScroll + 1);
+      else if (wp == VK_DOWN && !(GetKeyState(VK_SHIFT) & 0x8000)) advPanelScroll = std::max(0, advPanelScroll - 1);
+      else {
+        BYTE kbd[256] = {};
+        GetKeyboardState(kbd);
+        WORD wch = 0;
+        if (ToAscii(WORD(wp), WORD(MapVirtualKeyW(WORD(wp), MAPVK_VK_TO_VSC)), kbd, &wch, 0) == 1 &&
+            wch >= 32 && wch < 128 && search.size() < 64) {
+          search.push_back(char(wch));
+          changed = true;
+        }
+      }
+      if (changed) advPanelScroll = 0;
+    } else if (message == WM_CHAR && advSearchFocus != 0) {
+      consumed = true; // chars handled in KEYDOWN via ToAscii (same as adv chat)
     } else if (message == WM_KEYDOWN && advChatFocus) {
       consumed = true;
       {
@@ -6501,7 +6536,7 @@ std::pair<unsigned,unsigned> cycleLastTargets{0,0};
 int cycleIndex=-1;
 std::vector<void*> cycleNearEnts;
 bool ZealChatInputActive(){
-  if(advChatFocus)return true;
+  if(advChatFocus||advSearchFocus)return true;
   void* foc=nullptr;void* in=nullptr;BYTE ed=0;
   return NativeChatFocusReadback(foc,in,ed)&&foc&&foc==in;
 }
@@ -9811,13 +9846,31 @@ void DrawAdvChatWindow(const D3DVIEWPORT8& view) {
     const int sndTotal = int(advSoundFiles.size());
     const int sndBase = 0; // single tab: every sound in one scrollable panel
     const int sndCount = sndTotal;
-    canvas.Text(outX + 6 * s, outY + 4 * s, "Soundboard (click = insert snd:name + preview; wheel/scrollbar scrolls)", 0xffc7d3e0u, 0, s, false, false);
+    canvas.Text(outX + 6 * s, outY + 4 * s, "Soundboard (click = insert snd:name + preview; click search to filter)", 0xffc7d3e0u, 0, s, false, false);
     const float btnH2 = std::max(16.f, fontH + 4 * s);
+    const float searchH2 = btnH2;
+    const float searchY2 = outY + 4 * s + fontH + 4 * s;
+    advSearchRect = {outX + 6 * s, searchY2, std::min(outW - 20 * s, 340 * s), searchH2, 0};
+    {
+      const bool sFocus = advSearchFocus == 1;
+      canvas.Rect(advSearchRect.x, advSearchRect.y, advSearchRect.w, advSearchRect.h, applyOp(sFocus ? 0xff2c4a6bu : 0xff1c2836u));
+      canvas.Rect(advSearchRect.x, advSearchRect.y, advSearchRect.w, 1, applyOp(0xff3d4a59u));
+      canvas.Rect(advSearchRect.x, advSearchRect.y + advSearchRect.h - 1, advSearchRect.w, 1, applyOp(0xff3d4a59u));
+      std::string sLabel = advSoundSearch.empty() ? "(search sounds)" : advSoundSearch;
+      if (sFocus && (GetTickCount64() / 500) % 2 == 0) sLabel += "_";
+      canvas.Text(advSearchRect.x + 6 * s, searchY2 + 2 * s, sLabel,
+                  (advSoundSearch.empty() && !sFocus) ? 0xff8a94a6u : 0xffe8eef5u, 0, s, false, false);
+    }
+    const std::string sNeedle = hud::LowerAscii(advSoundSearch);
+    std::vector<int> sndIdx;
+    for (int i = 0; i < sndCount; ++i)
+      if (sNeedle.empty() || hud::LowerAscii(advSoundFiles[sndBase + i]).find(sNeedle) != std::string::npos) sndIdx.push_back(i);
     const float colW = 118.f * s;
     const int cols = std::max(1, int(outW / colW));
-    const float startY = outY + 4 * s + fontH + 6 * s;
-    for (int i = 0; i < sndCount; ++i) {
-      const int row = cols > 0 ? i / cols : 0, col = cols > 0 ? i % cols : 0;
+    const float startY = searchY2 + searchH2 + 6 * s;
+    for (int fi = 0; fi < int(sndIdx.size()); ++fi) {
+      const int i = sndIdx[fi];
+      const int row = cols > 0 ? fi / cols : 0, col = cols > 0 ? fi % cols : 0;
       if (row < advPanelScroll) continue;
       const float bx2 = outX + 4 * s + float(col) * colW;
       const float by2 = startY + float(row - advPanelScroll) * (btnH2 + 4 * s);
@@ -9835,16 +9888,36 @@ void DrawAdvChatWindow(const D3DVIEWPORT8& view) {
     }
     if (advSoundFiles.empty())
       canvas.Text(outX + 6 * s, outY + fontH + 10 * s, "(no sounds in gusto-sounds folder)", 0xff8a94a6u, 0, s, false, false);
+    else if (sndIdx.empty())
+      canvas.Text(outX + 6 * s, startY + 2 * s, "(no sounds match the search)", 0xff8a94a6u, 0, s, false, false);
   } else if (advEmoteOpen) {
     EnsureAdvEmoteNames();
     canvas.Rect(outX, outY, outW, outH, applyOp(0xf210141cu));
-    canvas.Text(outX + 6 * s, outY + 4 * s, "Emoticons (click = insert :name:; wheel/Shift+Up scrolls)", 0xffc7d3e0u, 0, s, false, false);
+    canvas.Text(outX + 6 * s, outY + 4 * s, "Emoticons (click = insert :name:; click search to filter)", 0xffc7d3e0u, 0, s, false, false);
     const float cellW = std::max(48.f, 56.f * s), cellH = std::max(40.f, 44.f * s);
     const float eh = std::min(32.f * s, cellH - 8 * s);
+    const float searchH3 = std::max(16.f, fontH + 4 * s);
+    const float searchY3 = outY + 4 * s + fontH + 4 * s;
+    advSearchRect = {outX + 6 * s, searchY3, std::min(outW - 20 * s, 340 * s), searchH3, 0};
+    {
+      const bool eFocus = advSearchFocus == 2;
+      canvas.Rect(advSearchRect.x, advSearchRect.y, advSearchRect.w, advSearchRect.h, applyOp(eFocus ? 0xff2c4a6bu : 0xff1c2836u));
+      canvas.Rect(advSearchRect.x, advSearchRect.y, advSearchRect.w, 1, applyOp(0xff3d4a59u));
+      canvas.Rect(advSearchRect.x, advSearchRect.y + advSearchRect.h - 1, advSearchRect.w, 1, applyOp(0xff3d4a59u));
+      std::string eLabel = advEmoteSearch.empty() ? "(search emoticons)" : advEmoteSearch;
+      if (eFocus && (GetTickCount64() / 500) % 2 == 0) eLabel += "_";
+      canvas.Text(advSearchRect.x + 6 * s, searchY3 + 2 * s, eLabel,
+                  (advEmoteSearch.empty() && !eFocus) ? 0xff8a94a6u : 0xffe8eef5u, 0, s, false, false);
+    }
+    const std::string eNeedle = hud::LowerAscii(advEmoteSearch);
+    std::vector<int> emoteIdx;
+    for (int i = 0; i < int(advEmoteNames.size()); ++i)
+      if (eNeedle.empty() || hud::LowerAscii(advEmoteNames[(std::size_t)i]).find(eNeedle) != std::string::npos) emoteIdx.push_back(i);
     const int cols = std::max(1, int(outW / cellW));
-    const float startY = outY + 4 * s + fontH + 6 * s;
-    for (int i = 0; i < int(advEmoteNames.size()); ++i) {
-      const int row = cols > 0 ? i / cols : 0, col = cols > 0 ? i % cols : 0;
+    const float startY = searchY3 + searchH3 + 6 * s;
+    for (int fi = 0; fi < int(emoteIdx.size()); ++fi) {
+      const int i = emoteIdx[fi];
+      const int row = cols > 0 ? fi / cols : 0, col = cols > 0 ? fi % cols : 0;
       if (row < advPanelScroll) continue;
       const float bx2 = outX + 4 * s + float(col) * cellW;
       const float by2 = startY + float(row - advPanelScroll) * (cellH + 4 * s);
@@ -9876,6 +9949,8 @@ void DrawAdvChatWindow(const D3DVIEWPORT8& view) {
     }
     if (advEmoteNames.empty())
       canvas.Text(outX + 6 * s, outY + fontH + 10 * s, "(no emoticons loaded)", 0xff8a94a6u, 0, s, false, false);
+    else if (emoteIdx.empty())
+      canvas.Text(outX + 6 * s, startY + 2 * s, "(no emoticons match the search)", 0xff8a94a6u, 0, s, false, false);
   } else
   for (const auto& dl : vis) {
     const std::uint32_t baseCol = dl.color ? dl.color : chanColor(dl.channel); // player-defined color wins when present
@@ -9971,15 +10046,24 @@ void DrawAdvChatWindow(const D3DVIEWPORT8& view) {
       EnsureAdvSoundsLoaded();
       const float btnH2 = std::max(16.f, fontH + 4 * s), colW = 118.f * s;
       const int cols = std::max(1, int(outW / colW));
-      const int rows = cols > 0 ? (int(advSoundFiles.size()) + cols - 1) / cols : 0;
-      const int vis = std::max(1, int((outH - 2 - (4 * s + fontH + 6 * s)) / (btnH2 + 4 * s)));
+      const std::string sNeedle2 = hud::LowerAscii(advSoundSearch);
+      int filtered = 0;
+      for (const auto& f : advSoundFiles)
+        if (sNeedle2.empty() || hud::LowerAscii(f).find(sNeedle2) != std::string::npos) ++filtered;
+      const int rows = cols > 0 ? (filtered + cols - 1) / cols : 0;
+      const int vis = std::max(1, int((outH - 2 - (4 * s + fontH + 4 * s + btnH2 + 6 * s)) / (btnH2 + 4 * s)));
       advScrollMax = std::max(0, rows - vis); advScrollPageRows = vis;
     } else if (advEmoteOpen) {
       EnsureAdvEmoteNames();
       const float cellW = std::max(48.f, 56.f * s), cellH = std::max(40.f, 44.f * s);
+      const float searchH3 = std::max(16.f, fontH + 4 * s);
       const int cols = std::max(1, int(outW / cellW));
-      const int rows = cols > 0 ? (int(advEmoteNames.size()) + cols - 1) / cols : 0;
-      const int vis = std::max(1, int((outH - 2 - (4 * s + fontH + 6 * s)) / (cellH + 4 * s)));
+      const std::string eNeedle2 = hud::LowerAscii(advEmoteSearch);
+      int filtered = 0;
+      for (const auto& f : advEmoteNames)
+        if (eNeedle2.empty() || hud::LowerAscii(f).find(eNeedle2) != std::string::npos) ++filtered;
+      const int rows = cols > 0 ? (filtered + cols - 1) / cols : 0;
+      const int vis = std::max(1, int((outH - 2 - (4 * s + fontH + 4 * s + searchH3 + 6 * s)) / (cellH + 4 * s)));
       advScrollMax = std::max(0, rows - vis); advScrollPageRows = vis;
     } else {
       const int vis = std::max(1, int(logH / std::max(1.f, fontH)));
