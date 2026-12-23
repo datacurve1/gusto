@@ -9032,9 +9032,9 @@ void DrawAdvChatWindow(const D3DVIEWPORT8& view) {
         for (float tx2 = x; tx2 < x + w; tx2 += float(bg->w)) {
           const float tw = std::min(float(bg->w), x + w - tx2);
           const float th = std::min(float(bg->h), y + h - ty2);
-          AdvDrawTexRectI(bg, tx2, ty2, tw, th, 0xffffffffu, 0, 0, tw / float(bg->w), th / float(bg->h));
+          AdvDrawTexRectI(bg, tx2, ty2, tw, th, applyOp(0xffffffffu), 0, 0, tw / float(bg->w), th / float(bg->h));
         }
-      AdvDrawBorder(advBorderDef, x, y, w, h, 0xffffffffu);
+      AdvDrawBorder(advBorderDef, x, y, w, h, applyOp(0xffffffffu));
     }
   }
   if (!framed) {
@@ -9058,9 +9058,9 @@ void DrawAdvChatWindow(const D3DVIEWPORT8& view) {
     // Gold title banner: points at the extreme ends, buttons just inside them (like Main Chat).
     // Caps drawn as full cells (default half-texel inset only): their sprite alpha
     // fades to ~0 at cell edges, which layers out past the point like native windows.
-    AdvDrawPiece(advTitleL, capLX, y + 2, capLw, titlePieceH, 0xffffffffu);
-    AdvDrawPiece(advTitleR, capRX, y + 2, capRw, titlePieceH, 0xffffffffu);
-    AdvDrawPiece(advTitleM, capLX + capLw, y + 2, std::max(0.f, capRX - (capLX + capLw)), titlePieceH, 0xffffffffu);
+    AdvDrawPiece(advTitleL, capLX, y + 2, capLw, titlePieceH, applyOp(0xffffffffu));
+    AdvDrawPiece(advTitleR, capRX, y + 2, capRw, titlePieceH, applyOp(0xffffffffu));
+    AdvDrawPiece(advTitleM, capLX + capLw, y + 2, std::max(0.f, capRX - (capLX + capLw)), titlePieceH, applyOp(0xffffffffu));
     const bool closeHover = Inside(float(mouse.x), float(mouse.y), advCloseRect);
     const bool minHover = Inside(float(mouse.x), float(mouse.y), advMinRect);
     AdvDrawPiece(closeHover ? advCloseF : advCloseN, advCloseRect.x, advCloseRect.y, btnS, btnS);
@@ -9101,7 +9101,7 @@ void DrawAdvChatWindow(const D3DVIEWPORT8& view) {
     if (chipX + cw > x + w - 4 && chipX > x + 8 * s) advChipNewRow();
     const bool on = (cfg.advChatFilters >> c) & 1u;
     if (rockTex && rockTex->tex && !cfg.advChatCharcoal)
-      AdvDrawTexRectI(rockTex, chipX, chipRowY, cw, chipH, on ? 0xffffffffu : 0xff5a6575u, 0, 0, 1, 1);
+      AdvDrawTexRectI(rockTex, chipX, chipRowY, cw, chipH, applyOp(on ? 0xffffffffu : 0xff5a6575u), 0, 0, 1, 1);
     else
       canvas.Rect(chipX, chipRowY, cw, chipH, applyOp(cfg.advChatCharcoal ? (on ? 0xff2e3237u : 0xff1e2124u) : (on ? 0xff46586bu : 0xff161e28u)));
     canvas.Rect(chipX, chipRowY, cw, 1, on ? 0xff9fb4c9u : 0xff3d4a59u);
@@ -9146,7 +9146,7 @@ void DrawAdvChatWindow(const D3DVIEWPORT8& view) {
   const float outW = std::max(40.f, w - float(advOutLeft) - float(advOutRight) - 4);
   const float outBottom = inputY - 6 * s;
   const float outH = std::max(20.f, outBottom - outY);
-  if (advUiReady && !cfg.advChatCharcoal) AdvDrawBorder(advBorderInner, outX, outY, outW, outH, 0xffffffffu);
+  if (advUiReady && !cfg.advChatCharcoal) AdvDrawBorder(advBorderInner, outX, outY, outW, outH, applyOp(0xffffffffu));
   else {
     canvas.Rect(outX, outY, outW, 1, applyOp(0xff3d4a59u));
     canvas.Rect(outX, outY + outH - 1, outW, 1, applyOp(0xff3d4a59u));
@@ -9443,7 +9443,7 @@ void DrawAdvChatWindow(const D3DVIEWPORT8& view) {
   advInputRect = {inX, inputY, inW, inH, 0};
   // Input box fill stays transparent like CW_ChatInput (Style_Transparent).
   // Input fill transparent (CW_ChatInput Style_Transparent).
-  if (advUiReady && !cfg.advChatCharcoal) AdvDrawBorder(advBorderInner, inX, inputY, inW, inH, 0xffffffffu);
+  if (advUiReady && !cfg.advChatCharcoal) AdvDrawBorder(advBorderInner, inX, inputY, inW, inH, applyOp(0xffffffffu));
   else {
     canvas.Rect(inX, inputY, inW, 1, applyOp(0xff3d4a59u));
     canvas.Rect(inX, inputY + inH - 1, inW, 1, applyOp(0xff3d4a59u));
