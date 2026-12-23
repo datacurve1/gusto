@@ -84,7 +84,11 @@ sets in per-char `<Name>_bandolier.ini`, cursor-mediated swap steps via
 Zeal's `swap_inventory_slot_items_through_cursor` port; Misc preferred-bag
 row), single-click give (`npc_give.cpp`: `/singleclick` toggle/bag,
 Shift/Ctrl pickup auto-move to give/trade/tradeskill windows, trade
-logging via QtyPickupItem/MoveMoney/MoveItem detours). Rendering layers:
+logging via QtyPickupItem/MoveMoney/MoveItem detours), right-click
+equip/clicky (`equip_item.cpp`: CInvSlot_HandleRButtonUp detour,
+RightClickToEquip bag-swap with Shift/Ctrl destination selection,
+ClickFromInventory + UseAltForClicky via the melody clicky path).
+Rendering layers:
 Gusto Chat/menu draw in the BeginScene world pass clipped (CPU
 triangle clip) by visible native window rects so native windows
 occlude them like Main Chat; overhead bars, chat bubbles, tag text

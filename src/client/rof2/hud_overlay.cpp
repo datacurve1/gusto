@@ -139,6 +139,9 @@ extern int(__fastcall* originalMoveMoney)(void*, int, int, int, int, int, int, c
 extern void(__fastcall* originalInvSlotMoveItem)(void*, int, int, int, int, int);
 void GvTick(); // Zeal npc_give.cpp tick
 void GvToggleGive(); void GvToggleLogTrade();
+void __fastcall EqRButtonUpHook(void*, int, int, int); // Zeal equip_item CInvSlot_HandleRButtonUp
+extern void(__fastcall* originalInvSlotRButtonUp)(void*, int, int, int);
+void* IdWndManager(); // fwd (defined with item-display block)
 void __fastcall IdSetItemHook(void*, int, void*, bool);
 void __fastcall IdSetSpellHook(void*, int, int, bool, int);
 void __cdecl IdInspectItemHook(void*);
@@ -286,6 +289,7 @@ struct Settings {
   int spellFxBardEffects=0, spellFxBuffEffects=-1, spellFxHealingEffects=-1;
   int bandolierBagSlot=0; // Zeal BandolierBagSlot (0=off, 1-8 preferred swap bag)
   bool singleClickGive=false, singleClickLogTrade=false; // Zeal npc_give settings
+  bool rightClickEquip=false, clickFromInventory=true, useAltForClicky=true; // Zeal equip_item settings
   bool castAutoStand=true,spellBookAutoStand=true,enhancedAutoRun=false,autoFollowEnable=false; float autoFollowDistance=15.f; // Zeal player_movement
   bool netstatVisible=true,tooltipAllContainers=false; int tooltipTimeout=500; // Zeal netstat/tooltip
   bool buffPanel=false; // Gusto custom buff panel (opt-in; native timers default)
@@ -646,7 +650,7 @@ void Save() {
   put(L"Scale", cfg.scale);
   put(L"Smoothing", cfg.smoothing);
   put(L"Fov", cfg.fov); put(L"SensX",cfg.sensX); put(L"SensY",cfg.sensY); put(L"Sens3X",cfg.sens3X); put(L"Sens3Y",cfg.sens3Y); put(L"OldSens",cfg.useOldSens); put(L"CamLock",cfg.camLock); put(L"SelfClickThru",cfg.selfClickThru); put(L"PlayerClickThru",cfg.playerClickThru); put(L"LeftClickCon",cfg.leftClickCon); put(L"DampenLev",cfg.dampenLev); put(L"ToggleOverheadView",cfg.toggleOverheadView); put(L"ToggleZealView",cfg.toggleZealView); put(L"ToggleFree1View",cfg.toggleFree1View); put(L"ToggleFree2View",cfg.toggleFree2View); put(L"PanDelay",cfg.panDelay); put(L"RecastTimers",cfg.recastTimers); put(L"RecastTimersLeftAlign",cfg.recastLeftAlign); put(L"BuffClickThru",cfg.buffClickThru); put(L"ZealInput",cfg.zealInput); put(L"BrownSkeletons",cfg.brownSkeletons); put(L"LootHideLooted",cfg.lootHideLooted); put(L"LootCtrlRightClick",cfg.lootCtrlRightClick); put(L"LootCompactLinkAll",cfg.lootCompactLinkAll); put(L"LootAltDelimiter",cfg.lootAltDelimiter); put(L"LootLastItem",cfg.lootLastItem); put(L"ProtectEnabled",cfg.protectEnabled); put(L"ProtectValue",cfg.protectValue); put(L"TellWindowsEnabled",cfg.tellWindowsEnabled); put(L"TellWindowsHistory",cfg.tellWindowsHistory); put(L"ShowHelm",cfg.showHelm); put(L"LockToggleBagSlot",cfg.lockToggleBagSlot); put(L"AltTransportCats",cfg.altTransportCats); put(L"CharSelectZone",cfg.charSelectZone); put(L"MouseoverTooltips",cfg.mouseoverTooltips); put(L"MouseoverMaxWidth",cfg.mouseoverMaxWidth); put(L"MouseoverMaxHeight",cfg.mouseoverMaxHeight); put(L"MouseoverSmartScroll",cfg.mouseoverSmartScroll); put(L"EnhancedSpellInfo",cfg.enhancedSpellInfo); put(L"ShowSpellId",cfg.showSpellId); put(L"CastAutoStand",cfg.castAutoStand); put(L"SpellBookAutoStand",cfg.spellBookAutoStand); put(L"EnhancedAutoRun",cfg.enhancedAutoRun);
-  put(L"AutoFollowEnable",cfg.autoFollowEnable); put(L"AutoFollowDistance",cfg.autoFollowDistance); put(L"NetstatVisibilityState",cfg.netstatVisible); put(L"AltAllContainers",cfg.tooltipAllContainers); put(L"TooltipTime",cfg.tooltipTimeout); put(L"BuffPanel",cfg.buffPanel); put(L"SpellFxDisableSprites",cfg.spellFxDisableSprites); put(L"SpellFxBardEffects",cfg.spellFxBardEffects); put(L"SpellFxClassic",cfg.spellFxClassic); put(L"SpellFxBuffEffects",cfg.spellFxBuffEffects); put(L"SpellFxHealingEffects",cfg.spellFxHealingEffects); put(L"BandolierBagSlot",cfg.bandolierBagSlot); put(L"SingleClickGive",cfg.singleClickGive); put(L"SingleClickLogTrade",cfg.singleClickLogTrade);
+  put(L"AutoFollowEnable",cfg.autoFollowEnable); put(L"AutoFollowDistance",cfg.autoFollowDistance); put(L"NetstatVisibilityState",cfg.netstatVisible); put(L"AltAllContainers",cfg.tooltipAllContainers); put(L"TooltipTime",cfg.tooltipTimeout); put(L"BuffPanel",cfg.buffPanel); put(L"SpellFxDisableSprites",cfg.spellFxDisableSprites); put(L"SpellFxBardEffects",cfg.spellFxBardEffects); put(L"SpellFxClassic",cfg.spellFxClassic); put(L"SpellFxBuffEffects",cfg.spellFxBuffEffects); put(L"SpellFxHealingEffects",cfg.spellFxHealingEffects); put(L"BandolierBagSlot",cfg.bandolierBagSlot); put(L"SingleClickGive",cfg.singleClickGive); put(L"SingleClickLogTrade",cfg.singleClickLogTrade); put(L"RightClickToEquip",cfg.rightClickEquip); put(L"ClickFromInventory",cfg.clickFromInventory); put(L"UseAltForClicky",cfg.useAltForClicky);
   put(L"MaxZoom", cfg.maxZoom);
   section.push_back(L'\0');
   if (!WritePrivateProfileSectionW(L"GustoHUD",section.c_str(),settingsPath.c_str()))
@@ -909,7 +913,7 @@ void Load() {
   cfg.enhancedAutoRun=get(L"EnhancedAutoRun",0)!=0; cfg.autoFollowEnable=get(L"AutoFollowEnable",0)!=0;
   cfg.autoFollowDistance=number(L"AutoFollowDistance",15.f,1,50); cfg.netstatVisible=get(L"NetstatVisibilityState",1)!=0; cfg.tooltipAllContainers=get(L"AltAllContainers",0)!=0;
   cfg.tooltipTimeout=std::clamp(get(L"TooltipTime",500),0,60000); cfg.buffPanel=get(L"BuffPanel",0)!=0;
-  cfg.spellFxDisableSprites=get(L"SpellFxDisableSprites",0)!=0; cfg.spellFxBardEffects=std::clamp(get(L"SpellFxBardEffects",0),0,3); cfg.spellFxClassic=get(L"SpellFxClassic",0)!=0; cfg.spellFxBuffEffects=std::clamp(get(L"SpellFxBuffEffects",-1),-1,1); cfg.spellFxHealingEffects=std::clamp(get(L"SpellFxHealingEffects",-1),-1,1); cfg.bandolierBagSlot=std::clamp(get(L"BandolierBagSlot",0),0,8); cfg.singleClickGive=get(L"SingleClickGive",0)!=0; cfg.singleClickLogTrade=get(L"SingleClickLogTrade",0)!=0;
+  cfg.spellFxDisableSprites=get(L"SpellFxDisableSprites",0)!=0; cfg.spellFxBardEffects=std::clamp(get(L"SpellFxBardEffects",0),0,3); cfg.spellFxClassic=get(L"SpellFxClassic",0)!=0; cfg.spellFxBuffEffects=std::clamp(get(L"SpellFxBuffEffects",-1),-1,1); cfg.spellFxHealingEffects=std::clamp(get(L"SpellFxHealingEffects",-1),-1,1); cfg.bandolierBagSlot=std::clamp(get(L"BandolierBagSlot",0),0,8); cfg.singleClickGive=get(L"SingleClickGive",0)!=0; cfg.singleClickLogTrade=get(L"SingleClickLogTrade",0)!=0; cfg.rightClickEquip=get(L"RightClickToEquip",0)!=0; cfg.clickFromInventory=get(L"ClickFromInventory",1)!=0; cfg.useAltForClicky=get(L"UseAltForClicky",1)!=0;
 }
 void UpdateZoom() {
   // Quarm/Zeal has no RoF2 max-zoom constant to patch: Zeal clamps zoom
@@ -2042,6 +2046,9 @@ void Action(int a) {
   case 350: BdCycleBag(1); break;
   case 351: GvToggleGive(); break;
   case 352: GvToggleLogTrade(); break;
+  case 353: { Guard guard; cfg.rightClickEquip=!cfg.rightClickEquip; } break;
+  case 354: { Guard guard; cfg.clickFromInventory=!cfg.clickFromInventory; } break;
+  case 355: { Guard guard; cfg.useAltForClicky=!cfg.useAltForClicky; } break;
   case 229: cfg.mainChatFiltersOff=!cfg.mainChatFiltersOff; break; // per-tab suppression in ChatHook
   case 230: cfg.crosstalk=!cfg.crosstalk; if(!cfg.crosstalk){CrosstalkStop();g_xtWorkerActive=false;g_xtWorkerKey.clear();} break;
   case 41: cfg.healing=!cfg.healing; break;
@@ -4086,6 +4093,9 @@ void DrawMenu(const D3DVIEWPORT8 &view) {
     adjust("Bandolier preferred bag: "+std::to_string(cfg.bandolierBagSlot),349,350);
     row("Single-click give (Shift/Ctrl)",cfg.singleClickGive,351);
     row("Log trade additions",cfg.singleClickLogTrade,352);
+    row("Right-click bag item to equip",cfg.rightClickEquip,353);
+    row("Right-click clicky from inventory",cfg.clickFromInventory,354);
+    row("Alt+right-click for clickies",cfg.useAltForClicky,355);
   }
 }
 
@@ -8106,6 +8116,7 @@ bool InstallHudHooks(HMODULE module, const ValidatedClient &validation) {
     installRuntime(0x42f65a,16,reinterpret_cast<void*>(&GvQtyPickupItemHook),reinterpret_cast<void**>(&originalQtyPickupItem)); // Zeal npc_give QtyPickupItem (len16 excludes rel32)
     installRuntime(0x530fd3,16,reinterpret_cast<void*>(&GvMoveMoneyHook),reinterpret_cast<void**>(&originalMoveMoney)); // Zeal npc_give CEverquestMoveMoney (len16 excludes rel32 je)
     installRuntime(0x422b1c,16,reinterpret_cast<void*>(&GvMoveItemHook),reinterpret_cast<void**>(&originalInvSlotMoveItem)); // Zeal npc_give CInvSlotMgrMoveItem (len16)
+    installRuntime(0x422804,12,reinterpret_cast<void*>(&EqRButtonUpHook),reinterpret_cast<void**>(&originalInvSlotRButtonUp)); // Zeal equip_item CInvSlot_HandleRButtonUp (len12 excludes rel32 jne)
     installRuntime(0x53d026,9,reinterpret_cast<void*>(&GetZoneInfoHook),reinterpret_cast<void**>(&originalGetZoneInfo));
     installRuntime(0x528e16,9,reinterpret_cast<void*>(&ProcessDeathHook),reinterpret_cast<void**>(&originalProcessDeath));
     installRuntime(0x4c0dab,9,reinterpret_cast<void*>(&CanIBreatheHook),reinterpret_cast<void**>(&originalCanIBreathe));
@@ -14984,6 +14995,159 @@ bool GvHandleCommand(const std::vector<std::string>& args) {
   InjectLocalChatLine("Usage: /singleclick to toggle, /singleclick bag # (1-8, 0 disables)", 273);
   return true;
 }
+
+// ---- Zeal equip_item.cpp port (right-click equip + clicky activation) ----
+// Detour: CInvSlot_HandleRButtonUp at 0x422804, len-12 steal excludes the
+// rel32 jne at +12.
+void(__fastcall* originalInvSlotRButtonUp)(void*, int, int, int) = nullptr;
+bool EqRightClickToEquip() {
+  bool v = false;
+  { Guard guard; v = cfg.rightClickEquip; }
+  return v;
+}
+bool EqClickFromInventory() {
+  bool v = false;
+  { Guard guard; v = cfg.clickFromInventory; }
+  return v;
+}
+bool EqUseAltForClicky() {
+  bool v = false;
+  { Guard guard; v = cfg.useAltForClicky; }
+  return v;
+}
+void* EqFindInvSlot(int slotId) {
+  void* mgr = nullptr;
+  const auto ma = VA(0x63d6b4, sizeof(void*)); // Windows->InvSlotMgr
+  if (ma) Read(reinterpret_cast<void*>(ma), 0, mgr);
+  if (!mgr) return nullptr;
+  const auto a = VA(0x423010, 5);
+  if (!a) return nullptr;
+  using Fn = void*(__thiscall*)(void*, int);
+  return reinterpret_cast<Fn>(a)(mgr, slotId);
+}
+void* EqGetInventorySlot(int invSlotId) {
+  if (invSlotId < 1 || invSlotId > 22) return nullptr;
+  void* slot = EqFindInvSlot(invSlotId);
+  if (!slot) return nullptr;
+  void* wnd = nullptr;
+  Read(slot, 4, wnd);
+  if (!wnd || (int)IdDwordAt(wnd, 0x100) != invSlotId) return nullptr; // InvSlotWnd::SlotID
+  return slot;
+}
+void EqSlotLButtonUp(void* slot) {
+  if (!slot) return;
+  void* wnd = nullptr;
+  Read(slot, 4, wnd);
+  const BYTE flag = wnd ? IdByteAt(wnd, 0x115) : 0; // InvSlotWnd::Unknown0015
+  const auto a = VA(0x421e48, 5);
+  if (!a) return;
+  using Fn = int(__thiscall*)(void*, int, int, BYTE);
+  reinterpret_cast<Fn>(a)(slot, 0, 0, flag);
+}
+bool EqHandleRightClickActivation(void* invSlot) {
+  if (!invSlot) return false;
+  void* item = nullptr;
+  Read(invSlot, 0x10, item); // InvSlot::Item
+  void* wnd = nullptr;
+  Read(invSlot, 4, wnd);
+  if (!item || !wnd) return false;
+  const int slotId = (int)IdDwordAt(wnd, 0x100);
+  const bool isEquipped = (slotId >= 1 && slotId <= 21);
+  const bool isPack = (slotId >= 22 && slotId <= 29);
+  const bool isBagged = (slotId >= 250 && slotId <= 329);
+  if (!isEquipped && !isPack && !isBagged) return false;
+  if (!MelodyIsValidItemToUse(item, isEquipped, true)) return false;
+  void* ci = SsCharInfo();
+  if (ci && IdByteAt(ci, 0x8c) == 8 && MelodyQueueUseItem(slotId)) return true; // Bard melody queue
+  MelodyUseItemNow(slotId, false, nullptr);
+  return true;
+}
+bool EqHandleRButtonUp(void* invSlot) {
+  void* mgr = IdWndManager();
+  if (!mgr) return false;
+  const BYTE alt = IdByteAt(mgr, 0x57);
+  const BYTE shift = IdByteAt(mgr, 0x55);
+  const BYTE ctrl = IdByteAt(mgr, 0x56);
+  const bool clickyModifier = !shift && !ctrl && ((alt != 0) == EqUseAltForClicky());
+  if (clickyModifier && EqClickFromInventory()) return EqHandleRightClickActivation(invSlot);
+  if (!EqRightClickToEquip()) return false;
+  void* srcWnd = nullptr;
+  if (invSlot) Read(invSlot, 4, srcWnd);
+  if (!srcWnd) return false;
+  const int srcSlotId = (int)IdDwordAt(srcWnd, 0x100);
+  if (srcSlotId < 250 || srcSlotId > 329) return false; // must be in an inventory bag
+  const int srcContainerI = (srcSlotId - 250) / 10;
+  if (srcContainerI < 0 || srcContainerI >= 8) return false;
+  void* ci = SsCharInfo();
+  if (!ci || BdCursorItem(ci) || IdDwordAt(ci, 0xb94) || IdDwordAt(ci, 0xb8c) ||
+      IdDwordAt(ci, 0xb88) || IdDwordAt(ci, 0xb90))
+    return false;
+  void* srcContainer = nullptr;
+  Read(ci, std::size_t(0xdd0 + srcContainerI * 4), srcContainer);
+  if (!srcContainer || IdByteAt(srcContainer, 0xb2) != 1) return false;
+  void* srcItem = nullptr;
+  Read(invSlot, 0x10, srcItem);
+  if (!srcItem || IdByteAt(srcItem, 0xb2) != 0) return false;
+  if (!BdCanUseItem(ci, srcItem)) return false;
+  static const int kEquipPriority[21] = {12, 13, 10, 16, 17, 1, 6, 11, 18, 5, 7,
+                                         4,  2,  19, 8,  9,  0, 3, 14, 15, 20};
+  struct DstSlot { int slot; int id; };
+  std::vector<DstSlot> dst;
+  const int srcId = BdItemId(srcItem);
+  for (int idx : kEquipPriority) {
+    void* cur = nullptr;
+    Read(ci, std::size_t(0xd7c + idx * 4), cur);
+    if (!cur && BdCanItemEquipInSlot(ci, srcItem, idx + 1)) dst.push_back({idx + 1, 0});
+  }
+  if (dst.empty()) {
+    for (int idx : kEquipPriority) {
+      void* cur = nullptr;
+      Read(ci, std::size_t(0xd7c + idx * 4), cur);
+      if (!cur || !BdCanItemEquipInSlot(ci, srcItem, idx + 1)) continue;
+      if (IdByteAt(cur, 0xb2) != 0) continue;
+      const int curId = BdItemId(cur);
+      if (curId == srcId) {
+        if (IdByteAt(srcItem, 0x114)) { // IsStackable
+          if (IdByteAt(cur, 0x116) >= 20) continue;
+        } else if (IdByteAt(srcItem, 0x116) == IdByteAt(cur, 0x116)) {
+          continue;
+        }
+      } else if (IdByteAt(srcContainer, 0x10f) < IdByteAt(cur, 0xb1)) {
+        continue; // swapped-out item would not fit back in the bag
+      }
+      dst.push_back({idx + 1, curId});
+    }
+    if (dst.empty()) return false;
+  }
+  int sel = (shift ? 1 : 0) + (ctrl ? 2 : 0);
+  if (sel >= (int)dst.size()) sel = (int)dst.size() - 1;
+  const int dstSlotId = dst[sel].slot;
+  const int dstItemId = dst[sel].id;
+  void* dstSlot = EqGetInventorySlot(dstSlotId);
+  if (!dstSlot) return false;
+  auto setKey = [&](std::size_t off, BYTE v) {
+    SIZE_T w = 0;
+    WriteProcessMemory(GetCurrentProcess(), static_cast<BYTE*>(mgr) + off, &v, 1, &w);
+  };
+  setKey(0x55, 1); // force Shift (pick up stacks), clear Ctrl/Alt
+  setKey(0x56, 0);
+  setKey(0x57, 0);
+  EqSlotLButtonUp(invSlot); // pickup bagged item onto cursor
+  if (BdCursorItem(ci) == srcItem) {
+    EqSlotLButtonUp(dstSlot); // equip (swap out destination item if any)
+    if (dstItemId && BdCursorItem(ci) && BdItemId(BdCursorItem(ci)) == dstItemId)
+      EqSlotLButtonUp(invSlot); // put swapped-out item into the emptied bag slot
+  }
+  setKey(0x55, shift);
+  setKey(0x56, ctrl);
+  setKey(0x57, alt);
+  return true;
+}
+void __fastcall EqRButtonUpHook(void* invSlot, int unused, int x, int y) {
+  if (EqHandleRButtonUp(invSlot)) return;
+  if (originalInvSlotRButtonUp) originalInvSlotRButtonUp(invSlot, unused, x, y);
+}
+
 
 
 
