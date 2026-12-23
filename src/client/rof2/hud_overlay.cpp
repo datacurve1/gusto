@@ -8107,6 +8107,18 @@ void DrawHudQuarmWorldPass(IDirect3DDevice8* device) {
     buttons.clear();
     if (cfg.advChat) DrawAdvChatWindow(view);
     if (menu) DrawMenu(view);
+    { // TEMP-DIAG6 viewport-offset clip test: rect at abs (100,100) drawn under viewport origin (300,50) should appear shifted/clipped
+      D3DVIEWPORT8 sv{};
+      if (SUCCEEDED(device->GetViewport(&sv))) {
+        D3DVIEWPORT8 sub = sv;
+        sub.X = 300; sub.Y = 50; sub.Width = sv.Width - 300;
+        device->SetViewport(&sub);
+        canvas.Rect(100, 100, 140, 60, 0xffff00ff);
+        canvas.Rect(400, 100, 140, 60, 0xff00ff00);
+        canvas.Flush();
+        device->SetViewport(&sv);
+      }
+    }
   }
   canvas.Flush();
   device->ApplyStateBlock(saved);
