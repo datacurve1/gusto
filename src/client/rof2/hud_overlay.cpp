@@ -2004,7 +2004,22 @@ LRESULT CALLBACK HudWndProc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp) {
             std::string linkLine;
             if (hit.stml) linkLine = "<a href=\"" + hit.body + "\">" + hit.display + "</a>";
             else linkLine = std::string(1, '\x12') + hit.body + hit.display + '\x12';
-            InjectLocalChatLine(linkLine.c_str(), 258);
+            // Copy the item tag for pasting into native chat; do not post it
+            // into the native window. Open the pqdi item page by numeric id.
+            if (OpenClipboard(nullptr)) {
+              EmptyClipboard();
+              if (HGLOBAL h = GlobalAlloc(GMEM_MOVEABLE, linkLine.size() + 1)) {
+                if (void* p = GlobalLock(h)) {
+                  std::memcpy(p, linkLine.c_str(), linkLine.size() + 1);
+                  GlobalUnlock(h);
+                  SetClipboardData(CF_TEXT, h);
+                } else GlobalFree(h);
+              }
+              CloseClipboard();
+            }
+            const auto info = hud::DecodeDialogLinkBody(hit.body);
+            if (info.valid && info.itemId)
+              OpenAdvUrl("https://www.pqdi.cc/item/" + std::to_string(info.itemId));
           }
         } else if (hit.kind == 2) {
           SubmitHudCommand(("/say " + hit.body).c_str());
