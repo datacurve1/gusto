@@ -154,6 +154,10 @@ void __fastcall HbSetCheckHook(void*, int, int);
 extern void(__fastcall* originalDoHotButton)(void*, int, int, int);
 extern void(__fastcall* originalSetCheck)(void*, int, int);
 bool HbHandleTimerCommand(const std::vector<std::string>& args);
+void HfsTick(); // Zeal ui_hide_fake_slots delayed check + InitUI update
+void HfsUpdateVisibility();
+void HfsCheckAndUpdate();
+void HfsOnSlotClicked(void* wnd); // called from IdInvSlotLButtonUpHook
 void __fastcall IdSetItemHook(void*, int, void*, bool);
 void __fastcall IdSetSpellHook(void*, int, int, bool, int);
 void __cdecl IdInspectItemHook(void*);
@@ -303,6 +307,7 @@ struct Settings {
   bool singleClickGive=false, singleClickLogTrade=false; // Zeal npc_give settings
   bool rightClickEquip=false, clickFromInventory=true, useAltForClicky=true; // Zeal equip_item settings
   bool addGroupColors=false; // Zeal ui_group AddGroupColors
+  bool hideFakeSlots=false; // Zeal ui_hide_fake_slots HideFakeSlots
   bool castAutoStand=true,spellBookAutoStand=true,enhancedAutoRun=false,autoFollowEnable=false; float autoFollowDistance=15.f; // Zeal player_movement
   bool netstatVisible=true,tooltipAllContainers=false; int tooltipTimeout=500; // Zeal netstat/tooltip
   bool buffPanel=false; // Gusto custom buff panel (opt-in; native timers default)
@@ -663,7 +668,7 @@ void Save() {
   put(L"Scale", cfg.scale);
   put(L"Smoothing", cfg.smoothing);
   put(L"Fov", cfg.fov); put(L"SensX",cfg.sensX); put(L"SensY",cfg.sensY); put(L"Sens3X",cfg.sens3X); put(L"Sens3Y",cfg.sens3Y); put(L"OldSens",cfg.useOldSens); put(L"CamLock",cfg.camLock); put(L"SelfClickThru",cfg.selfClickThru); put(L"PlayerClickThru",cfg.playerClickThru); put(L"LeftClickCon",cfg.leftClickCon); put(L"DampenLev",cfg.dampenLev); put(L"ToggleOverheadView",cfg.toggleOverheadView); put(L"ToggleZealView",cfg.toggleZealView); put(L"ToggleFree1View",cfg.toggleFree1View); put(L"ToggleFree2View",cfg.toggleFree2View); put(L"PanDelay",cfg.panDelay); put(L"RecastTimers",cfg.recastTimers); put(L"RecastTimersLeftAlign",cfg.recastLeftAlign); put(L"BuffClickThru",cfg.buffClickThru); put(L"ZealInput",cfg.zealInput); put(L"BrownSkeletons",cfg.brownSkeletons); put(L"LootHideLooted",cfg.lootHideLooted); put(L"LootCtrlRightClick",cfg.lootCtrlRightClick); put(L"LootCompactLinkAll",cfg.lootCompactLinkAll); put(L"LootAltDelimiter",cfg.lootAltDelimiter); put(L"LootLastItem",cfg.lootLastItem); put(L"ProtectEnabled",cfg.protectEnabled); put(L"ProtectValue",cfg.protectValue); put(L"TellWindowsEnabled",cfg.tellWindowsEnabled); put(L"TellWindowsHistory",cfg.tellWindowsHistory); put(L"ShowHelm",cfg.showHelm); put(L"LockToggleBagSlot",cfg.lockToggleBagSlot); put(L"AltTransportCats",cfg.altTransportCats); put(L"CharSelectZone",cfg.charSelectZone); put(L"MouseoverTooltips",cfg.mouseoverTooltips); put(L"MouseoverMaxWidth",cfg.mouseoverMaxWidth); put(L"MouseoverMaxHeight",cfg.mouseoverMaxHeight); put(L"MouseoverSmartScroll",cfg.mouseoverSmartScroll); put(L"EnhancedSpellInfo",cfg.enhancedSpellInfo); put(L"ShowSpellId",cfg.showSpellId); put(L"CastAutoStand",cfg.castAutoStand); put(L"SpellBookAutoStand",cfg.spellBookAutoStand); put(L"EnhancedAutoRun",cfg.enhancedAutoRun);
-  put(L"AutoFollowEnable",cfg.autoFollowEnable); put(L"AutoFollowDistance",cfg.autoFollowDistance); put(L"NetstatVisibilityState",cfg.netstatVisible); put(L"AltAllContainers",cfg.tooltipAllContainers); put(L"TooltipTime",cfg.tooltipTimeout); put(L"BuffPanel",cfg.buffPanel); put(L"SpellFxDisableSprites",cfg.spellFxDisableSprites); put(L"SpellFxBardEffects",cfg.spellFxBardEffects); put(L"SpellFxClassic",cfg.spellFxClassic); put(L"SpellFxBuffEffects",cfg.spellFxBuffEffects); put(L"SpellFxHealingEffects",cfg.spellFxHealingEffects); put(L"BandolierBagSlot",cfg.bandolierBagSlot); put(L"SingleClickGive",cfg.singleClickGive); put(L"SingleClickLogTrade",cfg.singleClickLogTrade); put(L"RightClickToEquip",cfg.rightClickEquip); put(L"ClickFromInventory",cfg.clickFromInventory); put(L"UseAltForClicky",cfg.useAltForClicky); put(L"AddGroupColors",cfg.addGroupColors);
+  put(L"AutoFollowEnable",cfg.autoFollowEnable); put(L"AutoFollowDistance",cfg.autoFollowDistance); put(L"NetstatVisibilityState",cfg.netstatVisible); put(L"AltAllContainers",cfg.tooltipAllContainers); put(L"TooltipTime",cfg.tooltipTimeout); put(L"BuffPanel",cfg.buffPanel); put(L"SpellFxDisableSprites",cfg.spellFxDisableSprites); put(L"SpellFxBardEffects",cfg.spellFxBardEffects); put(L"SpellFxClassic",cfg.spellFxClassic); put(L"SpellFxBuffEffects",cfg.spellFxBuffEffects); put(L"SpellFxHealingEffects",cfg.spellFxHealingEffects); put(L"BandolierBagSlot",cfg.bandolierBagSlot); put(L"SingleClickGive",cfg.singleClickGive); put(L"SingleClickLogTrade",cfg.singleClickLogTrade); put(L"RightClickToEquip",cfg.rightClickEquip); put(L"ClickFromInventory",cfg.clickFromInventory); put(L"UseAltForClicky",cfg.useAltForClicky); put(L"AddGroupColors",cfg.addGroupColors); put(L"HideFakeSlots",cfg.hideFakeSlots);
   put(L"MaxZoom", cfg.maxZoom);
   section.push_back(L'\0');
   if (!WritePrivateProfileSectionW(L"GustoHUD",section.c_str(),settingsPath.c_str()))
@@ -926,7 +931,7 @@ void Load() {
   cfg.enhancedAutoRun=get(L"EnhancedAutoRun",0)!=0; cfg.autoFollowEnable=get(L"AutoFollowEnable",0)!=0;
   cfg.autoFollowDistance=number(L"AutoFollowDistance",15.f,1,50); cfg.netstatVisible=get(L"NetstatVisibilityState",1)!=0; cfg.tooltipAllContainers=get(L"AltAllContainers",0)!=0;
   cfg.tooltipTimeout=std::clamp(get(L"TooltipTime",500),0,60000); cfg.buffPanel=get(L"BuffPanel",0)!=0;
-  cfg.spellFxDisableSprites=get(L"SpellFxDisableSprites",0)!=0; cfg.spellFxBardEffects=std::clamp(get(L"SpellFxBardEffects",0),0,3); cfg.spellFxClassic=get(L"SpellFxClassic",0)!=0; cfg.spellFxBuffEffects=std::clamp(get(L"SpellFxBuffEffects",-1),-1,1); cfg.spellFxHealingEffects=std::clamp(get(L"SpellFxHealingEffects",-1),-1,1); cfg.bandolierBagSlot=std::clamp(get(L"BandolierBagSlot",0),0,8); cfg.singleClickGive=get(L"SingleClickGive",0)!=0; cfg.singleClickLogTrade=get(L"SingleClickLogTrade",0)!=0; cfg.rightClickEquip=get(L"RightClickToEquip",0)!=0; cfg.clickFromInventory=get(L"ClickFromInventory",1)!=0; cfg.useAltForClicky=get(L"UseAltForClicky",1)!=0; cfg.addGroupColors=get(L"AddGroupColors",0)!=0;
+  cfg.spellFxDisableSprites=get(L"SpellFxDisableSprites",0)!=0; cfg.spellFxBardEffects=std::clamp(get(L"SpellFxBardEffects",0),0,3); cfg.spellFxClassic=get(L"SpellFxClassic",0)!=0; cfg.spellFxBuffEffects=std::clamp(get(L"SpellFxBuffEffects",-1),-1,1); cfg.spellFxHealingEffects=std::clamp(get(L"SpellFxHealingEffects",-1),-1,1); cfg.bandolierBagSlot=std::clamp(get(L"BandolierBagSlot",0),0,8); cfg.singleClickGive=get(L"SingleClickGive",0)!=0; cfg.singleClickLogTrade=get(L"SingleClickLogTrade",0)!=0; cfg.rightClickEquip=get(L"RightClickToEquip",0)!=0; cfg.clickFromInventory=get(L"ClickFromInventory",1)!=0; cfg.useAltForClicky=get(L"UseAltForClicky",1)!=0; cfg.addGroupColors=get(L"AddGroupColors",0)!=0; cfg.hideFakeSlots=get(L"HideFakeSlots",0)!=0;
 }
 void UpdateZoom() {
   // Quarm/Zeal has no RoF2 max-zoom constant to patch: Zeal clamps zoom
@@ -2063,6 +2068,7 @@ void Action(int a) {
   case 354: { Guard guard; cfg.clickFromInventory=!cfg.clickFromInventory; } break;
   case 355: { Guard guard; cfg.useAltForClicky=!cfg.useAltForClicky; } break;
   case 356: { Guard guard; cfg.addGroupColors=!cfg.addGroupColors; } GrpHandleColors(false); break;
+  case 357: { Guard guard; cfg.hideFakeSlots=!cfg.hideFakeSlots; } HfsUpdateVisibility(); break;
   case 229: cfg.mainChatFiltersOff=!cfg.mainChatFiltersOff; break; // per-tab suppression in ChatHook
   case 230: cfg.crosstalk=!cfg.crosstalk; if(!cfg.crosstalk){CrosstalkStop();g_xtWorkerActive=false;g_xtWorkerKey.clear();} break;
   case 41: cfg.healing=!cfg.healing; break;
@@ -4111,6 +4117,7 @@ void DrawMenu(const D3DVIEWPORT8 &view) {
     row("Right-click clicky from inventory",cfg.clickFromInventory,354);
     row("Alt+right-click for clickies",cfg.useAltForClicky,355);
     row("Group window class colors",cfg.addGroupColors,356);
+    row("Hide empty bag slots",cfg.hideFakeSlots,357);
   }
 }
 
@@ -6580,6 +6587,7 @@ int __cdecl ProcessMouseAndGetKeyHook(){
   GrpTick(); // Zeal ui_group InitUI defaults cache (zone change)
   BkTick(); // Zeal ui_bank money display fix
   HbTick(); // Zeal ui_hotbutton /timer render
+  HfsTick(); // Zeal ui_hide_fake_slots delayed visibility check
   return result;
 }
 using ProcMouseFn=void(__fastcall*)(void*,void*,int);
@@ -10592,7 +10600,7 @@ void LootTickMainLoop(){
   if(GetTickCount64()>=lootNextItemTime&&lootAllPending){ LootedItemStep(); lootNextItemTime=0; }
 }
 void HudLootPacket(unsigned opcode){
-  if(opcode==0x4031)lootNextItemTime=GetTickCount64()+250;
+  if(opcode==0x4031){lootNextItemTime=GetTickCount64()+250; HfsCheckAndUpdate();} // Zeal ui_hide_fake_slots also reacts to 0x4031
 }
 std::string LootProtectedFileName(){
   PlayerSnapshot player; const auto* state=GetClientState();
@@ -15477,6 +15485,84 @@ bool HbHandleTimerCommand(const std::vector<std::string>& args) {
   return true;
 }
 
+// ---- Zeal ui_hide_fake_slots.cpp port (hide empty bag slots) ----
+// Zeal patches the shared InvSlotWnd vtable HandleLButtonUp slot; Gusto's
+// mouseover/alt-click hook already owns that slot, so the pack-slot click
+// trigger is invoked from IdInvSlotLButtonUpHook instead (same chaining:
+// original runs first, then the delayed visibility check is scheduled).
+int g_hfsCachedPackIds[8] = {};
+ULONGLONG g_hfsPendingTick = 0;
+bool HfsEnabled() {
+  bool v = false;
+  { Guard guard; v = cfg.hideFakeSlots; }
+  return v;
+}
+void HfsShowWnd(void* wnd, bool show) {
+  if (!wnd) return;
+  const auto a = VA(0x572310, 5); // SidlWnd::show(int, bool)
+  if (!a) return;
+  using Fn = void(__thiscall*)(void*, int, bool);
+  reinterpret_cast<Fn>(a)(wnd, show ? 1 : 0, false);
+}
+void HfsUpdateVisibility() {
+  void* mgr = nullptr;
+  const auto ma = VA(0x63d6b4, sizeof(void*)); // Windows->InvSlotMgr
+  if (ma) Read(reinterpret_cast<void*>(ma), 0, mgr);
+  void* ci = SsCharInfo();
+  if (!mgr || !ci) return;
+  const bool enabled = HfsEnabled();
+  for (int i = 0; i < 450; ++i) { // CInvSlotMgr::InvSlots[450]
+    void* slot = nullptr;
+    Read(mgr, std::size_t(4 + i * 4), slot);
+    if (!slot) continue;
+    void* wnd = nullptr;
+    Read(slot, 4, wnd);
+    if (!wnd) continue;
+    const int slotId = (int)IdDwordAt(wnd, 0x100); // InvSlotWnd::SlotID
+    if (slotId < 250 || slotId > 329) continue;
+    const int bagSlot = (slotId - 250) / 10;
+    const int bagIdx = (slotId - 250) % 10;
+    void* bag = nullptr;
+    Read(ci, std::size_t(0xdd0 + bagSlot * 4), bag);
+    const int capacity = (bag && IdByteAt(bag, 0xb2) == 1) ? IdByteAt(bag, 0x10d) : 0;
+    HfsShowWnd(wnd, !enabled || bagIdx < capacity);
+  }
+}
+void HfsCheckAndUpdate() {
+  if (!HfsEnabled()) return;
+  void* ci = SsCharInfo();
+  if (!ci) return;
+  bool changed = false;
+  for (int i = 0; i < 8; ++i) {
+    void* bag = nullptr;
+    Read(ci, std::size_t(0xdd0 + i * 4), bag);
+    const int id = (bag && IdByteAt(bag, 0xb2) == 1) ? BdItemId(bag) : 0;
+    if (id != g_hfsCachedPackIds[i]) {
+      g_hfsCachedPackIds[i] = id;
+      changed = true;
+    }
+  }
+  if (changed) HfsUpdateVisibility();
+}
+void HfsOnSlotClicked(void* wnd) {
+  if (!HfsEnabled() || !wnd) return;
+  const int slotId = (int)IdDwordAt(wnd, 0x100);
+  if (slotId >= 22 && slotId <= 29) g_hfsPendingTick = GetTickCount64() + 50;
+}
+void HfsTick() {
+  static void* lastSelf = nullptr;
+  void* self = SsSelfEnt();
+  if (self != lastSelf) { // Zeal InitUI: initial visibility update
+    lastSelf = self;
+    if (self && HfsEnabled()) HfsUpdateVisibility();
+  }
+  if (g_hfsPendingTick && GetTickCount64() >= g_hfsPendingTick) {
+    g_hfsPendingTick = 0;
+    HfsCheckAndUpdate();
+  }
+}
+
+
 
 
 
@@ -16387,6 +16473,7 @@ int __fastcall IdInvSlotLButtonUpHook(void* wnd, int unused, int mouseX, int mou
     if (fn) result = fn(wnd, mouseX, mouseY, flags);
   }
   IdSetItemWndGlobal(def);
+  HfsOnSlotClicked(wnd); // Zeal ui_hide_fake_slots pack-slot click trigger (post-original)
   (void)result;
   return result;
 }

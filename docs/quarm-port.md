@@ -94,7 +94,9 @@ ZoneSpawns packets and the CRaidWnd_SetClassColor detour), bank money
 labels (`ui_bank.cpp` change logic polled on money-tuple change while
 the bank is visible), hotbutton `/timer` (`ui_hotbutton.cpp`:
 DoHotButton/SetCheck detours hold a button visually pressed for a
-decisecond duration). Rendering
+decisecond duration), hide empty bag slots (`ui_hide_fake_slots.cpp`:
+container sub-slots past bag capacity hidden via SidlWnd::show,
+refreshed on pack-slot clicks, 0x4031 packets, and zone-in). Rendering
 layers:
 Gusto Chat/menu draw in the BeginScene world pass clipped (CPU
 triangle clip) by visible native window rects so native windows
