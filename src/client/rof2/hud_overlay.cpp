@@ -123,6 +123,12 @@ void SeToggleClassic(); void SeToggleDisableSprites();
 void MoOnZone();
 void MoSetMouseoverEnabled(bool);
 void IdInstallVtableHooks();
+const char* __fastcall GsGetStringHook(int,int,int,bool*); // Zeal game_str GetString
+using GsGetStringFn = const char* (__fastcall*)(int, int, int, bool*);
+extern GsGetStringFn originalGetString;
+void AfTick(); // Zeal autofire.cpp Main (per-frame)
+void AfSetAutoFire(bool enabled, bool doPrint);
+bool AfEnabled();
 void __fastcall IdSetItemHook(void*, int, void*, bool);
 void __fastcall IdSetSpellHook(void*, int, int, bool, int);
 void __cdecl IdInspectItemHook(void*);
@@ -2019,6 +2025,7 @@ void Action(int a) {
   case 345: SeCycleHeal(-1); break;
   case 346: SeCycleHeal(1); break;
   case 347: SeToggleDisableSprites(); break;
+  case 348: AfSetAutoFire(!AfEnabled(), true); break;
   case 229: cfg.mainChatFiltersOff=!cfg.mainChatFiltersOff; break; // per-tab suppression in ChatHook
   case 230: cfg.crosstalk=!cfg.crosstalk; if(!cfg.crosstalk){CrosstalkStop();g_xtWorkerActive=false;g_xtWorkerKey.clear();} break;
   case 41: cfg.healing=!cfg.healing; break;
@@ -4059,6 +4066,7 @@ void DrawMenu(const D3DVIEWPORT8 &view) {
     adjust(std::string("Buff spell effects: ")+(cfg.spellFxBuffEffects==1?"classic":cfg.spellFxBuffEffects==0?"default":"global"),343,344);
     adjust(std::string("Heal spell effects: ")+(cfg.spellFxHealingEffects==1?"classic":cfg.spellFxHealingEffects==0?"default":"global"),345,346);
     row("Disable sprite effects (crash patch)",cfg.spellFxDisableSprites,347);
+    row("Autofire (ranged)",AfEnabled(),348);
   }
 }
 
@@ -6522,6 +6530,7 @@ int __cdecl ProcessMouseAndGetKeyHook(){
   SsTick(); // Zeal spellsets delayed memorize + abort check
   MoTick(); // Zeal mouseover/item_display lazy init + process frame
   SeEnsureInitialized(); // Zeal spell_effects: sprite crash patch + deferred spell DB sync
+  AfTick(); // Zeal autofire.cpp MainLoop
   return result;
 }
 using ProcMouseFn=void(__fastcall*)(void*,void*,int);
@@ -6977,7 +6986,7 @@ std::vector<std::string> ZealCommandMatches(const std::string& prefix){
       if(!name.empty()&&ZealStartsWithCi(name,prefix)&&(localized.empty()||name!=localized))result.push_back(name);
     }
   }
-  static const char* kGustoCommands[]={"/gusto","/assistbar","/raidbars","/targetring","/timestamp","/triggers","/abbreviatedchat","/classchatcolors","/ct","/tag","/pipe","/pipedelay","/pipeverbose","/pipespells","/pipeconsider","/camera","/map","/minimap","/fcd","/drag","/sit","/autoaaswitch","/buffpos","/helptarget","/resetexp","/targetprevious","/tellconsent","/replyconsent","/consentclerics","/consentmonks","/consentrogues","/melody","/mel","/stopsong","/ctjoin","/spelleffects","/spellfx"};
+  static const char* kGustoCommands[]={"/gusto","/assistbar","/raidbars","/targetring","/timestamp","/triggers","/abbreviatedchat","/classchatcolors","/ct","/tag","/pipe","/pipedelay","/pipeverbose","/pipespells","/pipeconsider","/camera","/map","/minimap","/fcd","/drag","/sit","/autoaaswitch","/buffpos","/helptarget","/resetexp","/targetprevious","/tellconsent","/replyconsent","/consentclerics","/consentmonks","/consentrogues","/melody","/mel","/stopsong","/ctjoin","/spelleffects","/spellfx","/autofire","/af"};
   for(const char* c:kGustoCommands)
     if(ZealStartsWithCi(c,prefix)&&std::find(result.begin(),result.end(),c)==result.end())result.push_back(c);
   return result;
@@ -8072,6 +8081,7 @@ bool InstallHudHooks(HMODULE module, const ValidatedClient &validation) {
     CdInitSnapshots(); // snapshot eqw trampoline bytes behind SetItem/SetSpell originals (stale-guard)
     installRuntime(0x4e81c6,7,reinterpret_cast<void*>(&IdInspectItemHook),reinterpret_cast<void**>(&originalMsgInspectItem)); // Zeal item_display inspect response (len7: stolen cmp excludes the rel8 je at +7)
     installRuntime(0x4cb510,10,reinterpret_cast<void*>(&MelodyStopCastHook),reinterpret_cast<void**>(&originalStopCast)); // Zeal melody StopCast
+    installRuntime(0x550efe,5,reinterpret_cast<void*>(&GsGetStringHook),reinterpret_cast<void**>(&originalGetString)); // Zeal game_str GetString (len5: stolen pushes exclude rel32 call)
     installRuntime(0x53d026,9,reinterpret_cast<void*>(&GetZoneInfoHook),reinterpret_cast<void**>(&originalGetZoneInfo));
     installRuntime(0x528e16,9,reinterpret_cast<void*>(&ProcessDeathHook),reinterpret_cast<void**>(&originalProcessDeath));
     installRuntime(0x4c0dab,9,reinterpret_cast<void*>(&CanIBreatheHook),reinterpret_cast<void**>(&originalCanIBreathe));
@@ -14095,6 +14105,159 @@ void SeToggleClassic() {
   SeSyncSpellEffects();
 }
 
+// ---- Zeal game_str.cpp port (GetString detour: replacements + suppression) ----
+// Entry at 0x550EFE: push [ecx+8] / push 0 / push [esp+0xc] / call rel32.
+// Hook length 5 steals only the two pushes (excludes the rel32 call, which
+// CopyEntryInstructions cannot relocate).
+using GsGetStringFn = const char* (__fastcall*)(int, int, int, bool*);
+GsGetStringFn originalGetString = nullptr;
+const std::unordered_map<int, const char*> g_gsReplacements = {
+    {6551, "Toggle target and myself"},
+    {4061, "You are already dragging as much as you can!"},
+    {4062, "You are already dragging %1."},
+    {4063, "Someone else is dragging %1."},
+    {4064, "You begin to drag %1."},
+    {4065, "You stop dragging the corpses."},
+    {4066, "You stop dragging the corpse."},
+};
+std::unordered_set<int> g_gsNoPrint;
+const char* __fastcall GsGetStringHook(int stringtable, int unused, int stringId, bool* valid) {
+  const auto ri = g_gsReplacements.find(stringId);
+  if (ri != g_gsReplacements.end()) {
+    if (valid) *valid = true;
+    return ri->second;
+  }
+  if (g_gsNoPrint.count(stringId)) return "";
+  return originalGetString ? originalGetString(stringtable, unused, stringId, valid) : "";
+}
+
+// ---- Zeal autofire.cpp port ----
+bool g_afEnabled = false;
+bool AfEnabled() { return g_afEnabled; }
+void* AfTarget() {
+  void* t = nullptr;
+  const auto a = VA(0x7f94ec, sizeof(void*));
+  if (a) Read(reinterpret_cast<void*>(a), 0, t);
+  return t;
+}
+bool AfIsAutoAttacking() {
+  BYTE b = 0;
+  const auto a = VA(0x7f6ffe, 1);
+  if (a) Read(reinterpret_cast<void*>(a), 0, b);
+  return b != 0;
+}
+void AfDoAutoAttack(bool enabled) {
+  // Zeal do_autoattack: __thiscall(this=0x798540) at 0x5493B5.
+  const auto fnVa = VA(0x5493b5, 5);
+  const auto thisVa = VA(0x798540, 4);
+  if (!fnVa || !thisVa) return;
+  using Fn = void(__thiscall*)(void*, bool);
+  reinterpret_cast<Fn>(fnVa)(reinterpret_cast<void*>(thisVa), enabled);
+}
+void AfSetMusicSelection(int number, bool enabled) {
+  void* mgr = nullptr;
+  const auto ma = VA(0x63dea8, sizeof(void*));
+  if (ma) Read(reinterpret_cast<void*>(ma), 0, mgr);
+  if (!mgr) return;
+  const auto fnVa = VA(0x4d54c1, 5);
+  if (!fnVa) return;
+  using Fn = void(__thiscall*)(void*, int, bool);
+  reinterpret_cast<Fn>(fnVa)(mgr, number, enabled);
+}
+bool AfCanIHitTarget(float dist) {
+  void* self = SsSelfEnt();
+  void* tgt = AfTarget();
+  if (!self || !tgt) return false;
+  const auto fnVa = VA(0x509e09, 5);
+  if (!fnVa) return false;
+  using Fn = bool(__thiscall*)(void*, void*, float);
+  return reinterpret_cast<Fn>(fnVa)(self, tgt, dist);
+}
+bool AfDoAttack(unsigned char type, unsigned char p2) {
+  void* self = SsSelfEnt();
+  void* tgt = AfTarget();
+  if (!self || !tgt) return false;
+  const auto fnVa = VA(0x50a0f8, 5);
+  if (!fnVa) return false;
+  using Fn = bool(__thiscall*)(void*, unsigned char, unsigned char, void*);
+  return reinterpret_cast<Fn>(fnVa)(self, type, p2, tgt);
+}
+void AfSuppressFaultMessages(bool flag) {
+  static const int kIds[8] = {108, 123, 124, 125, 12695, 12696, 12698, 12699};
+  for (int id : kIds) {
+    if (flag) g_gsNoPrint.insert(id);
+    else g_gsNoPrint.erase(id);
+  }
+}
+void AfSetAutoFire(bool enabled, bool doPrint) {
+  if (enabled && !AfTarget()) {
+    if (doPrint) InjectLocalChatLine("Autofire needs a target", 313);
+    enabled = false;
+  }
+  if (g_afEnabled && !enabled) {
+    if (doPrint) InjectLocalChatLine("Autofire disabled", 313);
+    if (!AfIsAutoAttacking()) AfSetMusicSelection(2, false);
+  } else if (enabled) {
+    AfDoAutoAttack(false); // Automatically disable auto-attack when enabling.
+    if (doPrint) InjectLocalChatLine("Autofire enabled.", 313);
+    BYTE musicDisabled = 0;
+    const auto a = VA(0x61d25c, 1); // combat music disabled flag
+    if (a) Read(reinterpret_cast<void*>(a), 0, musicDisabled);
+    if (!musicDisabled) AfSetMusicSelection(2, true);
+  }
+  g_afEnabled = enabled;
+}
+void AfTick() {
+  if (!SsCharInfo() || !SsSelfEnt()) {
+    if (g_afEnabled) AfSetAutoFire(false, false); // Zeal resets on CharacterSelect/EnterZone
+    return;
+  }
+  if (!AfTarget() || AfIsAutoAttacking()) {
+    AfSetAutoFire(false, false);
+    return;
+  }
+  if (!g_afEnabled) return;
+  BYTE ready = 0;
+  const auto ra = VA(0x7cd844, 1); // attack recovery timer: 1 = ready
+  if (ra) Read(reinterpret_cast<void*>(ra), 0, ready);
+  if (!ready) return;
+  int range = 0;
+  void* ci = SsCharInfo();
+  void* ranged = nullptr;
+  void* ammo = nullptr;
+  if (ci) {
+    const auto inv = static_cast<BYTE*>(ci) + 0xd7c; // GAMECHARINFO.Inventory
+    Read(inv + 10 * 4, 0, ranged);                   // GAMEINVENTORY::Ranged (slot 10)
+    Read(inv + 20 * 4, 0, ammo);                     // GAMEINVENTORY::Ammo (slot 20)
+  }
+  const BYTE rangedSkill = ranged ? IdByteAt(ranged, 0xfd) : 0;
+  const int rangedRange = ranged ? IdByteAt(ranged, 0xfc) : 0;
+  const int ammoRange = ammo ? IdByteAt(ammo, 0xfc) : 0;
+  if (ranged && rangedSkill == 0x5) {
+    range += rangedRange;
+    if (ammo) range += ammoRange;
+  } else if (ranged && ammo && ammoRange) {
+    range += ammoRange;
+  } else {
+    InjectLocalChatLine("You do not have a ranged weapon", 273);
+    AfSetAutoFire(false, false);
+  }
+  // Suppress spam messages to only a 1 Hz rate.
+  static ULONGLONG lastPrintTime = GetTickCount64();
+  if (GetTickCount64() - lastPrintTime < 1000) {
+    AfSuppressFaultMessages(true);
+  } else {
+    lastPrintTime = GetTickCount64();
+  }
+  if (AfCanIHitTarget(static_cast<float>(range))) {
+    const BYTE zero = 0;
+    ZealWriteGameBytes(0x7cd844, &zero, 1);
+    AfDoAttack(11, 0);
+  }
+  AfSuppressFaultMessages(false); // Always re-enable before exiting.
+}
+
+
 
 std::string IdCxTextAt(void* wnd, std::size_t off) { return TellCxTextFrom(wnd, off); } // CXSTR at wnd+off
 void IdCxSetAt(void* wnd, std::size_t off, const std::string& s) {
@@ -16196,6 +16359,14 @@ bool HandleHudCommand(std::string_view text, std::string &reply) {
       auto args=rest(cmd=="/spelleffects"||cmd=="/spellfx"?1:2);
       for(auto& a:args)a=hud::LowerAscii(a);
       SeHandleCommand(args);
+      return true;
+    }
+    if(cmd=="/autofire"||cmd=="/af"||(root&&(sub=="autofire"||sub=="af"))){
+      const auto args=rest(cmd=="/autofire"||cmd=="/af"?1:2);
+      bool enable=!AfEnabled();
+      if(args.size()==1&&hud::LowerAscii(args[0])=="on")enable=true;
+      else if(args.size()==1&&hud::LowerAscii(args[0])=="off")enable=false;
+      AfSetAutoFire(enable,true);
       return true;
     }
     if(cmd=="/melody"||cmd=="/mel"||(root&&sub=="melody")){ MelodyHandleCommand(rest(cmd=="/melody"||cmd=="/mel"?1:2)); return true; }

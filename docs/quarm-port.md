@@ -75,7 +75,10 @@ auto-fit tooltips with native-hover suppression), spell effects
 patch at `0x52CBB1`, bard-song effect modes 0-3, global/buff/heal
 classic-vs-default modes, per-spell overrides persisted to
 `zeal_spell_effects_override.ini`; settings in hud.ini + Misc menu
-"Spell effects" rows). Rendering layers:
+"Spell effects" rows), autofire (`autofire.cpp`: `/autofire`/`/af`
+ranged auto-fire with fault-message suppression via the
+`game_str.cpp` GetString detour at `0x550EFE` (len-5 steal), drag-string
+replacements, combat-music selection; Misc toggle). Rendering layers:
 Gusto Chat/menu draw in the BeginScene world pass clipped (CPU
 triangle clip) by visible native window rects so native windows
 occlude them like Main Chat; overhead bars, chat bubbles, tag text
