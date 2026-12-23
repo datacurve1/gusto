@@ -49,3 +49,8 @@ Sources and licenses:
   72x72; Emoji 15.x additions via OpenMoji). Triggers are the standard
   shortcodes (e.g. :hamburger:, :pizza:, :dog:, :blue_heart:).
   Deduped against the pre-existing pack by filename and image hash.
+
+- 33 Discord custom emoji recovered from the local Discord client's
+  cache (animated names from cached guild emoji data): 24 animated
+  GIFs, plus 9 whose .gif endpoint Discord now refuses (415) and
+  which are installed as PNG stills instead.
