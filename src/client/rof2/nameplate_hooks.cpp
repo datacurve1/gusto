@@ -689,12 +689,12 @@ namespace gusto::client::rof2
             const int result = g_originalState ? g_originalState(self,nullptr,entity,show) : 0;
             // Targets render as >>Name<< only while attacking (Zeal
             // autoattack byte via IsAttackingTargetNpc): rewrite the
-            // sprite text through ChangeDagStringSprite. Not attacking
-            // leaves the client's plain text alone — bracketing on mere
-            // selection fought the client's own text regeneration and
-            // flickered the brackets in and out.
+            // sprite text through ChangeDagStringSprite in BOTH
+            // directions — bracket on attack start, strip on stop
+            // (the previous version never stripped, so >>Name<< stuck
+            // after combat until the sprite text regenerated).
             if (!entity || !show || !attackBrackets.load()) return result;
-            if (!BracketsAttacking(entity)) return result;
+            const bool attacking = BracketsAttacking(entity);
             if (!IsReadableRange(entity, addresses::PlayerClientReferenceSize)) return result;
             const auto* entityBytes = static_cast<const BYTE*>(entity);
             void* actorInfo = nullptr;
@@ -714,7 +714,7 @@ namespace gusto::client::rof2
             if (!ReadValue(static_cast<const BYTE*>(sprite) + 0x1c, curLen)) return result;
             std::size_t checkedLen = 0;
             if (!ReadableStringLength(curText, 480, checkedLen) || checkedLen != curLen) return result;
-            const std::string bracketed = hud::AttackNameplate(std::string(curText, curLen), true);
+            const std::string bracketed = hud::AttackNameplate(std::string(curText, curLen), attacking);
             if (bracketed == std::string_view(curText, curLen)) return result;
             const auto changeAddr = ResolvePreferredVA(g_module, 0x4B0AA8, 1);
             if (!changeAddr) return result;
