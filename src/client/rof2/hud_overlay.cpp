@@ -220,6 +220,7 @@ std::string AdvActiveSkinName();
 
 void EnsureAdvSoundsLoaded(); // defined after AdvEndsWithSoundExt below
 void AdvReloadSounds(); void AdvReloadEmotes(); // force rescan of gusto-sounds / gusto-emoticons
+void AdvMaybeReloadSounds(); void AdvMaybeReloadEmotes(); // rescan when the folder changed on disk
 void EnsureAdvEmoteNames(); // defined after AdvEndsWithSoundExt below
 std::string AdvResolveSoundToken(const std::string& body); // chat sound token -> pack filename (or "")
 bool AdvEndsWithSoundExt(std::string_view s); // defined below (after DrawChatBubbles)
@@ -1563,6 +1564,8 @@ std::vector<std::string> advSoundFiles; // filenames in gusto-sounds\ (soundboar
 bool advSoundOpen = false;
 int advSoundPage = 0; // 0 = first half (Sounds chip), 1 = second half (Sounds2 chip)
 bool advSoundsTried = false;
+std::filesystem::file_time_type advSoundsDirStamp{}, advEmotesDirStamp{};
+bool advSoundsStampValid = false, advEmotesStampValid = false;
 bool advEmoteOpen = false;
 bool advEmoteTried = false;
 int advPanelScroll = 0; // rows scrolled in the sound/emote panels
@@ -9052,6 +9055,9 @@ void AdvReloadSounds() {
   advSoundsTried = false;
   advSoundFiles.clear();
   EnsureAdvSoundsLoaded();
+  std::error_code ec;
+  advSoundsDirStamp = std::filesystem::last_write_time(SpellGameDirectory() / L"gusto-sounds", ec);
+  advSoundsStampValid = !ec;
 }
 void AdvReloadEmotes() {
   advEmoteTried = false;
@@ -9059,6 +9065,23 @@ void AdvReloadEmotes() {
   emoticonsLoadTried = false;
   bubbleEmoticons.clear();
   EnsureAdvEmoteNames();
+  std::error_code ec;
+  advEmotesDirStamp = std::filesystem::last_write_time(SpellGameDirectory() / L"gusto-emoticons", ec);
+  advEmotesStampValid = !ec;
+}
+void AdvMaybeReloadSounds() {
+  if (!advSoundsTried) { AdvReloadSounds(); return; }
+  std::error_code ec;
+  const auto st = std::filesystem::last_write_time(SpellGameDirectory() / L"gusto-sounds", ec);
+  if (!ec && advSoundsStampValid && st != advSoundsDirStamp) AdvReloadSounds();
+  else if (!ec && !advSoundsStampValid) { advSoundsDirStamp = st; advSoundsStampValid = true; }
+}
+void AdvMaybeReloadEmotes() {
+  if (!advEmoteTried) { AdvReloadEmotes(); return; }
+  std::error_code ec;
+  const auto st = std::filesystem::last_write_time(SpellGameDirectory() / L"gusto-emoticons", ec);
+  if (!ec && advEmotesStampValid && st != advEmotesDirStamp) AdvReloadEmotes();
+  else if (!ec && !advEmotesStampValid) { advEmotesDirStamp = st; advEmotesStampValid = true; }
 }
 bool AdvIsSoundToken(const std::string& s) { return AdvEndsWithSoundExt(s) || AdvIsSndPrefixToken(s); }
 std::string AdvResolveSoundToken(const std::string& body) {
@@ -9845,7 +9868,7 @@ void DrawAdvChatWindow(const D3DVIEWPORT8& view) {
   float ly = logY + std::max(0.f, logH - accH);
   const ULONGLONG now = GetTickCount64();
   if (advSoundOpen) {
-    EnsureAdvSoundsLoaded();
+    AdvMaybeReloadSounds();
     canvas.Rect(outX, outY, outW, outH, applyOp(0xf210141cu));
     const int sndTotal = int(advSoundFiles.size());
     const int sndBase = 0; // single tab: every sound in one scrollable panel
@@ -9895,7 +9918,7 @@ void DrawAdvChatWindow(const D3DVIEWPORT8& view) {
     else if (sndIdx.empty())
       canvas.Text(outX + 6 * s, startY + 2 * s, "(no sounds match the search)", 0xff8a94a6u, 0, s, false, false);
   } else if (advEmoteOpen) {
-    EnsureAdvEmoteNames();
+    AdvMaybeReloadEmotes();
     canvas.Rect(outX, outY, outW, outH, applyOp(0xf210141cu));
     canvas.Text(outX + 6 * s, outY + 4 * s, "Emoticons (click = insert :name:; click search to filter)", 0xffc7d3e0u, 0, s, false, false);
     const float cellW = std::max(48.f, 56.f * s), cellH = std::max(40.f, 44.f * s);
