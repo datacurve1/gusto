@@ -8573,6 +8573,7 @@ bool AdvIsUrlToken(const std::string& s) {
   if (lastDot == std::string::npos || lastDot == 0 || lastDot + 1 >= host.size()) return false;
   for (char c : host)
     if (!(std::isalnum(static_cast<unsigned char>(c)) || c == '.' || c == '-' || c == '_')) return false;
+  if (host.front() == '.' || host.back() == '.' || host.find("..") != std::string::npos) return false; // empty label (e.g. pet text "Master..calming")
   const std::string tld = host.substr(lastDot + 1);
   if (tld.size() < 2) return false;
   for (char c : tld)
