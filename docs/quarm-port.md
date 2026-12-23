@@ -66,7 +66,15 @@ registry (`binds.cpp` operand patches + InitKeyboardAssignments
 detour) registering Toggle-all-containers (cmd 215, `utils.cpp` with
 `/locktogglebagslot`) and SlowMoveRight/Left (cmds 223/224,
 `player_movement.cpp` slow-turn clamps consumed in the movement-bind
-handler).
+handler). ItemDisplay + mouseover tooltips (`item_display.cpp`/
+`mouseover_display.cpp`: 5-window pool + dedicated tooltip window,
+SetItem/SetSpell detours with enhanced text from embedded
+`spell_info.txt`, alt-click routing, `/spellid`, `/mouseover`
+auto-fit tooltips with native-hover suppression). Rendering layers:
+Gusto Chat/menu draw in the BeginScene world pass clipped (CPU
+triangle clip) by visible native window rects so native windows
+occlude them like Main Chat; overhead bars, chat bubbles, tag text
+and floating damage are depth-tested against scene geometry.
 
 Not yet Zeal-aligned (backlog, in rough priority order):
 
