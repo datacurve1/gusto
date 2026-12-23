@@ -48,6 +48,7 @@ add_library(gusto SHARED
     src/client/rof2/pipe_model.cpp
     src/client/rof2/pipe_snapshot.cpp
     src/client/rof2/hud_overlay.cpp
+    src/client/rof2/spell_info.rc
     )
 
 target_include_directories(gusto

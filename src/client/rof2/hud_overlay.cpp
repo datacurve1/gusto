@@ -92,12 +92,28 @@ void __fastcall SsFinishMemorizingHook(int, int, int, int);
 void __fastcall SsFinishScribingHook(int, int, int, int);
 int __fastcall SsSpellGemRbuttonHook(void*, int, SsCXPoint, unsigned int);
 int __fastcall SsCastSpellWndNotificationHook(void*, int, void*, unsigned int, void*);
+using IdSetItemFn = void(__fastcall*)(void*, int, void*, bool);
+using IdSetSpellFn = void(__fastcall*)(void*, int, int, bool, int);
+using IdInspectFn = void(__cdecl*)(void*);
+extern IdSetItemFn originalSetItem;
+extern IdSetSpellFn originalSetSpell;
+extern IdInspectFn originalMsgInspectItem;
+void MoTick();
+void MoOnZone();
+void MoSetMouseoverEnabled(bool);
+void IdInstallVtableHooks();
+void __fastcall IdSetItemHook(void*, int, void*, bool);
+void __fastcall IdSetSpellHook(void*, int, int, bool, int);
+void __cdecl IdInspectItemHook(void*);
 void AdvCycleSkin(int dir);
 SsInitKbdFn originalInitKeyboardAssignments = nullptr;
 SsFinishFn originalFinishMemorizing = nullptr;
 SsFinishFn originalFinishScribing = nullptr;
 SsGemRbuttonFn originalSpellGemRbutton = nullptr;
 SsCastWndFn originalCastSpellWndNotification = nullptr;
+IdSetItemFn originalSetItem = nullptr;
+IdSetSpellFn originalSetSpell = nullptr;
+IdInspectFn originalMsgInspectItem = nullptr;
 HelmSwapHeadFn originalSwapHead = nullptr;
 HelmChangeFormFn originalEntityChangeForm = nullptr;
 HelmWearArmorFn originalWearChangeArmor = nullptr;
@@ -224,6 +240,8 @@ struct Settings {
   bool showHelm=true; // Zeal helm_manager ShowHelm toggle
   int lockToggleBagSlot=0; // Zeal utils LockToggleBagSlot
   bool altTransportCats=false; // Zeal spellsets AltTransportCats
+  bool mouseoverTooltips=false, mouseoverSmartScroll=false, enhancedSpellInfo=true, showSpellId=false; // Zeal mouseover/item_display
+  int mouseoverMaxWidth=0, mouseoverMaxHeight=0;
   bool castAutoStand=true,spellBookAutoStand=true,enhancedAutoRun=false,autoFollowEnable=false; float autoFollowDistance=15.f; // Zeal player_movement
   bool netstatVisible=true,tooltipAllContainers=false; int tooltipTimeout=500; // Zeal netstat/tooltip
   bool buffPanel=false; // Gusto custom buff panel (opt-in; native timers default)
@@ -584,7 +602,7 @@ void Save() {
   put(L"Y", cfg.y);
   put(L"Scale", cfg.scale);
   put(L"Smoothing", cfg.smoothing);
-  put(L"Fov", cfg.fov); put(L"SensX",cfg.sensX); put(L"SensY",cfg.sensY); put(L"Sens3X",cfg.sens3X); put(L"Sens3Y",cfg.sens3Y); put(L"OldSens",cfg.useOldSens); put(L"CamLock",cfg.camLock); put(L"SelfClickThru",cfg.selfClickThru); put(L"PlayerClickThru",cfg.playerClickThru); put(L"LeftClickCon",cfg.leftClickCon); put(L"DampenLev",cfg.dampenLev); put(L"ToggleOverheadView",cfg.toggleOverheadView); put(L"ToggleZealView",cfg.toggleZealView); put(L"ToggleFree1View",cfg.toggleFree1View); put(L"ToggleFree2View",cfg.toggleFree2View); put(L"PanDelay",cfg.panDelay); put(L"RecastTimers",cfg.recastTimers); put(L"RecastTimersLeftAlign",cfg.recastLeftAlign); put(L"BuffClickThru",cfg.buffClickThru); put(L"ZealInput",cfg.zealInput); put(L"BrownSkeletons",cfg.brownSkeletons); put(L"LootHideLooted",cfg.lootHideLooted); put(L"LootCtrlRightClick",cfg.lootCtrlRightClick); put(L"LootCompactLinkAll",cfg.lootCompactLinkAll); put(L"LootAltDelimiter",cfg.lootAltDelimiter); put(L"LootLastItem",cfg.lootLastItem); put(L"ProtectEnabled",cfg.protectEnabled); put(L"ProtectValue",cfg.protectValue); put(L"TellWindowsEnabled",cfg.tellWindowsEnabled); put(L"TellWindowsHistory",cfg.tellWindowsHistory); put(L"ShowHelm",cfg.showHelm); put(L"LockToggleBagSlot",cfg.lockToggleBagSlot); put(L"AltTransportCats",cfg.altTransportCats); put(L"CastAutoStand",cfg.castAutoStand); put(L"SpellBookAutoStand",cfg.spellBookAutoStand); put(L"EnhancedAutoRun",cfg.enhancedAutoRun);
+  put(L"Fov", cfg.fov); put(L"SensX",cfg.sensX); put(L"SensY",cfg.sensY); put(L"Sens3X",cfg.sens3X); put(L"Sens3Y",cfg.sens3Y); put(L"OldSens",cfg.useOldSens); put(L"CamLock",cfg.camLock); put(L"SelfClickThru",cfg.selfClickThru); put(L"PlayerClickThru",cfg.playerClickThru); put(L"LeftClickCon",cfg.leftClickCon); put(L"DampenLev",cfg.dampenLev); put(L"ToggleOverheadView",cfg.toggleOverheadView); put(L"ToggleZealView",cfg.toggleZealView); put(L"ToggleFree1View",cfg.toggleFree1View); put(L"ToggleFree2View",cfg.toggleFree2View); put(L"PanDelay",cfg.panDelay); put(L"RecastTimers",cfg.recastTimers); put(L"RecastTimersLeftAlign",cfg.recastLeftAlign); put(L"BuffClickThru",cfg.buffClickThru); put(L"ZealInput",cfg.zealInput); put(L"BrownSkeletons",cfg.brownSkeletons); put(L"LootHideLooted",cfg.lootHideLooted); put(L"LootCtrlRightClick",cfg.lootCtrlRightClick); put(L"LootCompactLinkAll",cfg.lootCompactLinkAll); put(L"LootAltDelimiter",cfg.lootAltDelimiter); put(L"LootLastItem",cfg.lootLastItem); put(L"ProtectEnabled",cfg.protectEnabled); put(L"ProtectValue",cfg.protectValue); put(L"TellWindowsEnabled",cfg.tellWindowsEnabled); put(L"TellWindowsHistory",cfg.tellWindowsHistory); put(L"ShowHelm",cfg.showHelm); put(L"LockToggleBagSlot",cfg.lockToggleBagSlot); put(L"AltTransportCats",cfg.altTransportCats); put(L"MouseoverTooltips",cfg.mouseoverTooltips); put(L"MouseoverMaxWidth",cfg.mouseoverMaxWidth); put(L"MouseoverMaxHeight",cfg.mouseoverMaxHeight); put(L"MouseoverSmartScroll",cfg.mouseoverSmartScroll); put(L"EnhancedSpellInfo",cfg.enhancedSpellInfo); put(L"ShowSpellId",cfg.showSpellId); put(L"CastAutoStand",cfg.castAutoStand); put(L"SpellBookAutoStand",cfg.spellBookAutoStand); put(L"EnhancedAutoRun",cfg.enhancedAutoRun);
   put(L"AutoFollowEnable",cfg.autoFollowEnable); put(L"AutoFollowDistance",cfg.autoFollowDistance); put(L"NetstatVisibilityState",cfg.netstatVisible); put(L"AltAllContainers",cfg.tooltipAllContainers); put(L"TooltipTime",cfg.tooltipTimeout); put(L"BuffPanel",cfg.buffPanel);
   put(L"MaxZoom", cfg.maxZoom);
   section.push_back(L'\0');
@@ -842,7 +860,8 @@ void Load() {
   cfg.panDelay=std::clamp(get(L"PanDelay",0),0,5000); cfg.recastTimers=get(L"RecastTimers",0)!=0; cfg.recastLeftAlign=get(L"RecastTimersLeftAlign",0)!=0;
   cfg.buffClickThru=get(L"BuffClickThru",0)!=0; cfg.zealInput=get(L"ZealInput",1)!=0; cfg.brownSkeletons=get(L"BrownSkeletons",0)!=0; cfg.lootHideLooted=get(L"LootHideLooted",0)!=0; cfg.lootCtrlRightClick=get(L"LootCtrlRightClick",1)!=0; cfg.lootCompactLinkAll=get(L"LootCompactLinkAll",1)!=0; cfg.lootAltDelimiter=get(L"LootAltDelimiter",0)!=0; cfg.lootLastItem=int(get(L"LootLastItem",0)); cfg.protectEnabled=get(L"ProtectEnabled",0)!=0; cfg.protectValue=int(get(L"ProtectValue",10)); cfg.tellWindowsEnabled=get(L"TellWindowsEnabled",0)!=0; cfg.tellWindowsHistory=get(L"TellWindowsHistory",0)!=0;
   cfg.showHelm=get(L"ShowHelm",1)!=0;
-  cfg.lockToggleBagSlot=get(L"LockToggleBagSlot",0); cfg.altTransportCats=get(L"AltTransportCats",0)!=0; cfg.castAutoStand=get(L"CastAutoStand",1)!=0; cfg.spellBookAutoStand=get(L"SpellBookAutoStand",1)!=0;
+  cfg.lockToggleBagSlot=get(L"LockToggleBagSlot",0); cfg.altTransportCats=get(L"AltTransportCats",0)!=0;
+  cfg.mouseoverTooltips=get(L"MouseoverTooltips",0)!=0; cfg.mouseoverMaxWidth=get(L"MouseoverMaxWidth",0); cfg.mouseoverMaxHeight=get(L"MouseoverMaxHeight",0); cfg.mouseoverSmartScroll=get(L"MouseoverSmartScroll",0)!=0; cfg.enhancedSpellInfo=get(L"EnhancedSpellInfo",1)!=0; cfg.showSpellId=get(L"ShowSpellId",0)!=0; cfg.castAutoStand=get(L"CastAutoStand",1)!=0; cfg.spellBookAutoStand=get(L"SpellBookAutoStand",1)!=0;
   cfg.enhancedAutoRun=get(L"EnhancedAutoRun",0)!=0; cfg.autoFollowEnable=get(L"AutoFollowEnable",0)!=0;
   cfg.autoFollowDistance=number(L"AutoFollowDistance",15.f,1,50); cfg.netstatVisible=get(L"NetstatVisibilityState",1)!=0; cfg.tooltipAllContainers=get(L"AltAllContainers",0)!=0;
   cfg.tooltipTimeout=std::clamp(get(L"TooltipTime",500),0,60000); cfg.buffPanel=get(L"BuffPanel",0)!=0;
@@ -1845,6 +1864,10 @@ void Action(int a) {
   case 286: HelmToggleShow(); break;
   case 287: { bool v=false; {Guard guard; cfg.altTransportCats=!cfg.altTransportCats; v=cfg.altTransportCats;} Save(); SsMarkSpellsDirty(); SsPrint(std::string("Alternate transport spell categories ")+(v?"on.":"off.")); break; }
   case 288: { int v=0; {Guard guard; cfg.lockToggleBagSlot=(cfg.lockToggleBagSlot+1)%9; v=cfg.lockToggleBagSlot;} Save(); SsPrint("locktogglebagslot set to "+std::to_string(v)); break; }
+  case 289: { bool v=false; {Guard guard; cfg.mouseoverTooltips=!cfg.mouseoverTooltips; v=cfg.mouseoverTooltips;} Save(); MoSetMouseoverEnabled(v); SsPrint(std::string("Mouseover tooltips: ")+(v?"ON":"OFF")); break; }
+  case 290: { Guard guard; cfg.enhancedSpellInfo=!cfg.enhancedSpellInfo; Save(); break; }
+  case 291: { bool v=false; {Guard guard; cfg.showSpellId=!cfg.showSpellId; v=cfg.showSpellId;} Save(); SsPrint(std::string("Spell ID in spell info: ")+(v?"on":"off")); break; }
+  case 292: { Guard guard; cfg.mouseoverSmartScroll=!cfg.mouseoverSmartScroll; Save(); break; }
   case 229: cfg.mainChatFiltersOff=!cfg.mainChatFiltersOff; break; // per-tab suppression in ChatHook
   case 230: cfg.crosstalk=!cfg.crosstalk; if(!cfg.crosstalk){CrosstalkStop();g_xtWorkerActive=false;g_xtWorkerKey.clear();} break;
   case 41: cfg.healing=!cfg.healing; break;
@@ -3730,6 +3753,10 @@ void DrawMenu(const D3DVIEWPORT8 &view) {
     row("Show helm",cfg.showHelm,286);
     row("Alt transport spell categories",cfg.altTransportCats,287);
     row("Lock toggle bag slot (cycle)",cfg.lockToggleBagSlot>0,288);
+    row("Mouseover tooltips",cfg.mouseoverTooltips,289);
+    row("Enhanced spell info",cfg.enhancedSpellInfo,290);
+    row("Show spell ID",cfg.showSpellId,291);
+    row("Mouseover smart scroll",cfg.mouseoverSmartScroll,292);
     adjust("Adv chat opacity: "+std::to_string(int(cfg.advChatOpacity*100.f))+"%",322,323);
     adjust("Adv chat emoticons: "+std::to_string(int(cfg.advChatEmoticonScale*100.f))+"%",324,325);
     header("Sounds");
@@ -6311,6 +6338,7 @@ int __cdecl ProcessMouseAndGetKeyHook(){
   MelodyTick(); // Zeal melody.cpp generic tick
   HelmTick(); // Zeal helm_manager delayed refresh/zone sync
   SsTick(); // Zeal spellsets delayed memorize + abort check
+  MoTick(); // Zeal mouseover/item_display lazy init + process frame
   return result;
 }
 using ProcMouseFn=void(__fastcall*)(void*,void*,int);
@@ -7851,6 +7879,10 @@ bool InstallHudHooks(HMODULE module, const ValidatedClient &validation) {
     installRuntime(0x43501f,9,reinterpret_cast<void*>(&SsFinishScribingHook),reinterpret_cast<void**>(&originalFinishScribing)); // Zeal spellsets FinishScribing
     installRuntime(0x5a67b0,6,reinterpret_cast<void*>(&SsSpellGemRbuttonHook),reinterpret_cast<void**>(&originalSpellGemRbutton)); // Zeal spellsets SpellGem RButtonUp
     installRuntime(0x40a32a,6,reinterpret_cast<void*>(&SsCastSpellWndNotificationHook),reinterpret_cast<void**>(&originalCastSpellWndNotification)); // Zeal spellsets CastSpellWnd notification
+    IdInstallVtableHooks(); // Zeal item_display alt-click routing + mouseover InvSlot vtable patches
+    installRuntime(0x423640,10,reinterpret_cast<void*>(&IdSetItemHook),reinterpret_cast<void**>(&originalSetItem)); // Zeal item_display SetItem
+    installRuntime(0x425957,9,reinterpret_cast<void*>(&IdSetSpellHook),reinterpret_cast<void**>(&originalSetSpell)); // Zeal item_display SetSpell
+    installRuntime(0x4e81c6,9,reinterpret_cast<void*>(&IdInspectItemHook),reinterpret_cast<void**>(&originalMsgInspectItem)); // Zeal item_display inspect response
     installRuntime(0x4cb510,10,reinterpret_cast<void*>(&MelodyStopCastHook),reinterpret_cast<void**>(&originalStopCast)); // Zeal melody StopCast
     installRuntime(0x53d026,9,reinterpret_cast<void*>(&GetZoneInfoHook),reinterpret_cast<void**>(&originalGetZoneInfo));
     installRuntime(0x528e16,9,reinterpret_cast<void*>(&ProcessDeathHook),reinterpret_cast<void**>(&originalProcessDeath));
@@ -10784,6 +10816,7 @@ void DrawHudOverlay(IDirect3DDevice8 *device, void *render) {
     MelodyOnEnterZone(); // Zeal melody EnterZone callback
     HelmOnZone(); // Zeal helm_manager EnterZone callback
     SsOnZone(); // Zeal spellsets CleanUI/InitUI menu reset
+    MoOnZone(); // Zeal item_display CleanUI window destroy
   }
   if (zone.characterNameValid) {
     hudCharacterName=zone.characterName;
@@ -13383,6 +13416,1575 @@ void SsOnZone() {
 }
 
 
+// ---- Zeal item_display.cpp + mouseover_display.cpp ports ----
+// Fork adaptations: InitUI/CleanUI callbacks become lazy creation on the
+// HUD tick (gated on charinfo + a live ItemWnd) and guarded destroy on
+// zone; buff/gem vtable slots are not restored on zone (the old vtable
+// objects may already be freed by then - new windows are re-patched).
+// spell_info.txt is embedded as an RCDATA resource (id 1).
+
+void MoCleanUi();
+extern void* g_moOrigInvSlotMouseMove;
+extern void* g_moOrigInvSlotWheelMove;
+int __fastcall MoInvSlotMouseMoveHook(void*, int, int, int, unsigned int);
+int __fastcall MoInvSlotWheelHook(void*, int, int, int, int, int);
+void* SsReadPtrAt(void* base, std::size_t off) {
+  void* p = nullptr;
+  if (base) Read(base, off, p);
+  return p;
+}
+bool SsWriteMemAt(void* addr, const void* data, std::size_t len) {
+  if (!addr || !data) return false;
+  SIZE_T w = 0;
+  return WriteProcessMemory(GetCurrentProcess(), addr, data, len, &w) != FALSE && w == len;
+}
+std::vector<std::string> SsSplitText(const std::string& input, const std::string& delim) {
+  std::vector<std::string> strings;
+  std::size_t start = 0, end = 0;
+  while (end != std::string::npos && start < input.size()) {
+    end = input.find(delim, start);
+    const std::size_t count = (end == std::string::npos) ? std::string::npos : end - start;
+    strings.push_back(input.substr(start, count));
+    start = end + delim.size();
+  }
+  return strings;
+}
+// --- struct field readers (offsets from Zeal game_structures/game_ui) ---
+BYTE IdByteAt(const void* p, std::size_t off) { BYTE v = 0; if (p) Read(p, off, v); return v; }
+signed char IdSByteAt(const void* p, std::size_t off) { signed char v = 0; if (p) Read(p, off, v); return v; }
+WORD IdWordAt(const void* p, std::size_t off) { WORD v = 0; if (p) Read(p, off, v); return v; }
+short IdShortAt(const void* p, std::size_t off) { short v = 0; if (p) Read(p, off, v); return v; }
+int IdIntAt(const void* p, std::size_t off) { int v = 0; if (p) Read(p, off, v); return v; }
+DWORD IdDwordAt(const void* p, std::size_t off) { DWORD v = 0; if (p) Read(p, off, v); return v; }
+std::string IdCxTextAt(void* wnd, std::size_t off) { return TellCxTextFrom(wnd, off); } // CXSTR at wnd+off
+void IdCxSetAt(void* wnd, std::size_t off, const std::string& s) {
+  if (wnd) ZealCxSet(static_cast<BYTE*>(wnd) + off, s.c_str());
+}
+void IdCxAppendAt(void* wnd, std::size_t off, const std::string& s) {
+  if (wnd) ZealCxAppend(static_cast<BYTE*>(wnd) + off, s.c_str());
+}
+void* IdWndManager() {
+  void* m = nullptr;
+  const auto a = VA(0x809db4, sizeof(void*));
+  if (a) Read(reinterpret_cast<void*>(a), 0, m);
+  return m;
+}
+bool IdKeyStateByte(std::size_t off) {
+  void* mgr = IdWndManager();
+  return mgr && IdByteAt(mgr, off) != 0;
+}
+int IdGetAbility(void* ci, int aaId) {
+  if (!ci || aaId < 1 || aaId > 226) return 0;
+  using Fn = int(__thiscall*)(void*, int);
+  static Fn fn = nullptr;
+  static bool tried = false;
+  if (!tried) { tried = true; fn = reinterpret_cast<Fn>(VA(0x4c3fb0, 5)); }
+  return fn ? fn(ci, aaId) : 0;
+}
+bool IdIsClothCaster(void* ci) {
+  if (!ci) return false;
+  const int cls = (int)IdByteAt(ci, 0x8c);
+  return cls == 12 || cls == 13 || cls == 14 || cls == 11;
+}
+void* IdGetBuff(void* ci, WORD slot) {
+  if (!ci) return nullptr;
+  using Fn = void*(__thiscall*)(void*, WORD);
+  static Fn fn = nullptr;
+  static bool tried = false;
+  if (!tried) { tried = true; fn = reinterpret_cast<Fn>(VA(0x4c465a, 5)); }
+  return fn ? fn(ci, slot) : nullptr;
+}
+short IdCalcAffectChange(void* ci, void* spell, BYTE casterLevel, BYTE effectIndex) {
+  if (!ci || !spell) return 0;
+  const DWORD spellId = IdDwordAt(spell, 0x00);
+  if (spellId == 742 && IdByteAt(spell, std::size_t(0x8a + effectIndex)) == 0) {
+    const int level = casterLevel > 43 ? (int)casterLevel - 43 : 0;
+    return (short)(315 + 10 * level);
+  }
+  using Fn = short(__thiscall*)(void*, void*, BYTE, BYTE, void*);
+  static Fn fn = nullptr;
+  static bool tried = false;
+  if (!tried) { tried = true; fn = reinterpret_cast<Fn>(VA(0x4c657d, 5)); }
+  return fn ? fn(ci, spell, casterLevel, effectIndex, nullptr) : 0;
+}
+short IdCalcSpellDuration(void* ci, void* spell, BYTE casterLevel) {
+  if (!ci || !spell) return 0;
+  using Fn = short(__thiscall*)(void*, void*, BYTE, BYTE);
+  static Fn fn = nullptr;
+  static bool tried = false;
+  if (!tried) { tried = true; fn = reinterpret_cast<Fn>(VA(0x4ca746, 5)); }
+  return fn ? fn(ci, spell, casterLevel, (BYTE)0) : 0;
+}
+bool IdIsBardSong(void* spell) {
+  if (!spell) return false;
+  const BYTE lv = IdByteAt(spell, 0x9c + 8);
+  return lv != 0 && lv != 0xff;
+}
+bool IdInstrumentModdable(void* spell, BYTE effect) {
+  if (!IdIsBardSong(spell)) return false;
+  switch (effect) {
+    case 0: case 1: case 2: case 3: case 4: case 5: case 6: case 7: case 8: case 9: case 10:
+    case 24: case 46: case 47: case 48: case 49: case 50: case 55: case 59: case 78: case 111:
+      return true;
+    case 15: {
+      const bool durFormula = IdDwordAt(spell, 0x20) == 0;
+      const BYTE tt = IdByteAt(spell, 0x96);
+      const BYTE st = IdByteAt(spell, 0x87);
+      return durFormula && tt != 0x0d && tt != 0x14 && st == 0;
+    }
+    default:
+      return false;
+  }
+}
+std::string IdClassNameShort(int classId) {
+  int modified = classId;
+  if (modified > 16 && modified < 32) modified -= 16;
+  const char* s = nullptr;
+  switch (modified) {
+    case 1: s = "WAR"; break;
+    case 2: s = "CLR"; break;
+    case 3: s = "PAL"; break;
+    case 4: s = "RNG"; break;
+    case 5: s = "SHD"; break;
+    case 6: s = "DRU"; break;
+    case 7: s = "MNK"; break;
+    case 8: s = "BRD"; break;
+    case 9: s = "ROG"; break;
+    case 10: s = "SHM"; break;
+    case 11: s = "NEC"; break;
+    case 12: s = "WIZ"; break;
+    case 13: s = "MAG"; break;
+    case 14: s = "ENC"; break;
+    case 15: s = "BST"; break;
+    case 16: s = "Banker"; break;
+    case 32: s = "Merchant"; break;
+    default: s = "Unknown"; break;
+  }
+  std::string result = s;
+  if (classId > 16 && classId < 32) result += " GuildMaster";
+  return result;
+}
+std::string IdRaceNameShort(int raceId) {
+  switch (raceId) {
+    case 1: return "HUM";
+    case 2: return "BAR";
+    case 3: return "ERU";
+    case 4: return "ELF";
+    case 5: return "HIE";
+    case 6: return "DEF";
+    case 7: return "HEF";
+    case 8: return "DWF";
+    case 9: return "TRL";
+    case 10: return "OGR";
+    case 11: return "HFL";
+    case 12: return "GNM";
+    case 128: return "IKS";
+    case 130: return "VAH";
+    default: return "UNK";
+  }
+}
+std::string IdDeityName(int deityId) {
+  switch (deityId) {
+    case 140: case 396: return "Agnostic";
+    case 201: return "Bertoxxulous";
+    case 202: return "Brell Serilis";
+    case 203: return "Cazic-Thule";
+    case 204: return "Erollisi Marr";
+    case 205: return "Bristlebane";
+    case 206: return "Innoruuk";
+    case 207: return "Karana";
+    case 208: return "Mithaniel Marr";
+    case 209: return "Prexus";
+    case 210: return "Quellious ";
+    case 211: return "Rallos Zek";
+    case 212: return "Rodcet Nife";
+    case 213: return "Solusek Ro";
+    case 214: return "The Tribunal";
+    case 215: return "Tunare";
+    case 216: return "Veeshan";
+    default: return "UNK";
+  }
+}
+int IdEffectRequiredLevel(const void* item) {
+  if (!item || IdByteAt(item, 0xb2) != 0) return 0;
+  const BYTE skill = IdByteAt(item, 0xfd);
+  if (skill == 21 || skill == 42 || skill == 20) return 0;
+  const WORD spellEx = IdWordAt(item, 0x10a);
+  if (spellEx < 1 || spellEx >= 4000) return 0;
+  switch (IdByteAt(item, 0xfb)) {
+    case 0: case 4: case 5:
+      return (int)IdByteAt(item, 0xff);
+    default:
+      return 0;
+  }
+}
+// --- embedded spell_info.txt (RCDATA id 1) ---
+const std::vector<std::string>& IdSpellInfoLines() {
+  static std::vector<std::string> lines;
+  static bool loaded = false;
+  if (loaded) return lines;
+  loaded = true;
+  HRSRC r = FindResourceW(nullptr, MAKEINTRESOURCEW(1), MAKEINTRESOURCEW(10));
+  if (r) {
+    HGLOBAL h = LoadResource(nullptr, r);
+    const void* data = h ? LockResource(h) : nullptr;
+    const DWORD sz = data ? SizeofResource(nullptr, r) : 0;
+    if (data && sz) {
+      std::string blob(static_cast<const char*>(data), sz);
+      std::size_t start = 0;
+      while (start <= blob.size()) {
+        const std::size_t nl = blob.find('\n', start);
+        if (nl == std::string::npos) { lines.push_back(blob.substr(start)); break; }
+        std::string line = blob.substr(start, nl - start);
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        lines.push_back(line);
+        start = nl + 1;
+      }
+    }
+  }
+  return lines;
+}
+std::string IdGetSpellInfo(int spellId) {
+  const auto& lines = IdSpellInfoLines();
+  return (spellId >= 0 && spellId < (int)lines.size()) ? lines[spellId] : std::string();
+}
+bool IdIsFixedLevelSpell(int spellId) {
+  return (spellId >= 1252 && spellId <= 1266) || spellId == 3999;
+}
+int IdCastingLevelBonus(void* ci) {
+  if (!ci) return 0;
+  const int rank = IdGetAbility(ci, 94);
+  return rank > 0 ? (rank * 2 - 1) : 0;
+}
+int IdGetCastingLevel(void* ci, void* spell, const void* item) {
+  if (!ci) return 0;
+  if (item && IdByteAt(item, 0xb2) == 0) {
+    const int castingLevel = (int)IdByteAt(item, 0x115);
+    if (castingLevel > 0) {
+      if (IdByteAt(item, 0xfd) == 21 && spell && IdIsFixedLevelSpell((int)IdDwordAt(spell, 0)))
+        return castingLevel;
+      if (IdByteAt(item, 0xfb) == 2)
+        return castingLevel;
+    }
+  }
+  return (int)IdWordAt(ci, 0x90) + IdCastingLevelBonus(ci);
+}
+short IdCalcEffectAtLevel(std::string& valueStr, void* ci, void* spell, BYTE castingLevel, BYTE effectIndex,
+                          int bardModifier = 10) {
+  valueStr.clear();
+  if (!ci || !spell) return 0;
+  const BYTE effect = IdByteAt(spell, std::size_t(0x8a + effectIndex));
+  short value = IdCalcAffectChange(ci, spell, castingLevel, effectIndex);
+  if (bardModifier > 10 && IdInstrumentModdable(spell, effect))
+    value = (short)(value * bardModifier / 10);
+  char buf[64];
+  switch (effect) {
+    case 1:
+      if (value >= 0 && IdIsClothCaster(ci)) value /= 3;
+      else value /= 4;
+      std::snprintf(buf, sizeof(buf), "%d", std::abs((int)value));
+      break;
+    case 3:
+      std::snprintf(buf, sizeof(buf), "%d%%", std::abs((int)value));
+      break;
+    case 11:
+      if (value > 100) value -= 100;
+      else if (value > 0) value = (short)(100 - value);
+      std::snprintf(buf, sizeof(buf), "%d%%", std::abs((int)value));
+      break;
+    case 21:
+      std::snprintf(buf, sizeof(buf), "(%g seconds)", value * 1.0 / 1000.0);
+      break;
+    case 118:
+      value = (short)(value * 10);
+      std::snprintf(buf, sizeof(buf), "%d%%", (int)value);
+      break;
+    case 119:
+      std::snprintf(buf, sizeof(buf), "%d%%", (int)value);
+      break;
+    default:
+      std::snprintf(buf, sizeof(buf), "%d", std::abs((int)value));
+      break;
+  }
+  valueStr = buf;
+  return value;
+}
+int IdMaxBardModifier(void* ci) {
+  if (!ci) return 36;
+  return 36 + IdGetAbility(ci, 192);
+}
+std::string IdCopperToAll(unsigned long long copper) {
+  char buf[96];
+  std::snprintf(buf, sizeof(buf), "%llup %llug %llus %lluc", copper / 1000, (copper % 1000) / 100,
+                (copper % 100) / 10, copper % 10);
+  return buf;
+}
+void IdAppendEffectDescription(std::string& line, void* ci, void* spell, BYTE casterLevel, BYTE effectIndex) {
+  if (!ci || !spell) return;
+  const BYTE highest = (BYTE)(65 + IdCastingLevelBonus(ci));
+  BYTE minLevel = 0, maxLevel = 0;
+  if (IdIsFixedLevelSpell((int)IdDwordAt(spell, 0))) {
+    minLevel = casterLevel;
+    maxLevel = casterLevel;
+  } else {
+    minLevel = 0xff;
+    for (int i = 1; i <= 15; ++i) {
+      const BYTE lv = IdByteAt(spell, std::size_t(0x9c + i));
+      if (lv > 0 && lv < minLevel) minLevel = lv;
+    }
+    if (minLevel == 0xff) minLevel = 1;
+    short value = IdCalcAffectChange(ci, spell, minLevel, effectIndex);
+    for (int lvl = (int)minLevel + 1; lvl <= (int)highest; ++lvl) {
+      if (IdCalcAffectChange(ci, spell, (BYTE)lvl, effectIndex) == value)
+        minLevel = (BYTE)lvl;
+      else
+        break;
+    }
+    value = IdCalcAffectChange(ci, spell, minLevel, effectIndex);
+    maxLevel = minLevel;
+    for (int lvl = (int)minLevel + 1; lvl <= (int)highest; ++lvl) {
+      const short testValue = IdCalcAffectChange(ci, spell, (BYTE)lvl, effectIndex);
+      if (testValue != value) {
+        maxLevel = (BYTE)lvl;
+        value = testValue;
+      }
+    }
+  }
+  std::string minStr;
+  IdCalcEffectAtLevel(minStr, ci, spell, minLevel, effectIndex);
+  if (maxLevel == minLevel) {
+    line += minStr;
+  } else {
+    std::string maxStr;
+    IdCalcEffectAtLevel(maxStr, ci, spell, maxLevel, effectIndex);
+    char buf[256];
+    std::snprintf(buf, sizeof(buf), "%s (L%d) to %s (L%d)", minStr.c_str(), (int)minLevel, maxStr.c_str(), (int)maxLevel);
+    line += buf;
+  }
+}
+void IdFixEffectLine(std::string& line, void* ci, void* spell, BYTE casterLevel, BYTE effectIndex) {
+  const BYTE effect = IdByteAt(spell, std::size_t(0x8a + effectIndex));
+  char buf[128];
+  switch (effect) {
+    case 1: {
+      const short base = IdShortAt(spell, std::size_t(0x2e + effectIndex * 2));
+      if (base < 0)
+        std::snprintf(buf, sizeof(buf), "  %d: Decrease AC by ", (int)effectIndex + 1);
+      else if (ci && IdIsClothCaster(ci))
+        std::snprintf(buf, sizeof(buf), "  %d: Increase AC for Cloth Casters by ", (int)effectIndex + 1);
+      else
+        std::snprintf(buf, sizeof(buf), "  %d: Increase AC by ", (int)effectIndex + 1);
+      line = buf;
+      IdAppendEffectDescription(line, ci, spell, casterLevel, effectIndex);
+      break;
+    }
+    case 11: {
+      const short base = IdShortAt(spell, std::size_t(0x2e + effectIndex * 2));
+      const short mx = IdShortAt(spell, std::size_t(0x46 + effectIndex * 2));
+      if (base < 100 || (mx > 0 && mx < 100))
+        std::snprintf(buf, sizeof(buf), "  %d: Decrease Attack Speed by ", (int)effectIndex + 1);
+      else
+        std::snprintf(buf, sizeof(buf), "  %d: Increase Attack Speed by ", (int)effectIndex + 1);
+      line = buf;
+      IdAppendEffectDescription(line, ci, spell, casterLevel, effectIndex);
+      break;
+    }
+    default:
+      break;
+  }
+}
+void IdAddValueAtLevel(std::string& line, void* ci, void* spell, int level, int bardModifier = 10, bool isBuff = false) {
+  if (!spell || level <= 0 || !ci) return;
+  const bool isEffect = line.rfind("  ", 0) == 0;
+  const bool isDuration = line.rfind("Duration:", 0) == 0;
+  const bool isDetrimental = IdByteAt(spell, 0x87) == 0;
+  if (!isEffect && !isDuration) return;
+  if (isDuration) {
+    const short ticks = IdCalcSpellDuration(ci, spell, (BYTE)level);
+    if (ticks > 0 && !isBuff) {
+      char buf[96];
+      std::snprintf(buf, sizeof(buf), "<c \"#c0c000\"> [%d ticks @ L%d]</c>", (int)ticks, level);
+      line += buf;
+    }
+    return;
+  }
+  // Manual equivalent of Zeal's regex search for the leading effect index.
+  std::size_t p = 0;
+  while (p < line.size() && line[p] == ' ') ++p;
+  int effectNumber = -1;
+  {
+    std::size_t q = p;
+    long v = 0;
+    bool any = false;
+    while (q < line.size() && line[q] >= '0' && line[q] <= '9') { v = v * 10 + (line[q] - '0'); ++q; any = true; }
+    if (any && q < line.size() && line[q] == ':') effectNumber = (int)v;
+  }
+  if (effectNumber < 0) return;
+  const int effectIndex = effectNumber - 1;
+  if (effectIndex < 0 || effectIndex > 11) return;
+  IdFixEffectLine(line, ci, spell, (BYTE)level, (BYTE)effectIndex);
+  const bool hasLevelRange = line.find("(L") != std::string::npos;
+  const BYTE effect = IdByteAt(spell, std::size_t(0x8a + effectIndex));
+  std::string value1, value2;
+  char buf[256];
+  if (isBuff) {
+    if (!isDetrimental && (hasLevelRange || IdInstrumentModdable(spell, effect))) {
+      IdCalcEffectAtLevel(value1, ci, spell, (BYTE)level, (BYTE)effectIndex, bardModifier);
+      std::snprintf(buf, sizeof(buf), "<c \"#c0c000\"> [%s]</c>", value1.c_str());
+      line += buf;
+    }
+  } else if (IdInstrumentModdable(spell, effect)) {
+    IdCalcEffectAtLevel(value1, ci, spell, (BYTE)level, (BYTE)effectIndex, 10);
+    IdCalcEffectAtLevel(value2, ci, spell, (BYTE)level, (BYTE)effectIndex, IdMaxBardModifier(ci));
+    if (hasLevelRange)
+      std::snprintf(buf, sizeof(buf), "<c \"#c0c000\"> [%s-%s @ L%d]</c>", value1.c_str(), value2.c_str(), level);
+    else
+      std::snprintf(buf, sizeof(buf), "<c \"#c0c000\"> [%s-%s]</c>", value1.c_str(), value2.c_str());
+    line += buf;
+  } else if (hasLevelRange) {
+    IdCalcEffectAtLevel(value1, ci, spell, (BYTE)level, (BYTE)effectIndex);
+    std::snprintf(buf, sizeof(buf), "<c \"#c0c000\"> [%s @ L%d]</c>", value1.c_str(), level);
+    line += buf;
+  }
+}
+std::string IdSpellClassLevels(const void* item, const std::string& original) {
+  if (IdByteAt(item, 0xb2) != 0 || IdByteAt(item, 0xfd) != 0x14) return original;
+  const int spellId = (int)IdWordAt(item, 0x10a);
+  if (spellId < 1 || spellId >= 4000) return original;
+  void* spell = SsSpellById(spellId);
+  if (!spell) return original;
+  const WORD classes = IdWordAt(item, 0x10c);
+  std::string result = "Class: ";
+  char buf[64];
+  for (int i = 1; i <= 15; ++i) {
+    const unsigned int classBit = 1u << (i - 1);
+    if ((classes & classBit) == 0) continue;
+    const int classLevel = (int)IdByteAt(spell, std::size_t(0x9c + i));
+    std::snprintf(buf, sizeof(buf), " %s (%d)", IdClassNameShort(i).c_str(), classLevel);
+    result += buf;
+  }
+  return result;
+}
+void IdApplyRestrictionHighlight(void* ci, std::string& s) {
+  if (!ci) return;
+  std::string search;
+  if (s.rfind("Class: ", 0) == 0)
+    search = IdClassNameShort((int)IdByteAt(ci, 0x8c));
+  else if (s.rfind("Race: ", 0) == 0)
+    search = IdRaceNameShort((int)IdWordAt(ci, 0x8a));
+  else if (s.rfind("Deity: ", 0) == 0)
+    search = IdDeityName((int)IdWordAt(ci, 0x134c));
+  else
+    return;
+  const auto colon = s.find(':');
+  if (colon == std::string::npos) return;
+  s.insert(colon, "</c>");
+  const bool pass = s.find(search) != std::string::npos || s.find("ALL") != std::string::npos;
+  s = std::string(pass ? "<c \"#00FF00\">" : "<c \"#FF4040\">") + s;
+}
+void IdApplySpellInfo(void* ci, const void* item, std::string& s) {
+  if (IdByteAt(item, 0xb2) == 0 && IdByteAt(item, 0xfd) != 0x14 && IdByteAt(item, 0x114) > 1 &&
+      IdByteAt(item, 0x114) < 5) {
+    const BYTE effectType = IdByteAt(item, 0xfb);
+    const WORD spellEx = IdWordAt(item, 0x10a);
+    if (effectType >= 0 && effectType <= 5 && spellEx > 0 && spellEx < 4000) {
+      const int effectLevelReq = IdEffectRequiredLevel(item);
+      char buf[128];
+      if (effectType == 0 && s.find(" (Combat)") != std::string::npos) {
+        s = std::string("Combat ") + s.substr(0, s.find(" (Combat)"));
+        if (effectLevelReq > 1) {
+          std::snprintf(buf, sizeof(buf), " (Level %d)", effectLevelReq);
+          s += buf;
+        }
+      } else if (effectType == 2 && s.find("Effect: Haste (Worn)") != std::string::npos) {
+        std::snprintf(buf, sizeof(buf), "Effect: Haste: +%d%%", (int)IdByteAt(item, 0x115) + 1);
+        s = buf;
+      } else if (effectType == 1 && s.find("Casting Time:") != std::string::npos) {
+        if (effectLevelReq > 1) {
+          std::snprintf(buf, sizeof(buf), "Level: %d. ", effectLevelReq);
+          s.insert(s.find("Casting Time:"), buf);
+        }
+      } else if (effectType == 4 && s.find("(Must Equip") != std::string::npos) {
+        if (effectLevelReq > 1) {
+          std::snprintf(buf, sizeof(buf), "Level: %d. ", effectLevelReq);
+          s.insert(s.find("(Must Equip") + 1, buf);
+        }
+      } else if (effectType == 5 && s.find("Casting Time:") != std::string::npos) {
+        if (effectLevelReq > 1) {
+          std::snprintf(buf, sizeof(buf), "Level: %d. ", effectLevelReq);
+          s.insert(s.find("Casting Time:"), buf);
+        }
+        s.insert(s.find("Casting Time:"), "Can Equip. ");
+      }
+    }
+  }
+  if (IdByteAt(item, 0xb2) == 0 && IdByteAt(item, 0xfd) == 0x14 && s.rfind("Class: ", 0) == 0)
+    s = IdSpellClassLevels(item, s);
+}
+void IdApplyInstrumentModifiers(const void* item, std::string& s) {
+  const bool cond = (IdByteAt(item, 0xb2) == 0 && IdWordAt(item, 0x162) != 0 && IdWordAt(item, 0x164) > 10 &&
+                     s.ends_with("Instruments")) ||
+                    s.ends_with("Instrument Types");
+  if (!cond) return;
+  const int modifier = ((int)IdWordAt(item, 0x164) - 10) * 10;
+  char buf[64];
+  std::snprintf(buf, sizeof(buf), ": %d%%", modifier);
+  s += buf;
+}
+void IdApplyWeaponRatio(const void* item, std::string& s) {
+  const int damage = (int)IdByteAt(item, 0xfa);
+  const int delay = (int)IdByteAt(item, 0xf9);
+  if (damage <= 0 || delay <= 0) return;
+  char buf[64];
+  if (s.rfind("Bane DMG: ", 0) == 0) {
+    const float ratio = (damage + (int)IdByteAt(item, 0x140)) / (float)delay;
+    std::snprintf(buf, sizeof(buf), " (%.3f)", (double)ratio);
+    s += buf;
+    return;
+  }
+  std::size_t pos = s.find("DMG: ");
+  if (pos != std::string::npos) {
+    pos = s.find(" ", pos + 5);
+    pos = (pos == std::string::npos) ? s.length() : pos;
+    const float ratio = (float)damage / (float)delay;
+    std::snprintf(buf, sizeof(buf), " (%.3f)", (double)ratio);
+    s.insert(pos, buf);
+  }
+}
+void IdApplyMealTime(const void* item, std::string& s) {
+  if (IdByteAt(item, 0xb2) != 0) return;
+  const BYTE skill = IdByteAt(item, 0xfd);
+  if (skill != 0xe && skill != 0xf) return;
+  static const char* kSuffixes[] = {" snack.", " meal.", " feast!", " meal!", " wetter.", " drink.", " drink!"};
+  for (const char* suffix : kSuffixes) {
+    if (s.ends_with(suffix)) {
+      char buf[64];
+      std::snprintf(buf, sizeof(buf), " (%d)", IdIntAt(item, 0x124));
+      s += buf;
+      return;
+    }
+  }
+}
+bool IdEnhancedSpellInfoEnabled() {
+  bool v = true;
+  { Guard guard; v = cfg.enhancedSpellInfo; }
+  return v;
+}
+void IdAppendItemFocusInfo(void* wnd, const void* item) {
+  if (!IdEnhancedSpellInfoEnabled() || !wnd || !SsReadPtrAt(wnd, 0x144) || !item ||
+      IdByteAt(item, 0xb2) != 0 || !SsSelfEnt())
+    return;
+  const int focusId = (int)IdWordAt(item, 0x166);
+  if (focusId < 1 || focusId >= 4000) return;
+  void* spell = SsSpellById(focusId);
+  const std::string focusName = spell ? SsSpellName(spell) : std::string();
+  if (focusName.empty()) return;
+  const std::string desc = IdGetSpellInfo(focusId);
+  if (desc.empty()) return;
+  const std::string br = "<BR>";
+  IdCxAppendAt(wnd, 0x144, br + "<c \"#ff7eff\">" + focusName + ":</c>" + br);
+  for (auto& line : SsSplitText(desc, "^")) {
+    const char* prefix = line.rfind("  ", 0) == 0 ? "&nbsp;&nbsp;" : (line.rfind(" 1", 0) == 0 ? "&nbsp;" : nullptr);
+    if (prefix) IdCxAppendAt(wnd, 0x144, std::string(prefix) + line + br);
+  }
+}
+void IdAppendItemEffectInfo(void* wnd, const void* item) {
+  if (!IdEnhancedSpellInfoEnabled() || !wnd || !SsReadPtrAt(wnd, 0x144) || !item ||
+      IdByteAt(item, 0xb2) != 0 || !SsSelfEnt())
+    return;
+  void* ci = SsCharInfo();
+  if (!ci) return;
+  const int spellId = (int)IdWordAt(item, 0x10a);
+  if (spellId < 1 || spellId >= 4000) return;
+  void* spell = SsSpellById(spellId);
+  if (!spell) return;
+  const BYTE skill = IdByteAt(item, 0xfd);
+  const BYTE effectType = IdByteAt(item, 0xfb);
+  const bool isScroll = skill == 0x14;
+  const bool isProc = skill != 0x14 && effectType == 0;
+  const bool isWorn = skill != 0x14 && effectType == 2;
+  const bool isClick = skill != 0x14 && (effectType == 1 || effectType == 4 || effectType == 3 || effectType == 5);
+  if (!(isScroll || isProc || isWorn || isClick)) return;
+  const std::string desc = IdGetSpellInfo(spellId);
+  if (desc.empty()) return;
+  const bool detrimental = IdByteAt(spell, 0x87) == 0;
+  const std::string br = "<BR>";
+  IdCxAppendAt(wnd, 0x144, br);
+  const int level = IdGetCastingLevel(ci, spell, item);
+  if (!isScroll) {
+    char buf[96];
+    std::snprintf(buf, sizeof(buf), "Effect casting level: %d%s", level, br.c_str());
+    IdCxAppendAt(wnd, 0x144, buf);
+  }
+  for (auto& line : SsSplitText(desc, "^")) {
+    if (line.rfind("Skill:", 0) == 0 || line.rfind("Mana Cost:", 0) == 0 ||
+        line.rfind("Classes:", 0) == 0 || line.empty())
+      continue;
+    if ((isClick || isProc || isWorn) && line.rfind("Cast Time:", 0) == 0) continue;
+    if ((isProc || isWorn) && line.rfind("Range:", 0) == 0) continue;
+    if (!isScroll && line.rfind("Recast Time:", 0) == 0) continue;
+    if (line.rfind("Resist:", 0) == 0 && !detrimental) continue;
+    if (isWorn && (line.rfind("Target:", 0) == 0 || line.rfind("Duration:", 0) == 0)) continue;
+    IdAddValueAtLevel(line, ci, spell, level);
+    if (line.rfind("  ", 0) == 0) line = "&nbsp;&nbsp;" + line + br;
+    else if (line.rfind(" 1", 0) == 0) line = "&nbsp;" + line + br;
+    else line += br;
+    IdCxAppendAt(wnd, 0x144, line);
+  }
+}
+void IdUpdateSetItemText(void* wnd, const void* item) {
+  if (!item || !wnd || !SsReadPtrAt(wnd, 0x144)) return;
+  void* ci = SsCharInfo();
+  const std::string br = "<BR>";
+  auto strings = SsSplitText(IdCxTextAt(wnd, 0x144), br);
+  IdCxSetAt(wnd, 0x144, "");
+  for (auto& s : strings) {
+    IdApplySpellInfo(ci, item, s);
+    IdApplyInstrumentModifiers(item, s);
+    IdApplyWeaponRatio(item, s);
+    IdApplyMealTime(item, s);
+    IdApplyRestrictionHighlight(ci, s);
+    s += br;
+    IdCxAppendAt(wnd, 0x144, s);
+  }
+  if (IdByteAt(item, 0xb0) != 0)
+    IdCxAppendAt(wnd, 0x144, "Value: " + IdCopperToAll((unsigned long long)IdDwordAt(item, 0xc0)) + br);
+  IdAppendItemEffectInfo(wnd, item);
+  IdAppendItemFocusInfo(wnd, item);
+}
+std::string IdTargetTypeString(int targetType) {
+  const char* type = nullptr;
+  switch (targetType) {
+    case 3: case 41: type = "Group"; break;
+    case 4: type = "Area of effect (Point blank)"; break;
+    case 5: type = "Single"; break;
+    case 6: type = "Self"; break;
+    case 8: type = "Area of effect (Targeted)"; break;
+    case 9: type = "Animal"; break;
+    case 10: type = "Undead"; break;
+    case 14: type = "Pet"; break;
+    case 16: type = "Plant"; break;
+    default: break;
+  }
+  if (!type) {
+    char buf[64];
+    std::snprintf(buf, sizeof(buf), "Target: Unknown (%d)", targetType);
+    return buf;
+  }
+  return std::string("Target: ") + type;
+}
+void IdAppendSpellId(void* wnd, int spellId) {
+  bool show = false;
+  { Guard guard; show = cfg.showSpellId; }
+  if (show && wnd && SsReadPtrAt(wnd, 0x144)) {
+    char buf[64];
+    std::snprintf(buf, sizeof(buf), "Spell ID: %d<BR>", spellId);
+    IdCxAppendAt(wnd, 0x144, buf);
+  }
+}
+bool IdUpdateSetSpellTextEnhanced(void* wnd, int spellId, bool buff) {
+  if (!IdEnhancedSpellInfoEnabled() || !wnd || !SsReadPtrAt(wnd, 0x144) || !SsSelfEnt()) return false;
+  void* ci = SsCharInfo();
+  if (!ci || spellId < 1 || spellId >= 4000 || !SsSpellMgr()) return false;
+  void* spell = SsSpellById(spellId);
+  if (!spell) return false;
+  const bool isDetrimental = IdByteAt(spell, 0x87) == 0;
+  int level = IdGetCastingLevel(ci, spell, nullptr);
+  int bardModifier = 10;
+  if (buff && !isDetrimental) {
+    const int maxBuffs = ZealMaxBuffs(ci);
+    for (int i = 0; i < maxBuffs; ++i) {
+      void* b = IdGetBuff(ci, (WORD)i);
+      if (b && (int)IdWordAt(b, 4) == spellId) {
+        level = (int)IdByteAt(b, 1);
+        bardModifier = (int)IdByteAt(b, 2);
+        break;
+      }
+    }
+  }
+  const std::string desc = IdGetSpellInfo(spellId);
+  if (desc.empty()) return false;
+  const std::string br = "<BR>";
+  IdCxSetAt(wnd, 0x144, "");
+  for (auto& line : SsSplitText(desc, "^")) {
+    if (line.rfind("Resist:", 0) == 0 && !isDetrimental) continue;
+    IdAddValueAtLevel(line, ci, spell, level, bardModifier, buff);
+    line += br;
+    IdCxAppendAt(wnd, 0x144, line);
+  }
+  return true;
+}
+void IdUpdateSetSpellText(void* wnd, int spellId, bool buff) {
+  if (IdUpdateSetSpellTextEnhanced(wnd, spellId, buff)) {
+    IdAppendSpellId(wnd, spellId);
+    return;
+  }
+  if (!SsSpellMgr() || spellId < 1 || spellId >= 4000 || !wnd || !SsReadPtrAt(wnd, 0x144)) return;
+  void* spell = SsSpellById(spellId);
+  if (!spell) return;
+  const std::string br = "<BR>";
+  IdCxAppendAt(wnd, 0x144, IdTargetTypeString((int)IdByteAt(spell, 0x96)) + br);
+  const BYTE resist = IdByteAt(spell, 0x89);
+  if (resist >= 0 && resist < 6) {
+    static const char* kResist[] = {"Unresistable", "Magic", "Fire", "Cold", "Poison", "Disease"};
+    IdCxAppendAt(wnd, 0x144, std::string("Resist: ") + kResist[resist] + br);
+  }
+  if (IdByteAt(spell, 0x87) == 0) IdCxAppendAt(wnd, 0x144, std::string("Detrimental") + br);
+  const BYTE loc = IdByteAt(spell, 0x99);
+  if (loc > 0 && loc < 3)
+    IdCxAppendAt(wnd, 0x144, std::string("Location: ") + (loc == 1 ? "Outdoors" : "Dungeons") + br);
+  IdAppendSpellId(wnd, spellId);
+}
+// --- item cache + pool windows ---
+std::map<int, std::array<std::uint8_t, 0x178>> g_idItemCache;
+std::vector<void*> g_idPoolWindows;
+void* g_idMouseoverWindow = nullptr;
+bool g_idWindowsReady = false;
+void IdAddToCache(const void* item) {
+  if (!item || IdByteAt(item, 0xb2) != 0) return;
+  std::array<std::uint8_t, 0x178> copy{};
+  SIZE_T got = 0;
+  if (ReadProcessMemory(GetCurrentProcess(), item, copy.data(), copy.size(), &got) && got == copy.size())
+    g_idItemCache[(int)IdWordAt(item, 0xb4)] = copy;
+}
+void* IdItemWndGlobal() { return ZealWindowPtr(0x63d5e0); }
+void IdSetItemWndGlobal(void* wnd) {
+  const auto a = VA(0x63d5e0, sizeof(void*));
+  if (a) SsWriteMemAt(reinterpret_cast<void*>(a), &wnd, sizeof(void*));
+}
+void IdWndCallSlot(void* wnd, std::size_t off) {
+  if (!wnd) return;
+  void* tbl = SsReadPtrAt(wnd, 0);
+  void* fn = tbl ? SsReadPtrAt(tbl, off) : nullptr;
+  if (fn) reinterpret_cast<void(__thiscall*)(void*)>(fn)(wnd);
+}
+void IdWndActivate(void* wnd) { IdWndCallSlot(wnd, 0x104); }
+void IdWndDeactivate(void* wnd) { IdWndCallSlot(wnd, 0x88); }
+bool IdWndIsVisible(const void* wnd) { return wnd && IdByteAt(wnd, 0x50) != 0; }
+bool IdWndIsActivated(const void* wnd) { return wnd && IdByteAt(wnd, 0x140) != 0; }
+void* IdCreateDisplayWindow() {
+  void* heap = nullptr;
+  { const auto a = VA(0x80b420, sizeof(void*)); if (a) Read(reinterpret_cast<void*>(a), 0, heap); }
+  if (!heap) return nullptr;
+  void* wnd = HeapAlloc(heap, 0, 0x23c);
+  if (!wnd) return nullptr;
+  std::memset(wnd, 0, 0x23c);
+  {
+    using CtorFn = void(__fastcall*)(void*, int, void*);
+    static CtorFn fn = nullptr;
+    static bool tried = false;
+    if (!tried) { tried = true; fn = reinterpret_cast<CtorFn>(VA(0x423331, 5)); }
+    if (fn) fn(wnd, 0, nullptr);
+  }
+  void* desc = SsReadPtrAt(wnd, 0x134);
+  void* icon = SsReadPtrAt(wnd, 0x13c);
+  const BYTE one = 1;
+  SsWriteMemAt(static_cast<BYTE*>(wnd) + 0x28, &one, 1);
+  SsWriteMemAt(static_cast<BYTE*>(wnd) + 0x29, &one, 1);
+  if (desc) {
+    SsWriteMemAt(static_cast<BYTE*>(wnd) + 0x20, &desc, sizeof(void*));
+    SsWriteMemAt(static_cast<BYTE*>(desc) + 0x24, &icon, sizeof(void*));
+    SsWriteMemAt(static_cast<BYTE*>(desc) + 0x28, &one, 1);
+    SsWriteMemAt(static_cast<BYTE*>(desc) + 0x29, &one, 1);
+  }
+  if (icon) {
+    SsWriteMemAt(static_cast<BYTE*>(icon) + 0x28, &one, 1);
+    SsWriteMemAt(static_cast<BYTE*>(icon) + 0x29, &one, 1);
+  }
+  return wnd;
+}
+void* IdGetAvailableWindow(int itemId) {
+  if (itemId >= 0) {
+    for (void* w : g_idPoolWindows) {
+      if (w && IdWndIsVisible(w) && IdByteAt(w, 0x230) != 0 &&
+          (int)IdWordAt(w, std::size_t(0x14c + 0xb4)) == itemId)
+        return w;
+    }
+  }
+  for (void* w : g_idPoolWindows)
+    if (w && !IdWndIsVisible(w)) return w;
+  return g_idPoolWindows.empty() ? nullptr : g_idPoolWindows.back();
+}
+void IdDestroyDisplayWindow(void* wnd) {
+  if (!wnd) return;
+  const auto defVa = VA(0x5e5a98, sizeof(void*));
+  void* tbl = SsReadPtrAt(wnd, 0);
+  if (defVa && tbl != reinterpret_cast<void*>(defVa)) return; // stale/freed window: drop only
+  if (IdWndIsVisible(wnd)) IdWndDeactivate(wnd);
+  void* fn = tbl ? SsReadPtrAt(tbl, 4) : nullptr;
+  if (fn) reinterpret_cast<void(__thiscall*)(void*, bool)>(fn)(wnd, true);
+}
+void IdEnsureWindows();
+void MoInitUiRest();
+void IdDestroyWindows() {
+  MoCleanUi();
+  for (void* w : g_idPoolWindows) IdDestroyDisplayWindow(w);
+  g_idPoolWindows.clear();
+  IdDestroyDisplayWindow(g_idMouseoverWindow);
+  g_idMouseoverWindow = nullptr;
+  g_idItemCache.clear();
+  g_idWindowsReady = false;
+}
+void IdEnsureWindows() {
+  if (g_idWindowsReady) return;
+  if (!InGame() || !SsCharInfo() || !SsSelfEnt() || !IdItemWndGlobal()) return;
+  g_idMouseoverWindow = IdCreateDisplayWindow();
+  if (g_idMouseoverWindow) {
+    const DWORD zero = 0;
+    SsWriteMemAt(static_cast<BYTE*>(g_idMouseoverWindow) + 0x11c, &zero, 4);
+  }
+  for (int i = 0; i < 5; ++i) {
+    void* wnd = IdCreateDisplayWindow();
+    if (!wnd) break;
+    g_idPoolWindows.push_back(wnd);
+    const DWORD magic = 0x19;
+    SsWriteMemAt(static_cast<BYTE*>(wnd) + 0x11c, &magic, 4);
+    IdCxSetAt(wnd, 0x120, "ZealItemDisplay" + std::to_string(i));
+    void* tbl = SsReadPtrAt(wnd, 0);
+    void* loadFn = tbl ? SsReadPtrAt(tbl, 0xfc) : nullptr;
+    if (loadFn) reinterpret_cast<void(__fastcall*)(void*, int)>(loadFn)(wnd, 0);
+  }
+  if (g_idMouseoverWindow && !g_idPoolWindows.empty()) {
+    std::array<std::uint8_t, 16> rect{};
+    SIZE_T got = 0;
+    if (ReadProcessMemory(GetCurrentProcess(), static_cast<BYTE*>(g_idPoolWindows.back()) + 0x30,
+                          rect.data(), rect.size(), &got))
+      SsWriteMemAt(static_cast<BYTE*>(g_idMouseoverWindow) + 0x30, rect.data(), rect.size());
+  }
+  if (g_idMouseoverWindow) {
+    g_idWindowsReady = true;
+    MoInitUiRest();
+  }
+}
+void __fastcall IdSetItemHook(void* wnd, int unused, void* item, bool show) {
+  if (originalSetItem) originalSetItem(wnd, unused, item, show);
+  IdAddToCache(item);
+  IdUpdateSetItemText(wnd, item);
+}
+void __fastcall IdSetSpellHook(void* wnd, int unused, int spellId, bool show, int unknown) {
+  const bool buff = !show;
+  if (!show) {
+    bool enhanced = true;
+    { Guard guard; enhanced = cfg.enhancedSpellInfo; }
+    show = enhanced;
+  }
+  if (originalSetSpell) originalSetSpell(wnd, unused, spellId, show, unknown);
+  IdUpdateSetSpellText(wnd, spellId, buff);
+}
+void __cdecl IdInspectItemHook(void* item) {
+  void* def = IdItemWndGlobal();
+  void* wnd = item ? IdGetAvailableWindow((int)IdWordAt(item, 0xb4)) : IdGetAvailableWindow(-1);
+  if (!wnd) {
+    if (originalMsgInspectItem) originalMsgInspectItem(item);
+    return;
+  }
+  IdSetItemWndGlobal(wnd);
+  if (IdWndIsVisible(wnd)) IdWndDeactivate(wnd);
+  if (originalMsgInspectItem) originalMsgInspectItem(item);
+  IdSetItemWndGlobal(def);
+}
+using IdInvSlotLButtonFn = int(__thiscall*)(void*, int, int, unsigned int);
+int __fastcall IdInvSlotLButtonUpHook(void* wnd, int unused, int mouseX, int mouseY, unsigned int flags) {
+  (void)unused;
+  void* def = IdItemWndGlobal();
+  const DWORD isActive = IdDwordAt(wnd, 0x120);
+  void* invSlot = SsReadPtrAt(wnd, 0x118);
+  void* item = invSlot ? SsReadPtrAt(invSlot, 0x10) : nullptr;
+  if (isActive && invSlot && item) {
+    void* disp = IdGetAvailableWindow((int)IdWordAt(item, 0xb4));
+    if (disp) IdSetItemWndGlobal(disp);
+  }
+  void* cur = IdItemWndGlobal();
+  if (cur && IdWndIsVisible(cur)) IdWndDeactivate(cur);
+  int result = 0;
+  {
+    static IdInvSlotLButtonFn fn = nullptr;
+    static bool tried = false;
+    if (!tried) { tried = true; fn = reinterpret_cast<IdInvSlotLButtonFn>(VA(0x5a7b10, 5)); }
+    if (fn) result = fn(wnd, mouseX, mouseY, flags);
+  }
+  IdSetItemWndGlobal(def);
+  (void)result;
+  return result;
+}
+int IdAltDown() { return IdKeyStateByte(0x57) ? 1 : 0; }
+int __fastcall IdCastSpellWndNotificationHook(void* wnd, int unused, void* src, int param2, void* param3) {
+  (void)unused;
+  using OrigFn = int(__thiscall*)(void*, void*, int, void*);
+  static OrigFn origFn = nullptr;
+  static bool tried = false;
+  if (!tried) { tried = true; origFn = reinterpret_cast<OrigFn>(VA(0x40a32a, 5)); }
+  if (param2 != 1 || !IdAltDown()) return origFn ? origFn(wnd, src, param2, param3) : 0;
+  void* def = IdItemWndGlobal();
+  void* disp = IdGetAvailableWindow(-1);
+  if (!disp) return origFn ? origFn(wnd, src, param2, param3) : 0;
+  IdSetItemWndGlobal(disp);
+  if (IdWndIsVisible(disp)) IdWndDeactivate(disp);
+  {
+    using Fn = void(__thiscall*)(void*, void*);
+    static Fn fn = nullptr;
+    static bool tried2 = false;
+    if (!tried2) { tried2 = true; fn = reinterpret_cast<Fn>(VA(0x40a480, 5)); }
+    if (fn) fn(wnd, src);
+  }
+  IdSetItemWndGlobal(def);
+  return 0;
+}
+int __fastcall IdSpellBookWndNotificationHook(void* wnd, int unused, void* src, int param2, void* param3) {
+  (void)unused;
+  using OrigFn = int(__thiscall*)(void*, void*, int, void*);
+  static OrigFn origFn = nullptr;
+  static bool tried = false;
+  if (!tried) { tried = true; origFn = reinterpret_cast<OrigFn>(VA(0x4345cb, 5)); }
+  if (param2 != 1 || !IdAltDown()) return origFn ? origFn(wnd, src, param2, param3) : 0;
+  void* def = IdItemWndGlobal();
+  void* disp = IdGetAvailableWindow(-1);
+  if (!disp) return origFn ? origFn(wnd, src, param2, param3) : 0;
+  IdSetItemWndGlobal(disp);
+  if (IdWndIsVisible(disp)) IdWndDeactivate(disp);
+  {
+    using Fn = void(__thiscall*)(void*, void*);
+    static Fn fn = nullptr;
+    static bool tried2 = false;
+    if (!tried2) { tried2 = true; fn = reinterpret_cast<Fn>(VA(0x435234, 5)); }
+    if (fn) fn(wnd, src);
+  }
+  IdSetItemWndGlobal(def);
+  return 0;
+}
+void SsWriteVTableSlot(void* vtbl, std::size_t off, void* fn) {
+  if (!vtbl || !fn) return;
+  BYTE* addr = static_cast<BYTE*>(vtbl) + off;
+  DWORD old = 0;
+  if (!VirtualProtect(addr, 4, PAGE_READWRITE, &old)) return;
+  SsWriteMemAt(addr, &fn, sizeof(void*));
+  DWORD ign = 0;
+  VirtualProtect(addr, 4, old, &ign);
+}
+void IdInstallVtableHooks() {
+  auto patchDefault = [](std::uintptr_t vtblVa, std::size_t off, void* fn, void** origOut) {
+    const auto va = VA(vtblVa, off + 4);
+    if (!va) return;
+    void* cur = nullptr;
+    Read(reinterpret_cast<void*>(va + off), 0, cur);
+    if (origOut) *origOut = cur;
+    SsWriteVTableSlot(reinterpret_cast<void*>(va), off, fn);
+  };
+  patchDefault(0x5eb774, 0x38, reinterpret_cast<void*>(&IdInvSlotLButtonUpHook), nullptr);
+  patchDefault(0x5eb774, 0x5c, reinterpret_cast<void*>(&MoInvSlotMouseMoveHook), &g_moOrigInvSlotMouseMove);
+  patchDefault(0x5eb774, 0x60, reinterpret_cast<void*>(&MoInvSlotWheelHook), &g_moOrigInvSlotWheelMove);
+  patchDefault(0x5e41ac, 0x84, reinterpret_cast<void*>(&IdCastSpellWndNotificationHook), nullptr);
+  patchDefault(0x5e6e48, 0x84, reinterpret_cast<void*>(&IdSpellBookWndNotificationHook), nullptr);
+}
+// ---------------- Zeal mouseover_display.cpp ----------------
+void* g_moOrigInvSlotMouseMove = nullptr;
+void* g_moOrigInvSlotWheelMove = nullptr;
+void* g_moOrigGemMouseMove = nullptr;
+void* g_moOrigGemWheelMove = nullptr;
+void* g_moOrigBuffBtnMouseMove = nullptr;
+void* g_moOrigBuffBtnWheelMove = nullptr;
+void* g_moGemVtbl = nullptr;
+void* g_moBuffBtnVtbl = nullptr;
+void* g_moSongWnd = nullptr;
+int g_moSlotIndex = -1;
+bool g_moAcquired = false;
+bool g_moVtablesPatched = false;
+bool g_moSuppressState = false;
+int g_moNativeMaxWidth = 0, g_moNativeMaxHeight = 0;
+std::map<void*, int> g_moSpellBookIconMap;
+void MoSuppressNative(bool suppressed) {
+  if (suppressed == g_moSuppressState) return;
+  g_moSuppressState = suppressed;
+  int v = 0;
+  { Guard guard; v = suppressed ? -1 : cfg.tooltipTimeout; }
+  const auto a = VA(0x59e10d, 4);
+  if (a) SsWriteMemAt(reinterpret_cast<void*>(a), &v, 4);
+}
+bool MoEnabled() {
+  bool v = false;
+  { Guard guard; v = cfg.mouseoverTooltips; }
+  return v;
+}
+void MoHideWindow() {
+  void* wnd = g_idMouseoverWindow;
+  if (!wnd) return;
+  const int wdt = (int)IdDwordAt(wnd, 0x38) - (int)IdDwordAt(wnd, 0x30);
+  const int hgt = (int)IdDwordAt(wnd, 0x3c) - (int)IdDwordAt(wnd, 0x34);
+  const int x = -10000, y = -10000;
+  SsWriteMemAt(static_cast<BYTE*>(wnd) + 0x30, &x, 4);
+  SsWriteMemAt(static_cast<BYTE*>(wnd) + 0x34, &y, 4);
+  const int r = x + wdt, b = y + hgt;
+  SsWriteMemAt(static_cast<BYTE*>(wnd) + 0x38, &r, 4);
+  SsWriteMemAt(static_cast<BYTE*>(wnd) + 0x3c, &b, 4);
+  g_moSlotIndex = -1;
+}
+void MoBringToFront(void* wnd) {
+  using Fn = void(__thiscall*)(void*, int);
+  static Fn fn = nullptr;
+  static bool tried = false;
+  if (!tried) { tried = true; fn = reinterpret_cast<Fn>(VA(0x573a80, 5)); }
+  if (fn) fn(wnd, 1);
+}
+void MoRepositionWindow(int mouseX, int mouseY) {
+  void* wnd = g_idMouseoverWindow;
+  void* mgr = IdWndManager();
+  if (!wnd || !mgr) return;
+  const int screenW = (int)IdDwordAt(mgr, 0xbc);
+  const int screenH = (int)IdDwordAt(mgr, 0xc0);
+  const int wdt = (int)IdDwordAt(wnd, 0x38) - (int)IdDwordAt(wnd, 0x30);
+  const int hgt = (int)IdDwordAt(wnd, 0x3c) - (int)IdDwordAt(wnd, 0x34);
+  int x = mouseX + 16;
+  int y = mouseY + 16;
+  if (x + wdt > screenW) x = mouseX - wdt;
+  if (y + hgt > screenH) y = mouseY - hgt;
+  if (y + hgt > screenH) y = screenH - hgt;
+  SsWriteMemAt(static_cast<BYTE*>(wnd) + 0x30, &x, 4);
+  SsWriteMemAt(static_cast<BYTE*>(wnd) + 0x34, &y, 4);
+  const int r = x + wdt, b = y + hgt;
+  SsWriteMemAt(static_cast<BYTE*>(wnd) + 0x38, &r, 4);
+  SsWriteMemAt(static_cast<BYTE*>(wnd) + 0x3c, &b, 4);
+  MoBringToFront(wnd);
+}
+void MoHideTitlebarButtons() {
+  void* wnd = g_idMouseoverWindow;
+  if (!wnd) return;
+  DWORD flags = IdDwordAt(wnd, 0x58);
+  flags &= ~(0x08u | 0x20u);
+  SsWriteMemAt(static_cast<BYTE*>(wnd) + 0x58, &flags, 4);
+}
+void MoAcquireWindow(void* wnd) {
+  if (!wnd) return;
+  void* def = IdItemWndGlobal();
+  if (def && def != wnd) {
+    g_moNativeMaxWidth = (int)IdDwordAt(def, 0x38) - (int)IdDwordAt(def, 0x30);
+    g_moNativeMaxHeight = (int)IdDwordAt(def, 0x3c) - (int)IdDwordAt(def, 0x34);
+  }
+  IdWndActivate(wnd);
+  g_moAcquired = true;
+  MoHideTitlebarButtons();
+  MoHideWindow();
+}
+void MoReleaseWindow() {
+  MoSuppressNative(false);
+  if (g_idMouseoverWindow && IdWndIsVisible(g_idMouseoverWindow)) IdWndDeactivate(g_idMouseoverWindow);
+  g_moAcquired = false;
+  g_moSlotIndex = -1;
+}
+void MoSetMouseoverEnabled(bool enabled) {
+  if (!enabled) {
+    MoReleaseWindow();
+    return;
+  }
+  IdEnsureWindows();
+  if (g_idMouseoverWindow && !g_moAcquired) MoAcquireWindow(g_idMouseoverWindow);
+}
+void* SsGetChildItem(void* wnd, const std::string& name) {
+  if (!wnd) return nullptr;
+  struct Cx { void* data; };
+  Cx cx{nullptr};
+  {
+    using CxCtorFn = void(__thiscall*)(void*, const char*);
+    static CxCtorFn fn = nullptr;
+    static bool tried = false;
+    if (!tried) { tried = true; fn = reinterpret_cast<CxCtorFn>(VA(0x575f30, 5)); }
+    if (fn) fn(&cx, name.c_str());
+  }
+  BYTE saved = 0x75;
+  const auto patchAddr = VA(0x570378, 1);
+  if (patchAddr) Read(reinterpret_cast<void*>(patchAddr), 0, saved);
+  const BYTE eb = 0xeb;
+  if (patchAddr) SsWriteMemAt(reinterpret_cast<void*>(patchAddr), &eb, 1);
+  void* result = nullptr;
+  {
+    using Fn = void*(__thiscall*)(void*, Cx);
+    static Fn fn = nullptr;
+    static bool tried = false;
+    if (!tried) { tried = true; fn = reinterpret_cast<Fn>(VA(0x570320, 5)); }
+    if (fn) result = fn(wnd, cx);
+  }
+  if (patchAddr) SsWriteMemAt(reinterpret_cast<void*>(patchAddr), &saved, 1);
+  return result;
+}
+int IdFontHeightOf(const void* fontPtr) {
+  if (!fontPtr) return 0;
+  using Fn = int(__thiscall*)(const void*);
+  static Fn fn = nullptr;
+  static bool tried = false;
+  if (!tried) { tried = true; fn = reinterpret_cast<Fn>(VA(0x5a4930, 5)); }
+  return fn ? fn(fontPtr) : 0;
+}
+bool IdIsBigFontsMode() {
+  static int cached = -1;
+  if (cached >= 0) return cached != 0;
+  cached = 0;
+  wchar_t buf[128] = {};
+  GetPrivateProfileStringW(L"Defaults", L"UISkin", L"", buf, 128,
+                           (SpellGameDirectory() / L"eqclient.ini").c_str());
+  std::string skin;
+  for (const wchar_t* p = buf; *p; ++p) skin += (*p >= 0 && *p < 128) ? static_cast<char>(*p) : '?';
+  cached = (hud::LowerAscii(skin) == "default") ? 1 : 0;
+  return cached != 0;
+}
+std::map<std::int64_t, HFONT> g_moMeasureFonts;
+HFONT MoCreateFontMatchingHeight(int lineHeight, int weight, int requestHeight, const char* face) {
+  HFONT bestFont = nullptr;
+  int bestDiff = INT_MAX;
+  int heightToTry = requestHeight;
+  int triedHeights[8] = {};
+  int triedCount = 0;
+  for (int attempt = 0; attempt < 8; ++attempt) {
+    if (heightToTry <= 0) break;
+    bool already = false;
+    for (int i = 0; i < triedCount; ++i) if (triedHeights[i] == heightToTry) already = true;
+    if (already) break;
+    triedHeights[triedCount++] = heightToTry;
+    HFONT candidate = CreateFontA(-heightToTry, 0, 0, 0, weight, FALSE, FALSE, FALSE, ANSI_CHARSET,
+                                  OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
+                                  DEFAULT_PITCH | FF_DONTCARE, face);
+    if (!candidate) break;
+    HDC hdc = GetDC(nullptr);
+    TEXTMETRICA tm = {0};
+    if (hdc) {
+      HFONT oldFont = static_cast<HFONT>(SelectObject(hdc, candidate));
+      GetTextMetricsA(hdc, &tm);
+      SelectObject(hdc, oldFont);
+      ReleaseDC(nullptr, hdc);
+    }
+    const int diff = std::abs((int)tm.tmHeight - lineHeight);
+    if (diff < bestDiff) {
+      if (bestFont) DeleteObject(bestFont);
+      bestFont = candidate;
+      bestDiff = diff;
+    } else {
+      DeleteObject(candidate);
+    }
+    if (diff == 0 || tm.tmHeight <= 0) break;
+    heightToTry += (tm.tmHeight > lineHeight ? -1 : 1);
+  }
+  return bestFont;
+}
+HFONT MoMeasureFont(int lineHeight, int weight) {
+  const bool bigFonts = IdIsBigFontsMode();
+  const std::int64_t key = (static_cast<std::int64_t>(lineHeight) << 33) |
+                           (static_cast<std::int64_t>(weight) << 1) | (bigFonts ? 1 : 0);
+  auto it = g_moMeasureFonts.find(key);
+  if (it != g_moMeasureFonts.end()) return it->second;
+  HFONT font = MoCreateFontMatchingHeight(lineHeight, weight, lineHeight, bigFonts ? "Calibri" : "Arial");
+  g_moMeasureFonts[key] = font;
+  return font;
+}
+float MoMeasureTextWidth(const std::string& text, int lineHeight, int weight) {
+  if (text.empty()) return 0.0f;
+  HFONT font = MoMeasureFont(lineHeight, weight);
+  if (!font) return 0.0f;
+  HDC hdc = GetDC(nullptr);
+  if (!hdc) return 0.0f;
+  HFONT oldFont = static_cast<HFONT>(SelectObject(hdc, font));
+  SIZE size = {0, 0};
+  GetTextExtentPoint32A(hdc, text.c_str(), static_cast<int>(text.size()), &size);
+  SelectObject(hdc, oldFont);
+  ReleaseDC(nullptr, hdc);
+  return static_cast<float>(size.cx);
+}
+std::string MoStripCollapseLine(const std::string& line) {
+  std::string plain;
+  plain.reserve(line.size());
+  bool inSpaceRun = false;
+  for (std::size_t i = 0; i < line.size();) {
+    const char c = line[i];
+    if (c == '<' && i + 1 < line.size() &&
+        ((line[i + 1] >= 'A' && line[i + 1] <= 'Z') || (line[i + 1] >= 'a' && line[i + 1] <= 'z') || line[i + 1] == '/')) {
+      const std::size_t close = line.find('>', i);
+      if (close != std::string::npos) { i = close + 1; continue; }
+    }
+    if (line.compare(i, 6, "&nbsp;") == 0) {
+      plain += ' ';
+      inSpaceRun = false;
+      i += 6;
+      continue;
+    }
+    ++i;
+    if (c == ' ') {
+      if (inSpaceRun) continue;
+      inSpaceRun = true;
+      plain += ' ';
+      continue;
+    }
+    inSpaceRun = false;
+    plain += c;
+  }
+  return plain;
+}
+float MoEstimateLineWidth(const std::string& line, int lineHeight) {
+  const std::string plain = MoStripCollapseLine(line);
+  const float normalPx = MoMeasureTextWidth(plain, lineHeight, FW_NORMAL);
+  const float boldPx = MoMeasureTextWidth(plain, lineHeight, FW_BOLD);
+  return normalPx > boldPx ? normalPx : boldPx;
+}
+void MoTriggerRedraw(void* wnd) {
+  using Fn = void(__thiscall*)(void*);
+  static Fn fn = nullptr;
+  static bool tried = false;
+  if (!tried) { tried = true; fn = reinterpret_cast<Fn>(VA(0x42359a, 5)); }
+  if (fn) fn(wnd);
+}
+void MoFitWindowToContent() {
+  void* wnd = g_idMouseoverWindow;
+  if (!wnd || !SsReadPtrAt(wnd, 0x144)) return;
+  int maxW = 0, maxH = 0;
+  { Guard guard; maxW = cfg.mouseoverMaxWidth; maxH = cfg.mouseoverMaxHeight; }
+  maxW = maxW > 0 ? maxW : g_moNativeMaxWidth;
+  maxH = maxH > 0 ? maxH : g_moNativeMaxHeight;
+  if (maxW <= 0 || maxH <= 0) return;
+  maxW = maxW < 80 ? 80 : maxW;
+  maxH = maxH < 40 ? 40 : maxH;
+  void* desc = SsReadPtrAt(wnd, 0x134);
+  const void* descFontPtr = desc ? SsReadPtrAt(desc, 0x5c) : SsReadPtrAt(wnd, 0x5c);
+  int lineHeight = IdFontHeightOf(descFontPtr);
+  if (lineHeight <= 0) {
+    void* mgr = IdWndManager();
+    void* fallbackFont = nullptr;
+    if (mgr) {
+      using Fn = void*(__thiscall*)(void*, int);
+      static Fn fn = nullptr;
+      static bool tried = false;
+      if (!tried) { tried = true; fn = reinterpret_cast<Fn>(VA(0x538eaa, 5)); }
+      if (fn) fallbackFont = fn(mgr, 3);
+    }
+    lineHeight = IdFontHeightOf(fallbackFont);
+  }
+  if (lineHeight <= 0) lineHeight = 14;
+  const auto lines = SsSplitText(IdCxTextAt(wnd, 0x144), "<BR>");
+  std::vector<float> lineWidths;
+  lineWidths.reserve(lines.size());
+  float longest = 0.0f;
+  for (const auto& line : lines) {
+    const float px = MoEstimateLineWidth(line, lineHeight);
+    lineWidths.push_back(px);
+    if (px > longest) longest = px;
+  }
+  if (SsReadPtrAt(wnd, 0x60)) {
+    const int titleHeight = IdFontHeightOf(SsReadPtrAt(wnd, 0x5c));
+    const float titlePx = MoEstimateLineWidth(IdCxTextAt(wnd, 0x60), titleHeight > 0 ? titleHeight : lineHeight);
+    if (titlePx > longest) longest = titlePx;
+  }
+  const int horizontalPadding = (int)(lineHeight * 0.4f);
+  const int widthSafety = [&] { const int v = (int)(lineHeight * 1.0f); return v < 18 ? 18 : v; }();
+  const int heightSafety = (int)(lineHeight * 0.15f);
+  const int naturalW = (int)longest + horizontalPadding + widthSafety;
+  const int finalW = [&] { const int v = maxW < naturalW ? maxW : naturalW; return v < 80 ? 80 : v; }();
+  const float availW = (float)(finalW - horizontalPadding > 1 ? finalW - horizontalPadding : 1);
+  int totalLines = 0;
+  for (const float px : lineWidths) {
+    const int wrapped = (int)std::ceil(px / availW);
+    totalLines += wrapped < 1 ? 1 : wrapped;
+  }
+  if (lines.empty()) totalLines = 1;
+  const int contentH = totalLines * lineHeight;
+  const int wantedH = contentH + 20 + heightSafety;
+  const int finalH = [&] { const int v = maxH < wantedH ? maxH : wantedH; return v < 40 ? 40 : v; }();
+  const int l = (int)IdDwordAt(wnd, 0x30);
+  const int t = (int)IdDwordAt(wnd, 0x34);
+  {
+    using Fn = char(__fastcall*)(void*, int, int, int, int, int);
+    static Fn fn = nullptr;
+    static bool tried = false;
+    if (!tried) { tried = true; fn = reinterpret_cast<Fn>(VA(0x573600, 5)); }
+    if (fn) fn(wnd, 0, l, t, l + finalW, t + finalH);
+  }
+  MoTriggerRedraw(wnd);
+}
+template <typename PopulateFn>
+void MoRunUpdate(int slotKey, int mouseX, int mouseY, PopulateFn populate) {
+  void* wnd = g_idMouseoverWindow;
+  if (!wnd) return;
+  if (!IdWndIsActivated(wnd)) IdWndActivate(wnd);
+  if (slotKey == g_moSlotIndex) {
+    MoRepositionWindow(mouseX, mouseY);
+    return;
+  }
+  void* def = IdItemWndGlobal();
+  IdSetItemWndGlobal(wnd);
+  populate();
+  MoTriggerRedraw(wnd);
+  void* icon = SsReadPtrAt(wnd, 0x13c);
+  if (icon) {
+    const BYTE zero = 0;
+    SsWriteMemAt(static_cast<BYTE*>(icon) + 0x50, &zero, 1);
+  }
+  MoHideTitlebarButtons();
+  IdSetItemWndGlobal(def);
+  MoFitWindowToContent();
+  MoRepositionWindow(mouseX, mouseY);
+  g_moSlotIndex = slotKey;
+}
+void MoShowItem(void* item, int slotIndex, int mouseX, int mouseY) {
+  if (!g_idMouseoverWindow || !MoEnabled()) return;
+  MoRunUpdate(slotIndex, mouseX, mouseY, [&] {
+    if (originalSetItem) originalSetItem(g_idMouseoverWindow, 0, item, true);
+    IdAddToCache(item);
+    IdUpdateSetItemText(g_idMouseoverWindow, item);
+  });
+}
+void MoShowSpell(int spellId, int mouseX, int mouseY, bool isBuff = false) {
+  if (!g_idMouseoverWindow || !MoEnabled()) return;
+  MoRunUpdate(spellId, mouseX, mouseY, [&] {
+    if (originalSetSpell) originalSetSpell(g_idMouseoverWindow, 0, spellId, true, 0);
+    IdUpdateSetSpellText(g_idMouseoverWindow, spellId, isBuff);
+  });
+}
+bool MoIsInspectSlot(void* wnd) {
+  void* inspect = ZealWindowPtr(0x63d680);
+  if (!inspect || !wnd) return false;
+  for (void* parent = SsReadPtrAt(wnd, 0x1c); parent; parent = SsReadPtrAt(parent, 0x1c))
+    if (parent == inspect) return true;
+  return false;
+}
+bool MoHasScrollableParent(void* wnd) {
+  for (void* parent = wnd ? SsReadPtrAt(wnd, 0x1c) : nullptr; parent; parent = SsReadPtrAt(parent, 0x1c))
+    if (IdDwordAt(parent, 0x58) & 0x01u) return true;
+  return false;
+}
+bool MoRouteWheel(void* wnd, int mouseX, int mouseY, int wheelDelta, int unknown) {
+  if (!g_idMouseoverWindow || g_moSlotIndex == -1) return false;
+  void* desc = SsReadPtrAt(g_idMouseoverWindow, 0x134);
+  if (!desc) return false;
+  void* mgr = IdWndManager();
+  const bool shift = mgr && IdByteAt(mgr, 0x55) != 0;
+  bool smart = false;
+  { Guard guard; smart = cfg.mouseoverSmartScroll; }
+  const bool inScrollable = MoHasScrollableParent(wnd);
+  if (shift || (smart && !inScrollable)) {
+    void* tbl = SsReadPtrAt(desc, 0);
+    void* fn = tbl ? SsReadPtrAt(tbl, 0x60) : nullptr;
+    if (fn) reinterpret_cast<int(__thiscall*)(void*, int, int, int, int)>(fn)(desc, mouseX, mouseY, wheelDelta, unknown);
+    return true;
+  }
+  if (inScrollable) MoHideWindow();
+  return false;
+}
+using MoOrigMouseMoveFn = int(__thiscall*)(void*, int, int, unsigned int);
+using MoOrigWheelFn = int(__thiscall*)(void*, int, int, int, int);
+int __fastcall MoInvSlotMouseMoveHook(void* wnd, int unused, int mouseX, int mouseY, unsigned int flags) {
+  (void)unused;
+  const bool enabled = MoEnabled() && !MoIsInspectSlot(wnd);
+  if (enabled && g_idMouseoverWindow) MoSuppressNative(true);
+  int result = 0;
+  if (g_moOrigInvSlotMouseMove)
+    result = reinterpret_cast<MoOrigMouseMoveFn>(g_moOrigInvSlotMouseMove)(wnd, mouseX, mouseY, flags);
+  if (!enabled) return result;
+  void* invSlot = SsReadPtrAt(wnd, 0x118);
+  void* item = invSlot ? SsReadPtrAt(invSlot, 0x10) : nullptr;
+  if (item) {
+    const int idx = (int)IdDwordAt(invSlot, 0xc);
+    MoShowItem(item, idx, mouseX, mouseY);
+  } else {
+    MoHideWindow();
+  }
+  return result;
+}
+int __fastcall MoInvSlotWheelHook(void* wnd, int unused, int mouseX, int mouseY, int wheelDelta, int unknown) {
+  (void)unused;
+  if (MoRouteWheel(wnd, mouseX, mouseY, wheelDelta, unknown)) return 1;
+  if (g_moOrigInvSlotWheelMove)
+    return reinterpret_cast<MoOrigWheelFn>(g_moOrigInvSlotWheelMove)(wnd, mouseX, mouseY, wheelDelta, unknown);
+  return 0;
+}
+int __fastcall MoGemMouseMoveHook(void* wnd, int unused, int mouseX, int mouseY, unsigned int flags) {
+  (void)unused;
+  const bool enabled = MoEnabled();
+  if (enabled && g_idMouseoverWindow) MoSuppressNative(true);
+  int result = 0;
+  if (g_moOrigGemMouseMove)
+    result = reinterpret_cast<MoOrigMouseMoveFn>(g_moOrigGemMouseMove)(wnd, mouseX, mouseY, flags);
+  if (!enabled) return result;
+  void* ci = SsCharInfo();
+  void* castWnd = ZealWindowPtr(0x63d648);
+  if (!ci || !castWnd) { MoHideWindow(); return result; }
+  for (int i = 0; i < 8; ++i) {
+    void* gem = SsReadPtrAt(castWnd, std::size_t(0x13c + i * 4));
+    if (gem == wnd) {
+      const int spellId = (int)IdShortAt(ci, std::size_t(0xb32 + i * 2));
+      if (spellId > 0 && spellId < 4000) MoShowSpell(spellId, mouseX, mouseY);
+      else MoHideWindow();
+      return result;
+    }
+  }
+  MoHideWindow();
+  return result;
+}
+int __fastcall MoGemWheelHook(void* wnd, int unused, int mouseX, int mouseY, int wheelDelta, int unknown) {
+  (void)unused;
+  if (MoRouteWheel(wnd, mouseX, mouseY, wheelDelta, unknown)) return 1;
+  if (g_moOrigGemWheelMove)
+    return reinterpret_cast<MoOrigWheelFn>(g_moOrigGemWheelMove)(wnd, mouseX, mouseY, wheelDelta, unknown);
+  return 0;
+}
+int __fastcall MoBuffBtnMouseMoveHook(void* wnd, int unused, int mouseX, int mouseY, unsigned int flags) {
+  (void)unused;
+  const bool enabled = MoEnabled();
+  if (enabled && g_idMouseoverWindow) MoSuppressNative(true);
+  int result = 0;
+  if (g_moOrigBuffBtnMouseMove)
+    result = reinterpret_cast<MoOrigMouseMoveFn>(g_moOrigBuffBtnMouseMove)(wnd, mouseX, mouseY, flags);
+  if (!enabled) return result;
+  void* parent = SsReadPtrAt(wnd, 0x1c);
+  void* buffWnd = ZealWindowPtr(0x63d638);
+  void* spellBook = ZealWindowPtr(0x63d64c);
+  if (buffWnd && parent && parent == buffWnd) {
+    void* ci = SsCharInfo();
+    if (!ci) { MoHideWindow(); return result; }
+    const int maxBuffs = ZealMaxBuffs(ci);
+    for (int i = 0; i < maxBuffs && i < 15; ++i) {
+      void* btn = SsReadPtrAt(buffWnd, std::size_t(0x17c + i * 4));
+      if (btn && btn == wnd) {
+        void* buff = IdGetBuff(ci, (WORD)i);
+        const int spellId = buff ? (int)IdWordAt(buff, 4) : 0;
+        if (spellId > 0 && spellId < 4000) MoShowSpell(spellId, mouseX, mouseY, true);
+        else MoHideWindow();
+        return result;
+      }
+    }
+    MoHideWindow();
+    return result;
+  }
+  if (!g_moSongWnd && parent && buffWnd && parent != buffWnd && parent != spellBook) {
+    if (SsReadPtrAt(parent, 0) && SsReadPtrAt(parent, 0) == SsReadPtrAt(buffWnd, 0)) g_moSongWnd = parent;
+  }
+  if (g_moSongWnd && parent && parent == g_moSongWnd) {
+    void* ci = SsCharInfo();
+    if (!ci) { MoHideWindow(); return result; }
+    int buttonIndex = -1;
+    for (int i = 0; i < 6 && i < 15; ++i) {
+      void* btn = SsReadPtrAt(g_moSongWnd, std::size_t(0x17c + i * 4));
+      if (btn && btn == wnd) { buttonIndex = i; break; }
+    }
+    if (buttonIndex == -1) { MoHideWindow(); return result; }
+    void* buff = IdGetBuff(ci, (WORD)(15 + buttonIndex));
+    const int spellId = buff ? (int)IdWordAt(buff, 4) : 0;
+    if (spellId > 0 && spellId < 4000) MoShowSpell(spellId, mouseX, mouseY, true);
+    else MoHideWindow();
+    return result;
+  }
+  if (spellBook && parent && parent == spellBook) {
+    void* spellBookWnd = ZealWindowPtr(0x63d64c);
+    void* ci = SsCharInfo();
+    if (!spellBookWnd || !ci) { MoHideWindow(); return result; }
+    auto it = g_moSpellBookIconMap.find(wnd);
+    if (it == g_moSpellBookIconMap.end()) { MoHideWindow(); return result; }
+    const DWORD bookIndex = IdDwordAt(spellBookWnd, 0x138);
+    if (bookIndex >= 32) { MoHideWindow(); return result; }
+    const DWORD actual = bookIndex * 8 + (DWORD)it->second;
+    if (actual >= 256) { MoHideWindow(); return result; }
+    const int spellId = (int)IdWordAt(ci, std::size_t(0x732 + actual * 2));
+    if (spellId > 0 && spellId < 4000) MoShowSpell(spellId, mouseX, mouseY);
+    else MoHideWindow();
+    return result;
+  }
+  return result;
+}
+int __fastcall MoBuffBtnWheelHook(void* wnd, int unused, int mouseX, int mouseY, int wheelDelta, int unknown) {
+  (void)unused;
+  if (MoRouteWheel(wnd, mouseX, mouseY, wheelDelta, unknown)) return 1;
+  if (g_moOrigBuffBtnWheelMove)
+    return reinterpret_cast<MoOrigWheelFn>(g_moOrigBuffBtnWheelMove)(wnd, mouseX, mouseY, wheelDelta, unknown);
+  return 0;
+}
+void MoProcessFrame() {
+  const bool active = g_idMouseoverWindow && IdWndIsActivated(g_idMouseoverWindow) && MoEnabled();
+  void* mgr = active ? IdWndManager() : nullptr;
+  void* hovered = mgr ? SsReadPtrAt(mgr, 0x3c) : nullptr;
+  if (!hovered) {
+    MoSuppressNative(false);
+    MoHideWindow();
+    return;
+  }
+  void* hovVtbl = SsReadPtrAt(hovered, 0);
+  void* hovMouseMove = hovVtbl ? SsReadPtrAt(hovVtbl, 0x5c) : nullptr;
+  const bool isInvSlot = hovMouseMove == reinterpret_cast<void*>(&MoInvSlotMouseMoveHook) && !MoIsInspectSlot(hovered);
+  const bool isSpellGem = g_moOrigGemMouseMove != nullptr &&
+                          hovMouseMove == reinterpret_cast<void*>(&MoGemMouseMoveHook);
+  void* parent = SsReadPtrAt(hovered, 0x1c);
+  void* buffWnd = ZealWindowPtr(0x63d638);
+  void* spellBook = ZealWindowPtr(0x63d64c);
+  const bool isBuffButton = parent && ((buffWnd && parent == buffWnd) || (g_moSongWnd && parent == g_moSongWnd));
+  const bool isSpellBookIcon = spellBook && parent && parent == spellBook &&
+                               g_moSpellBookIconMap.find(hovered) != g_moSpellBookIconMap.end();
+  const bool overValid = isInvSlot || isSpellGem || isSpellBookIcon || isBuffButton;
+  MoSuppressNative(overValid);
+  if (!overValid) MoHideWindow();
+}
+void MoPatchInstanceVtable(void* firstWnd, void* moveHook, void* wheelHook, void** origMove, void** origWheel,
+                           void** hookedOut) {
+  if (!firstWnd) return;
+  void* vtbl = SsReadPtrAt(firstWnd, 0);
+  if (!vtbl) return;
+  if (SsReadPtrAt(vtbl, 0x5c) == reinterpret_cast<void*>(moveHook)) return;
+  *origMove = SsReadPtrAt(vtbl, 0x5c);
+  *origWheel = SsReadPtrAt(vtbl, 0x60);
+  *hookedOut = vtbl;
+  SsWriteVTableSlot(vtbl, 0x5c, reinterpret_cast<void*>(moveHook));
+  SsWriteVTableSlot(vtbl, 0x60, reinterpret_cast<void*>(wheelHook));
+}
+void MoInitUiRest() {
+  g_moSongWnd = nullptr;
+  g_moSpellBookIconMap.clear();
+  if (MoEnabled() && g_idMouseoverWindow && !g_moAcquired) MoAcquireWindow(g_idMouseoverWindow);
+  void* buffWnd = ZealWindowPtr(0x63d638);
+  if (buffWnd) {
+    for (int i = 0; i < 15; ++i) {
+      void* btn = SsReadPtrAt(buffWnd, std::size_t(0x17c + i * 4));
+      if (btn) {
+        MoPatchInstanceVtable(btn, reinterpret_cast<void*>(&MoBuffBtnMouseMoveHook),
+                              reinterpret_cast<void*>(&MoBuffBtnWheelHook), &g_moOrigBuffBtnMouseMove,
+                              &g_moOrigBuffBtnWheelMove, &g_moBuffBtnVtbl);
+        break;
+      }
+    }
+  }
+  void* castWnd = ZealWindowPtr(0x63d648);
+  if (castWnd) {
+    for (int i = 0; i < 8; ++i) {
+      void* gem = SsReadPtrAt(castWnd, std::size_t(0x13c + i * 4));
+      if (gem) {
+        MoPatchInstanceVtable(gem, reinterpret_cast<void*>(&MoGemMouseMoveHook),
+                              reinterpret_cast<void*>(&MoGemWheelHook), &g_moOrigGemMouseMove,
+                              &g_moOrigGemWheelMove, &g_moGemVtbl);
+        break;
+      }
+    }
+  }
+  void* spellBook = ZealWindowPtr(0x63d64c);
+  if (spellBook) {
+    for (int i = 0; i < 16; ++i) {
+      void* btn = SsGetChildItem(spellBook, "SBW_Spell" + std::to_string(i));
+      if (btn) g_moSpellBookIconMap[btn] = i;
+    }
+  }
+  g_moVtablesPatched = true;
+}
+void MoCleanUi() {
+  MoReleaseWindow();
+  g_moGemVtbl = nullptr;
+  g_moBuffBtnVtbl = nullptr;
+  g_moOrigGemMouseMove = nullptr;
+  g_moOrigGemWheelMove = nullptr;
+  g_moOrigBuffBtnMouseMove = nullptr;
+  g_moOrigBuffBtnWheelMove = nullptr;
+  g_moSpellBookIconMap.clear();
+  g_moSongWnd = nullptr;
+  g_moVtablesPatched = false;
+}
+void MoTick() {
+  IdEnsureWindows();
+  if (!g_idWindowsReady) return;
+  if (MoEnabled() && !g_moAcquired && g_idMouseoverWindow) MoAcquireWindow(g_idMouseoverWindow);
+  if (!g_moVtablesPatched) MoInitUiRest();
+  MoProcessFrame();
+}
+void MoOnZone() { IdDestroyWindows(); }
+
+
 bool HandleHudCommand(std::string_view text, std::string &reply) {
   { // Arm the invalid-command filter for tell-shaped submissions (xtell or native tell errors).
     std::string_view sv=text;
@@ -13561,6 +15163,57 @@ bool HandleHudCommand(std::string_view text, std::string &reply) {
         SsPrint("Usage: /locktogglebagslot # (slot 1 to 8, 0 = off)");
       }
       { Guard guard; char buf[96]; std::snprintf(buf,sizeof(buf),"locktogglebagslot set to %d",cfg.lockToggleBagSlot); SsPrint(buf); }
+      return true;
+    }
+    if(cmd=="/mouseover"){
+      const auto args=rest(1);
+      const std::string low1=args.size()>=1?hud::LowerAscii(args[0]):"";
+      if(low1=="on"){ {Guard guard; cfg.mouseoverTooltips=true;} Save(); MoSetMouseoverEnabled(true); SsPrint("Mouseover tooltips: ON"); return true; }
+      if(low1=="off"){ {Guard guard; cfg.mouseoverTooltips=false;} Save(); MoSetMouseoverEnabled(false); SsPrint("Mouseover tooltips: OFF"); return true; }
+      if(low1=="width"||low1=="height"){
+        const bool isWidth=low1=="width";
+        if(args.size()>=2){
+          int v=0;
+          if(ParseIntArg(args[1],v)&&v>=0){
+            { Guard guard; if(isWidth)cfg.mouseoverMaxWidth=v; else cfg.mouseoverMaxHeight=v; }
+            Save();
+            if(v>0){ char b[96]; std::snprintf(b,sizeof(b),"Mouseover max %s set to %d.",isWidth?"width":"height",v); SsPrint(b); }
+            else { char b[128]; std::snprintf(b,sizeof(b),"Mouseover max %s reset to the default (%d).",isWidth?"width":"height",isWidth?g_moNativeMaxWidth:g_moNativeMaxHeight); SsPrint(b); }
+          } else {
+            SsPrint(std::string("Invalid value, usage: /mouseover ")+(isWidth?"width":"height")+" <pixels>");
+          }
+          return true;
+        }
+        int cur=0; {Guard guard; cur=isWidth?cfg.mouseoverMaxWidth:cfg.mouseoverMaxHeight;}
+        char b[128];
+        if(cur>0) std::snprintf(b,sizeof(b),"Mouseover max %s: %d",isWidth?"width":"height",cur);
+        else std::snprintf(b,sizeof(b),"Mouseover max %s: default (%d)",isWidth?"width":"height",isWidth?g_moNativeMaxWidth:g_moNativeMaxHeight);
+        SsPrint(b);
+        return true;
+      }
+      if(low1=="shiftscroll"){
+        if(args.size()>=2&&hud::LowerAscii(args[1])=="always"){ {Guard guard; cfg.mouseoverSmartScroll=false;} Save(); }
+        else if(args.size()>=2&&hud::LowerAscii(args[1])=="smart"){ {Guard guard; cfg.mouseoverSmartScroll=true;} Save(); }
+        else if(args.size()>=2){ SsPrint("Invalid value, usage: /mouseover shiftscroll always|smart"); return true; }
+        bool smart=false; {Guard guard; smart=cfg.mouseoverSmartScroll;}
+        SsPrint(std::string("Mouseover shiftscroll: ")+(smart?"smart":"always"));
+        return true;
+      }
+      SsPrint("Mouseover tooltips dynamically resize to fit their content, up to a max width/height.");
+      SsPrint("  /mouseover on|off - enables or disables mouseover tooltips.");
+      SsPrint("  /mouseover width|height - shows the current maximum width or height");
+      SsPrint("  /mouseover width <pixels> - sets the maximum width (0 to reset)");
+      SsPrint("  /mouseover height <pixels> - sets the maximum height (0 to reset)");
+      SsPrint("  /mouseover shiftscroll always|smart - Smart only needs shift + scroll wheel for windows that already have a scroll bar (e.g. merchant)");
+      return true;
+    }
+    if(cmd=="/spellid"){
+      const auto args=rest(1);
+      if(args.empty()){ {Guard guard; cfg.showSpellId=!cfg.showSpellId;} Save(); }
+      else if(args.size()==1&&(args[0]=="on"||args[0]=="off")){ {Guard guard; cfg.showSpellId=(args[0]=="on");} Save(); }
+      else { SsPrint("Usage: /spellid [on|off]"); return true; }
+      bool now=false; {Guard guard; now=cfg.showSpellId;}
+      SsPrint(std::string("Spell ID in spell info: ")+(now?"on":"off"));
       return true;
     }
     if(cmd=="/melody"||cmd=="/mel"||(root&&sub=="melody")){ MelodyHandleCommand(rest(cmd=="/melody"||cmd=="/mel"?1:2)); return true; }
