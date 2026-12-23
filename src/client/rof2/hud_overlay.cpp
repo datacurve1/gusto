@@ -113,6 +113,7 @@ extern void* g_idMouseoverWindow;
 BYTE IdByteAt(const void* p, std::size_t off); // fwd: defined with item-display block
 int IdIntAt(const void* p, std::size_t off);
 void IdInstallCrashFilter();
+void CdInitSnapshots(); // stale-trampoline guard for SetItem/SetSpell originals
 void MoTick();
 void MoOnZone();
 void MoSetMouseoverEnabled(bool);
@@ -8052,6 +8053,7 @@ bool InstallHudHooks(HMODULE module, const ValidatedClient &validation) {
     IdInstallVtableHooks(); // Zeal item_display alt-click routing + mouseover InvSlot vtable patches
     installRuntime(0x423640,10,reinterpret_cast<void*>(&IdSetItemHook),reinterpret_cast<void**>(&originalSetItem)); // Zeal item_display SetItem
     installRuntime(0x425957,9,reinterpret_cast<void*>(&IdSetSpellHook),reinterpret_cast<void**>(&originalSetSpell)); // Zeal item_display SetSpell
+    CdInitSnapshots(); // snapshot eqw trampoline bytes behind SetItem/SetSpell originals (stale-guard)
     installRuntime(0x4e81c6,9,reinterpret_cast<void*>(&IdInspectItemHook),reinterpret_cast<void**>(&originalMsgInspectItem)); // Zeal item_display inspect response
     installRuntime(0x4cb510,10,reinterpret_cast<void*>(&MelodyStopCastHook),reinterpret_cast<void**>(&originalStopCast)); // Zeal melody StopCast
     installRuntime(0x53d026,9,reinterpret_cast<void*>(&GetZoneInfoHook),reinterpret_cast<void**>(&originalGetZoneInfo));
@@ -14485,6 +14487,37 @@ void IdEnsureWindows() {
     MoInitUiRest();
   }
 }
+// Stale-trampoline guard: our detour trampolines for SetItem/SetSpell chain
+// into eqw trampolines in a heap pool that EQW rebuilds on zone-in. Calling
+// the stored original after a rebuild jumps into reused pool memory and
+// crashes (fault in heap, called from MoShowItem/MoShowSpell). Snapshot the
+// eqw trampoline's first bytes at install; validate before explicit calls.
+struct CdOrigSnap { void* tramp = nullptr; void* eqwTramp = nullptr; BYTE bytes[16] = {}; bool have = false; };
+CdOrigSnap g_snapSetItem, g_snapSetSpell;
+void CdSnapshotOne(CdOrigSnap& s, void* trampoline) {
+  s = {};
+  if (!trampoline) return;
+  s.tramp = trampoline;
+  BYTE hdr[5] = {};
+  SIZE_T got = 0;
+  if (!ReadProcessMemory(GetCurrentProcess(), trampoline, hdr, 5, &got) || got < 5) return;
+  if (hdr[0] != 0xE9) return; // direct stolen-prologue trampoline: no eqw chain, always safe
+  std::int32_t rel = 0;
+  std::memcpy(&rel, hdr + 1, 4);
+  s.eqwTramp = static_cast<BYTE*>(trampoline) + 5 + rel;
+  if (ReadProcessMemory(GetCurrentProcess(), s.eqwTramp, s.bytes, 16, &got) && got == 16) s.have = true;
+}
+void CdInitSnapshots() {
+  CdSnapshotOne(g_snapSetItem, reinterpret_cast<void*>(originalSetItem));
+  CdSnapshotOne(g_snapSetSpell, reinterpret_cast<void*>(originalSetSpell));
+}
+bool CdOrigStale(const CdOrigSnap& s) {
+  if (!s.have || !s.eqwTramp) return false;
+  BYTE cur[16] = {};
+  SIZE_T got = 0;
+  if (!ReadProcessMemory(GetCurrentProcess(), s.eqwTramp, cur, 16, &got) || got < 16) return true;
+  return std::memcmp(cur, s.bytes, 16) != 0;
+}
 void __fastcall IdSetItemHook(void* wnd, int unused, void* item, bool show) {
   if (originalSetItem) originalSetItem(wnd, unused, item, show);
   IdAddToCache(item);
@@ -14951,7 +14984,12 @@ void MoRunUpdate(int slotKey, int mouseX, int mouseY, PopulateFn populate) {
 void MoShowItem(void* item, int slotIndex, int mouseX, int mouseY) {
   if (!g_idMouseoverWindow || !MoEnabled()) return;
   MoRunUpdate(slotIndex, mouseX, mouseY, [&] {
-    if (originalSetItem) originalSetItem(g_idMouseoverWindow, 0, item, true);
+    if (CdOrigStale(g_snapSetItem)) {
+      char nm[64] = {};
+      if (item) Read(item, 0, nm);
+      nm[63] = 0;
+      IdCxSetAt(g_idMouseoverWindow, 0x144, std::string(nm) + "<BR>");
+    } else if (originalSetItem) originalSetItem(g_idMouseoverWindow, 0, item, true);
     IdAddToCache(item);
     IdUpdateSetItemText(g_idMouseoverWindow, item);
   });
@@ -14959,7 +14997,9 @@ void MoShowItem(void* item, int slotIndex, int mouseX, int mouseY) {
 void MoShowSpell(int spellId, int mouseX, int mouseY, bool isBuff = false) {
   if (!g_idMouseoverWindow || !MoEnabled()) return;
   MoRunUpdate(spellId, mouseX, mouseY, [&] {
-    if (originalSetSpell) originalSetSpell(g_idMouseoverWindow, 0, spellId, true, 0);
+    if (CdOrigStale(g_snapSetSpell)) {
+      if (void* sp = SsSpellById(spellId)) IdCxSetAt(g_idMouseoverWindow, 0x60, SsSpellName(sp));
+    } else if (originalSetSpell) originalSetSpell(g_idMouseoverWindow, 0, spellId, true, 0);
     IdUpdateSetSpellText(g_idMouseoverWindow, spellId, isBuff);
   });
 }
