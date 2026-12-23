@@ -142,6 +142,11 @@ void GvToggleGive(); void GvToggleLogTrade();
 void __fastcall EqRButtonUpHook(void*, int, int, int); // Zeal equip_item CInvSlot_HandleRButtonUp
 extern void(__fastcall* originalInvSlotRButtonUp)(void*, int, int, int);
 void* IdWndManager(); // fwd (defined with item-display block)
+void* SsGetChildItem(void* wnd, const std::string& name); // fwd (defined with item-display block)
+void __fastcall GrpSetClassColorHook(void*, int, int, DWORD); // Zeal ui_group CRaidWnd_SetClassColor
+extern void(__fastcall* originalRaidSetClassColor)(void*, int, int, DWORD);
+void GrpTick(); // Zeal ui_group InitUI defaults cache
+void GrpHandleColors(bool logError);
 void __fastcall IdSetItemHook(void*, int, void*, bool);
 void __fastcall IdSetSpellHook(void*, int, int, bool, int);
 void __cdecl IdInspectItemHook(void*);
@@ -290,6 +295,7 @@ struct Settings {
   int bandolierBagSlot=0; // Zeal BandolierBagSlot (0=off, 1-8 preferred swap bag)
   bool singleClickGive=false, singleClickLogTrade=false; // Zeal npc_give settings
   bool rightClickEquip=false, clickFromInventory=true, useAltForClicky=true; // Zeal equip_item settings
+  bool addGroupColors=false; // Zeal ui_group AddGroupColors
   bool castAutoStand=true,spellBookAutoStand=true,enhancedAutoRun=false,autoFollowEnable=false; float autoFollowDistance=15.f; // Zeal player_movement
   bool netstatVisible=true,tooltipAllContainers=false; int tooltipTimeout=500; // Zeal netstat/tooltip
   bool buffPanel=false; // Gusto custom buff panel (opt-in; native timers default)
@@ -650,7 +656,7 @@ void Save() {
   put(L"Scale", cfg.scale);
   put(L"Smoothing", cfg.smoothing);
   put(L"Fov", cfg.fov); put(L"SensX",cfg.sensX); put(L"SensY",cfg.sensY); put(L"Sens3X",cfg.sens3X); put(L"Sens3Y",cfg.sens3Y); put(L"OldSens",cfg.useOldSens); put(L"CamLock",cfg.camLock); put(L"SelfClickThru",cfg.selfClickThru); put(L"PlayerClickThru",cfg.playerClickThru); put(L"LeftClickCon",cfg.leftClickCon); put(L"DampenLev",cfg.dampenLev); put(L"ToggleOverheadView",cfg.toggleOverheadView); put(L"ToggleZealView",cfg.toggleZealView); put(L"ToggleFree1View",cfg.toggleFree1View); put(L"ToggleFree2View",cfg.toggleFree2View); put(L"PanDelay",cfg.panDelay); put(L"RecastTimers",cfg.recastTimers); put(L"RecastTimersLeftAlign",cfg.recastLeftAlign); put(L"BuffClickThru",cfg.buffClickThru); put(L"ZealInput",cfg.zealInput); put(L"BrownSkeletons",cfg.brownSkeletons); put(L"LootHideLooted",cfg.lootHideLooted); put(L"LootCtrlRightClick",cfg.lootCtrlRightClick); put(L"LootCompactLinkAll",cfg.lootCompactLinkAll); put(L"LootAltDelimiter",cfg.lootAltDelimiter); put(L"LootLastItem",cfg.lootLastItem); put(L"ProtectEnabled",cfg.protectEnabled); put(L"ProtectValue",cfg.protectValue); put(L"TellWindowsEnabled",cfg.tellWindowsEnabled); put(L"TellWindowsHistory",cfg.tellWindowsHistory); put(L"ShowHelm",cfg.showHelm); put(L"LockToggleBagSlot",cfg.lockToggleBagSlot); put(L"AltTransportCats",cfg.altTransportCats); put(L"CharSelectZone",cfg.charSelectZone); put(L"MouseoverTooltips",cfg.mouseoverTooltips); put(L"MouseoverMaxWidth",cfg.mouseoverMaxWidth); put(L"MouseoverMaxHeight",cfg.mouseoverMaxHeight); put(L"MouseoverSmartScroll",cfg.mouseoverSmartScroll); put(L"EnhancedSpellInfo",cfg.enhancedSpellInfo); put(L"ShowSpellId",cfg.showSpellId); put(L"CastAutoStand",cfg.castAutoStand); put(L"SpellBookAutoStand",cfg.spellBookAutoStand); put(L"EnhancedAutoRun",cfg.enhancedAutoRun);
-  put(L"AutoFollowEnable",cfg.autoFollowEnable); put(L"AutoFollowDistance",cfg.autoFollowDistance); put(L"NetstatVisibilityState",cfg.netstatVisible); put(L"AltAllContainers",cfg.tooltipAllContainers); put(L"TooltipTime",cfg.tooltipTimeout); put(L"BuffPanel",cfg.buffPanel); put(L"SpellFxDisableSprites",cfg.spellFxDisableSprites); put(L"SpellFxBardEffects",cfg.spellFxBardEffects); put(L"SpellFxClassic",cfg.spellFxClassic); put(L"SpellFxBuffEffects",cfg.spellFxBuffEffects); put(L"SpellFxHealingEffects",cfg.spellFxHealingEffects); put(L"BandolierBagSlot",cfg.bandolierBagSlot); put(L"SingleClickGive",cfg.singleClickGive); put(L"SingleClickLogTrade",cfg.singleClickLogTrade); put(L"RightClickToEquip",cfg.rightClickEquip); put(L"ClickFromInventory",cfg.clickFromInventory); put(L"UseAltForClicky",cfg.useAltForClicky);
+  put(L"AutoFollowEnable",cfg.autoFollowEnable); put(L"AutoFollowDistance",cfg.autoFollowDistance); put(L"NetstatVisibilityState",cfg.netstatVisible); put(L"AltAllContainers",cfg.tooltipAllContainers); put(L"TooltipTime",cfg.tooltipTimeout); put(L"BuffPanel",cfg.buffPanel); put(L"SpellFxDisableSprites",cfg.spellFxDisableSprites); put(L"SpellFxBardEffects",cfg.spellFxBardEffects); put(L"SpellFxClassic",cfg.spellFxClassic); put(L"SpellFxBuffEffects",cfg.spellFxBuffEffects); put(L"SpellFxHealingEffects",cfg.spellFxHealingEffects); put(L"BandolierBagSlot",cfg.bandolierBagSlot); put(L"SingleClickGive",cfg.singleClickGive); put(L"SingleClickLogTrade",cfg.singleClickLogTrade); put(L"RightClickToEquip",cfg.rightClickEquip); put(L"ClickFromInventory",cfg.clickFromInventory); put(L"UseAltForClicky",cfg.useAltForClicky); put(L"AddGroupColors",cfg.addGroupColors);
   put(L"MaxZoom", cfg.maxZoom);
   section.push_back(L'\0');
   if (!WritePrivateProfileSectionW(L"GustoHUD",section.c_str(),settingsPath.c_str()))
@@ -913,7 +919,7 @@ void Load() {
   cfg.enhancedAutoRun=get(L"EnhancedAutoRun",0)!=0; cfg.autoFollowEnable=get(L"AutoFollowEnable",0)!=0;
   cfg.autoFollowDistance=number(L"AutoFollowDistance",15.f,1,50); cfg.netstatVisible=get(L"NetstatVisibilityState",1)!=0; cfg.tooltipAllContainers=get(L"AltAllContainers",0)!=0;
   cfg.tooltipTimeout=std::clamp(get(L"TooltipTime",500),0,60000); cfg.buffPanel=get(L"BuffPanel",0)!=0;
-  cfg.spellFxDisableSprites=get(L"SpellFxDisableSprites",0)!=0; cfg.spellFxBardEffects=std::clamp(get(L"SpellFxBardEffects",0),0,3); cfg.spellFxClassic=get(L"SpellFxClassic",0)!=0; cfg.spellFxBuffEffects=std::clamp(get(L"SpellFxBuffEffects",-1),-1,1); cfg.spellFxHealingEffects=std::clamp(get(L"SpellFxHealingEffects",-1),-1,1); cfg.bandolierBagSlot=std::clamp(get(L"BandolierBagSlot",0),0,8); cfg.singleClickGive=get(L"SingleClickGive",0)!=0; cfg.singleClickLogTrade=get(L"SingleClickLogTrade",0)!=0; cfg.rightClickEquip=get(L"RightClickToEquip",0)!=0; cfg.clickFromInventory=get(L"ClickFromInventory",1)!=0; cfg.useAltForClicky=get(L"UseAltForClicky",1)!=0;
+  cfg.spellFxDisableSprites=get(L"SpellFxDisableSprites",0)!=0; cfg.spellFxBardEffects=std::clamp(get(L"SpellFxBardEffects",0),0,3); cfg.spellFxClassic=get(L"SpellFxClassic",0)!=0; cfg.spellFxBuffEffects=std::clamp(get(L"SpellFxBuffEffects",-1),-1,1); cfg.spellFxHealingEffects=std::clamp(get(L"SpellFxHealingEffects",-1),-1,1); cfg.bandolierBagSlot=std::clamp(get(L"BandolierBagSlot",0),0,8); cfg.singleClickGive=get(L"SingleClickGive",0)!=0; cfg.singleClickLogTrade=get(L"SingleClickLogTrade",0)!=0; cfg.rightClickEquip=get(L"RightClickToEquip",0)!=0; cfg.clickFromInventory=get(L"ClickFromInventory",1)!=0; cfg.useAltForClicky=get(L"UseAltForClicky",1)!=0; cfg.addGroupColors=get(L"AddGroupColors",0)!=0;
 }
 void UpdateZoom() {
   // Quarm/Zeal has no RoF2 max-zoom constant to patch: Zeal clamps zoom
@@ -2049,6 +2055,7 @@ void Action(int a) {
   case 353: { Guard guard; cfg.rightClickEquip=!cfg.rightClickEquip; } break;
   case 354: { Guard guard; cfg.clickFromInventory=!cfg.clickFromInventory; } break;
   case 355: { Guard guard; cfg.useAltForClicky=!cfg.useAltForClicky; } break;
+  case 356: { Guard guard; cfg.addGroupColors=!cfg.addGroupColors; } GrpHandleColors(false); break;
   case 229: cfg.mainChatFiltersOff=!cfg.mainChatFiltersOff; break; // per-tab suppression in ChatHook
   case 230: cfg.crosstalk=!cfg.crosstalk; if(!cfg.crosstalk){CrosstalkStop();g_xtWorkerActive=false;g_xtWorkerKey.clear();} break;
   case 41: cfg.healing=!cfg.healing; break;
@@ -4096,6 +4103,7 @@ void DrawMenu(const D3DVIEWPORT8 &view) {
     row("Right-click bag item to equip",cfg.rightClickEquip,353);
     row("Right-click clicky from inventory",cfg.clickFromInventory,354);
     row("Alt+right-click for clickies",cfg.useAltForClicky,355);
+    row("Group window class colors",cfg.addGroupColors,356);
   }
 }
 
@@ -6562,6 +6570,7 @@ int __cdecl ProcessMouseAndGetKeyHook(){
   AfTick(); // Zeal autofire.cpp MainLoop
   BdTick(); // Zeal bandolier.cpp swap-step tick
   GvTick(); // Zeal npc_give.cpp tick
+  GrpTick(); // Zeal ui_group InitUI defaults cache (zone change)
   return result;
 }
 using ProcMouseFn=void(__fastcall*)(void*,void*,int);
@@ -7017,7 +7026,7 @@ std::vector<std::string> ZealCommandMatches(const std::string& prefix){
       if(!name.empty()&&ZealStartsWithCi(name,prefix)&&(localized.empty()||name!=localized))result.push_back(name);
     }
   }
-  static const char* kGustoCommands[]={"/gusto","/assistbar","/raidbars","/targetring","/timestamp","/triggers","/abbreviatedchat","/classchatcolors","/ct","/tag","/pipe","/pipedelay","/pipeverbose","/pipespells","/pipeconsider","/camera","/map","/minimap","/fcd","/drag","/sit","/autoaaswitch","/buffpos","/helptarget","/resetexp","/targetprevious","/tellconsent","/replyconsent","/consentclerics","/consentmonks","/consentrogues","/melody","/mel","/stopsong","/ctjoin","/spelleffects","/spellfx","/autofire","/af","/bandolier","/band","/bd","/singleclick"};
+  static const char* kGustoCommands[]={"/gusto","/assistbar","/raidbars","/targetring","/timestamp","/triggers","/abbreviatedchat","/classchatcolors","/ct","/tag","/pipe","/pipedelay","/pipeverbose","/pipespells","/pipeconsider","/camera","/map","/minimap","/fcd","/drag","/sit","/autoaaswitch","/buffpos","/helptarget","/resetexp","/targetprevious","/tellconsent","/replyconsent","/consentclerics","/consentmonks","/consentrogues","/melody","/mel","/stopsong","/ctjoin","/spelleffects","/spellfx","/autofire","/af","/bandolier","/band","/bd","/singleclick","/sortgroup","/sg"};
   for(const char* c:kGustoCommands)
     if(ZealStartsWithCi(c,prefix)&&std::find(result.begin(),result.end(),c)==result.end())result.push_back(c);
   return result;
@@ -8117,6 +8126,7 @@ bool InstallHudHooks(HMODULE module, const ValidatedClient &validation) {
     installRuntime(0x530fd3,16,reinterpret_cast<void*>(&GvMoveMoneyHook),reinterpret_cast<void**>(&originalMoveMoney)); // Zeal npc_give CEverquestMoveMoney (len16 excludes rel32 je)
     installRuntime(0x422b1c,16,reinterpret_cast<void*>(&GvMoveItemHook),reinterpret_cast<void**>(&originalInvSlotMoveItem)); // Zeal npc_give CInvSlotMgrMoveItem (len16)
     installRuntime(0x422804,12,reinterpret_cast<void*>(&EqRButtonUpHook),reinterpret_cast<void**>(&originalInvSlotRButtonUp)); // Zeal equip_item CInvSlot_HandleRButtonUp (len12 excludes rel32 jne)
+    installRuntime(0x431af5,7,reinterpret_cast<void*>(&GrpSetClassColorHook),reinterpret_cast<void**>(&originalRaidSetClassColor)); // Zeal ui_group CRaidWnd_SetClassColor (len7 excludes rel8 je)
     installRuntime(0x53d026,9,reinterpret_cast<void*>(&GetZoneInfoHook),reinterpret_cast<void**>(&originalGetZoneInfo));
     installRuntime(0x528e16,9,reinterpret_cast<void*>(&ProcessDeathHook),reinterpret_cast<void**>(&originalProcessDeath));
     installRuntime(0x4c0dab,9,reinterpret_cast<void*>(&CanIBreatheHook),reinterpret_cast<void**>(&originalCanIBreathe));
@@ -15148,6 +15158,138 @@ void __fastcall EqRButtonUpHook(void* invSlot, int unused, int x, int y) {
   if (originalInvSlotRButtonUp) originalInvSlotRButtonUp(invSlot, unused, x, y);
 }
 
+// ---- Zeal ui_group.cpp port (group sort/swap + window class colors) ----
+// GroupInfo direct object at 0x7912B0: Names[i] char[64] at +5+i*64,
+// EntityList[i] ptr at +0x148+i*4 (GAME_NUM_GROUP_MEMBERS = 5).
+void(__fastcall* originalRaidSetClassColor)(void*, int, int, DWORD) = nullptr;
+DWORD g_grpDefaultColors[5] = {0xfff0f0f0u, 0xfff0f0f0u, 0xfff0f0f0u, 0xfff0f0f0u, 0xfff0f0f0u};
+bool GrpAddGroupColors() {
+  bool v = false;
+  { Guard guard; v = cfg.addGroupColors; }
+  return v;
+}
+void* GrpGroupInfo() {
+  const auto a = VA(0x7912b0, 1);
+  return a ? reinterpret_cast<void*>(a) : nullptr;
+}
+DWORD GrpRaidClassColor(BYTE classId) {
+  const DWORD kDefaultWhite = 0xffffffffu;
+  void* raid = ZealWindowPtr(0x63d618); // Windows->Raid
+  if (!raid || !IdDwordAt(raid, 0x104)) return kDefaultWhite; // SidlPiece
+  static const int kLut[16] = {0, 13, 2, 8, 9, 11, 3, 6, 0, 10, 12, 7, 14, 5, 4, 1};
+  if (classId < 1 || classId > 15) return kDefaultWhite;
+  return IdDwordAt(raid, std::size_t(0x170 + kLut[classId] * 4)); // RaidWnd::ClassColors
+}
+bool GrpUpdateWindowColors(bool useRaidColors, bool storeDefaults = false) {
+  void* groupWnd = ZealWindowPtr(0x63d608); // Windows->Group
+  void* gi = GrpGroupInfo();
+  if (!groupWnd || !gi) return !GvIsNewUi(); // old UI: nothing to do (success)
+  for (int i = 0; i < 5; ++i) {
+    void* gauge = SsGetChildItem(groupWnd, "Gauge" + std::to_string(i + 1));
+    if (!gauge) return false;
+    if (storeDefaults) g_grpDefaultColors[i] = IdDwordAt(gauge, 0x68); // CXWnd::TextColor
+    DWORD textColor = g_grpDefaultColors[i];
+    if (useRaidColors) {
+      char first = 0;
+      Read(static_cast<BYTE*>(gi) + 5 + i * 64, 0, first);
+      if (first && InGame()) {
+        void* member = nullptr;
+        Read(gi, std::size_t(0x148 + i * 4), member);
+        if (member) textColor = GrpRaidClassColor(IdByteAt(member, 0xa9)); // Entity::Class
+      }
+    }
+    SsWriteMemAt(static_cast<BYTE*>(gauge) + 0x68, &textColor, 4);
+  }
+  return true;
+}
+void GrpHandleColors(bool logError) {
+  const bool on = GrpAddGroupColors();
+  const bool ok = GrpUpdateWindowColors(on);
+  if (!ok && logError && on)
+    InjectLocalChatLine("Error: Failed to update group window colors", 273);
+}
+void HudGroupPacket(unsigned opcode) {
+  // Zeal ui_group WorldMessagePost callback (non-consuming).
+  if (opcode == 0x2026 || opcode == 0x4036) GrpHandleColors(false); // GroupUpdate, PlayerProfile
+  if (opcode == 0x415f && GrpAddGroupColors()) GrpHandleColors(false); // ZoneSpawns
+}
+void __fastcall GrpSetClassColorHook(void* raidWnd, int unused, int index, DWORD argb) {
+  if (originalRaidSetClassColor) originalRaidSetClassColor(raidWnd, unused, index, argb);
+  if (GrpAddGroupColors()) GrpUpdateWindowColors(true);
+}
+std::string GrpReadName(void* gi, int i) {
+  char buf[65] = {};
+  Read(static_cast<BYTE*>(gi) + 5 + i * 64, 0, buf);
+  buf[64] = 0;
+  return buf;
+}
+void GrpSwap(int i1, int i2) {
+  void* gi = GrpGroupInfo();
+  if (!gi) return;
+  if (i1 < 5 && i2 < 5 && i1 >= 0 && i2 >= 0) {
+    const std::string n1 = GrpReadName(gi, i1);
+    const std::string n2 = GrpReadName(gi, i2);
+    void* e1 = nullptr;
+    void* e2 = nullptr;
+    Read(gi, std::size_t(0x148 + i1 * 4), e1);
+    Read(gi, std::size_t(0x148 + i2 * 4), e2);
+    SsWriteMemAt(static_cast<BYTE*>(gi) + 5 + i1 * 64, n2.c_str(), n2.size() + 1);
+    SsWriteMemAt(static_cast<BYTE*>(gi) + 5 + i2 * 64, n1.c_str(), n1.size() + 1);
+    SsWriteMemAt(static_cast<BYTE*>(gi) + 0x148 + i1 * 4, &e2, 4);
+    SsWriteMemAt(static_cast<BYTE*>(gi) + 0x148 + i2 * 4, &e1, 4);
+  } else {
+    InjectLocalChatLine(("Error moving group members: " + std::to_string(i1) + " to " +
+                         std::to_string(i2)).c_str(),
+                        273);
+  }
+  GrpHandleColors(true);
+}
+void GrpSort() {
+  void* gi = GrpGroupInfo();
+  if (!gi) return;
+  struct Member { std::string name; void* ent; };
+  std::vector<Member> v;
+  for (int i = 0; i < 5; ++i) {
+    void* e = nullptr;
+    Read(gi, std::size_t(0x148 + i * 4), e);
+    v.push_back({GrpReadName(gi, i), e});
+  }
+  std::sort(v.begin(), v.end(), [](const Member& a, const Member& b) {
+    if (a.name.empty() && !b.name.empty()) return false;
+    if (!a.name.empty() && b.name.empty()) return true;
+    std::string la = hud::LowerAscii(a.name);
+    std::string lb = hud::LowerAscii(b.name);
+    return la < lb;
+  });
+  const BYTE zeros[320] = {};
+  SsWriteMemAt(static_cast<BYTE*>(gi) + 0x148, zeros, 20); // EntityList[5]
+  SsWriteMemAt(static_cast<BYTE*>(gi) + 5, zeros, 320);    // Names[5][64]
+  for (int i = 0; i < 5; ++i) {
+    SsWriteMemAt(static_cast<BYTE*>(gi) + 5 + i * 64, v[i].name.c_str(), v[i].name.size());
+    SsWriteMemAt(static_cast<BYTE*>(gi) + 0x148 + i * 4, &v[i].ent, 4);
+  }
+  GrpHandleColors(true);
+}
+void GrpTick() {
+  static void* lastSelf = nullptr;
+  void* self = SsSelfEnt();
+  if (self != lastSelf) { // Zeal InitUI: cache default gauge colors
+    lastSelf = self;
+    if (self) GrpUpdateWindowColors(GrpAddGroupColors(), true);
+  }
+}
+bool GrpHandleCommand(const std::vector<std::string>& args) {
+  // args = tokens after /sortgroup (or /sg)
+  int i1 = 0, i2 = 0;
+  if (args.size() >= 2 && ParseIntArg(args[0], i1) && ParseIntArg(args[1], i2) && i1 > 0 && i1 <= 6 &&
+      i2 > 0 && i2 <= 6)
+    GrpSwap(i1 - 1, i2 - 1);
+  else
+    GrpSort();
+  return true;
+}
+
+
 
 
 
@@ -17253,6 +17395,10 @@ bool HandleHudCommand(std::string_view text, std::string &reply) {
       auto args=rest(cmd=="/spelleffects"||cmd=="/spellfx"?1:2);
       for(auto& a:args)a=hud::LowerAscii(a);
       SeHandleCommand(args);
+      return true;
+    }
+    if(cmd=="/sortgroup"||cmd=="/sg"||(root&&(sub=="sortgroup"||sub=="sg"))){
+      GrpHandleCommand(rest(cmd=="/sortgroup"||cmd=="/sg"?1:2));
       return true;
     }
     if(cmd=="/singleclick"||(root&&sub=="singleclick")){

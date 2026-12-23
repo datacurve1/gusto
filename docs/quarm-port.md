@@ -88,7 +88,10 @@ logging via QtyPickupItem/MoveMoney/MoveItem detours), right-click
 equip/clicky (`equip_item.cpp`: CInvSlot_HandleRButtonUp detour,
 RightClickToEquip bag-swap with Shift/Ctrl destination selection,
 ClickFromInventory + UseAltForClicky via the melody clicky path).
-Rendering layers:
+group window (`ui_group.cpp`: `/sortgroup`/`/sg` alpha sort + member
+swap, optional raid-class gauge colors via GroupUpdate/PlayerProfile/
+ZoneSpawns packets and the CRaidWnd_SetClassColor detour). Rendering
+layers:
 Gusto Chat/menu draw in the BeginScene world pass clipped (CPU
 triangle clip) by visible native window rects so native windows
 occlude them like Main Chat; overhead bars, chat bubbles, tag text
