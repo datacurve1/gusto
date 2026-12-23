@@ -8265,18 +8265,12 @@ void DrainCrosstalk() {
           if (isAliveReply) {
             xtellProbeDeadlines.erase(XtellProbeKey(srv, name));
             xtellProbeDisplay.erase(XtellProbeKey(srv, name));
-            const std::string disp = CrosstalkServerAlias(srv).empty() ? name : CrosstalkServerAlias(srv) + ":" + name;
-            PushAdvChatLine(HudTimestampedText(("%%" + disp + " is alive").c_str()),
-                            AdvEmote, AdvPlayerChatColor(290), "%%" + disp);
           } else {
             const bool fromSelf = CrosstalkNormSrv(srv) == CrosstalkNormSrv(ownSrv) &&
                                   hud::LowerAscii(name) == hud::LowerAscii(ownName);
             if (!fromSelf) {
               CrosstalkSendLine("XT1 MSG " + (ownSrv.empty() ? std::string("-") : CrosstalkToken(ownSrv)) +
                                 " " + CrosstalkToken(ownName) + " %%" + CrosstalkToken(srv) + ":" + CrosstalkToken(name) + " is alive");
-              const std::string ownDisp = CrosstalkServerAlias(ownSrv).empty() ? ownName : CrosstalkServerAlias(ownSrv) + ":" + ownName;
-              PushAdvChatLine(HudTimestampedText(("%%" + ownDisp + " is alive").c_str()),
-                              AdvEmote, AdvPlayerChatColor(290), "%%" + ownDisp);
             }
           }
         }
@@ -8337,8 +8331,8 @@ void DrainCrosstalk() {
       if (dit != xtellProbeDisplay.end()) xtellProbeDisplay.erase(dit);
       it = xtellProbeDeadlines.erase(it);
       if (!disp.empty())
-        PushAdvChatLine(HudTimestampedText(("%%" + disp + " appears to be offline").c_str()),
-                        AdvEmote, AdvPlayerChatColor(290), "%%" + disp);
+        PushAdvChatLine(HudTimestampedText((disp + " appears to be offline").c_str()),
+                        AdvEmote, AdvPlayerChatColor(290), disp);
     }
   }
 }
