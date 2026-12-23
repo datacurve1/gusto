@@ -9025,8 +9025,17 @@ void DrawAdvChatWindow(const D3DVIEWPORT8& view) {
     canvas.Rect(x + w - 1, y, 1, h, applyOp(0xff3a3f45u));
   } else if (advUiReady) {
     const AdvUiTex* bg = LoadAdvUiTexture(advBgDarkFile);
-    framed = bg && AdvDrawTexRectI(bg, x, y, w, h, applyOp(0xffffffffu), 0, 0, 1, 1); // 100% opacity = fully opaque
-    if (framed) AdvDrawBorder(advBorderDef, x, y, w, h, applyOp(0xffffffffu));
+    if (bg && bg->tex && bg->w && bg->h) {
+      // Tile the rock background at natural size like native windows (no stretch).
+      framed = true;
+      for (float ty2 = y; ty2 < y + h; ty2 += float(bg->h))
+        for (float tx2 = x; tx2 < x + w; tx2 += float(bg->w)) {
+          const float tw = std::min(float(bg->w), x + w - tx2);
+          const float th = std::min(float(bg->h), y + h - ty2);
+          AdvDrawTexRectI(bg, tx2, ty2, tw, th, 0xffffffffu, 0, 0, tw / float(bg->w), th / float(bg->h));
+        }
+      AdvDrawBorder(advBorderDef, x, y, w, h, 0xffffffffu);
+    }
   }
   if (!framed) {
     canvas.Rect(x, y, w, h, applyOp(0xff0e1117u)); // opaque Panel RGB at 100% (global Panel const is translucent)
@@ -9044,14 +9053,14 @@ void DrawAdvChatWindow(const D3DVIEWPORT8& view) {
   const float capRX = x + w - 2 - capRw;
   advCloseRect = {capRX - btnS - 2, btnY, btnS, btnS, 301};
   advMinRect = {capLX + capLw + 2, btnY, btnS, btnS, 303};
-  advClearRect = {advCloseRect.x - 24 * s, btnY + 12 * s, 20 * s, btnS, 302};
+  advClearRect = {}; // assigned after the chip row below
   if (advUiReady && !cfg.advChatCharcoal) { // dark mode: no gold banner/UI buttons, flat fallback below
     // Gold title banner: points at the extreme ends, buttons just inside them (like Main Chat).
     // Caps drawn as full cells (default half-texel inset only): their sprite alpha
     // fades to ~0 at cell edges, which layers out past the point like native windows.
-    AdvDrawPiece(advTitleL, capLX, y + 2, capLw, titlePieceH, applyOp(0xffffffffu));
-    AdvDrawPiece(advTitleR, capRX, y + 2, capRw, titlePieceH, applyOp(0xffffffffu));
-    AdvDrawPiece(advTitleM, capLX + capLw, y + 2, std::max(0.f, capRX - (capLX + capLw)), titlePieceH, applyOp(0xffffffffu));
+    AdvDrawPiece(advTitleL, capLX, y + 2, capLw, titlePieceH, 0xffffffffu);
+    AdvDrawPiece(advTitleR, capRX, y + 2, capRw, titlePieceH, 0xffffffffu);
+    AdvDrawPiece(advTitleM, capLX + capLw, y + 2, std::max(0.f, capRX - (capLX + capLw)), titlePieceH, 0xffffffffu);
     const bool closeHover = Inside(float(mouse.x), float(mouse.y), advCloseRect);
     const bool minHover = Inside(float(mouse.x), float(mouse.y), advMinRect);
     AdvDrawPiece(closeHover ? advCloseF : advCloseN, advCloseRect.x, advCloseRect.y, btnS, btnS);
@@ -9068,12 +9077,11 @@ void DrawAdvChatWindow(const D3DVIEWPORT8& view) {
     const float labelW = canvas.Width(advTitle, 0, s);
     const float freeL = capLX + capLw, freeR = capRX;
     const float labelY = y + 2 + std::max(0.f, (titlePieceH - fontH) * 0.5f); // seated on the banner band
-    canvas.Text(freeL + std::max(0.f, (freeR - freeL - labelW) * 0.5f), labelY, advTitle, 0xffc7d3e0u, 0, s, false, false);
+    canvas.Text(freeL + std::max(0.f, (freeR - freeL - labelW) * 0.5f), labelY, advTitle,
+                (advUiReady && !cfg.advChatCharcoal) ? 0xffffffffu : 0xffc7d3e0u, 0, s, false, false);
   }
-  canvas.Text(advClearRect.x + 2 * s, advClearRect.y + 2 * s, "Clr", 0xff8a94a6u, 0, s, false, false);
   buttons.push_back(advCloseRect);
   buttons.push_back(advMinRect);
-  buttons.push_back(advClearRect);
   if (advChatCollapsed) {
     advInputRect = {}; advResizeRect = {};
     return;
@@ -9091,7 +9099,7 @@ void DrawAdvChatWindow(const D3DVIEWPORT8& view) {
     if (chipX + cw > x + w - 4 && chipX > x + 8 * s) advChipNewRow();
     const bool on = (cfg.advChatFilters >> c) & 1u;
     if (rockTex && rockTex->tex && !cfg.advChatCharcoal)
-      AdvDrawTexRectI(rockTex, chipX, chipRowY, cw, chipH, applyOp(on ? 0xffffffffu : 0xff5a6575u), 0, 0, 1, 1);
+      AdvDrawTexRectI(rockTex, chipX, chipRowY, cw, chipH, on ? 0xffffffffu : 0xff5a6575u, 0, 0, 1, 1);
     else
       canvas.Rect(chipX, chipRowY, cw, chipH, applyOp(cfg.advChatCharcoal ? (on ? 0xff2e3237u : 0xff1e2124u) : (on ? 0xff46586bu : 0xff161e28u)));
     canvas.Rect(chipX, chipRowY, cw, 1, on ? 0xff9fb4c9u : 0xff3d4a59u);
@@ -9126,6 +9134,9 @@ void DrawAdvChatWindow(const D3DVIEWPORT8& view) {
     canvas.Rect(ex, chipY + chipH - 1, cw3, 1, 0xff3d4a59u);
     canvas.Text(ex + 6 * s, chipRowY + 3 * s, "Emotes", advEmoteOpen ? 0xffffffffu : 0xff8a94a6u, 0, s, false, false);
     buttons.push_back({ex, chipRowY, cw3, chipH, 327});
+    advClearRect = {chipX + cw3 + 6 * s, chipRowY, 20 * s, btnS, 302};
+    canvas.Text(advClearRect.x + 2 * s, advClearRect.y + 3 * s, "Clr", 0xff8a94a6u, 0, s, false, false);
+    buttons.push_back(advClearRect);
   }
   // Inner output/input boxes from EQUI_ChatWindow offsets (chips row sits
   // between output and input in this adaptation).
@@ -9136,7 +9147,7 @@ void DrawAdvChatWindow(const D3DVIEWPORT8& view) {
   const float outW = std::max(40.f, w - float(advOutLeft) - float(advOutRight) - 4);
   const float outBottom = inputY - 6 * s;
   const float outH = std::max(20.f, outBottom - outY);
-  if (advUiReady && !cfg.advChatCharcoal) AdvDrawBorder(advBorderInner, outX, outY, outW, outH, applyOp(0xffffffffu));
+  if (advUiReady && !cfg.advChatCharcoal) AdvDrawBorder(advBorderInner, outX, outY, outW, outH, 0xffffffffu);
   else {
     canvas.Rect(outX, outY, outW, 1, applyOp(0xff3d4a59u));
     canvas.Rect(outX, outY + outH - 1, outW, 1, applyOp(0xff3d4a59u));
@@ -9433,7 +9444,7 @@ void DrawAdvChatWindow(const D3DVIEWPORT8& view) {
   advInputRect = {inX, inputY, inW, inH, 0};
   // Input box fill stays transparent like CW_ChatInput (Style_Transparent).
   // Input fill transparent (CW_ChatInput Style_Transparent).
-  if (advUiReady && !cfg.advChatCharcoal) AdvDrawBorder(advBorderInner, inX, inputY, inW, inH, applyOp(0xffffffffu));
+  if (advUiReady && !cfg.advChatCharcoal) AdvDrawBorder(advBorderInner, inX, inputY, inW, inH, 0xffffffffu);
   else {
     canvas.Rect(inX, inputY, inW, 1, applyOp(0xff3d4a59u));
     canvas.Rect(inX, inputY + inH - 1, inW, 1, applyOp(0xff3d4a59u));
