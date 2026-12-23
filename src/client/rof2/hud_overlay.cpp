@@ -1601,7 +1601,11 @@ std::vector<HudOccRect> HudNativeOccluderRects() {
     int l = 0, tt = 0, r = 0, b = 0;
     Read(wnd, 0x30, l); Read(wnd, 0x34, tt); Read(wnd, 0x38, r); Read(wnd, 0x3c, b);
     if (r <= l || b <= tt) return;
-    out.push_back({(float)l, (float)tt, (float)r, (float)b});
+    if (l < -10000 || tt < -10000 || r > 10000 || b > 10000) return; // stale/garbage rect guard
+    // Expand past the frame/shadow the client draws outside Location so
+    // translucent window borders cannot punch through the chat beneath.
+    constexpr float kMargin = 10.f;
+    out.push_back({(float)l - kMargin, (float)tt - kMargin, (float)r + kMargin, (float)b + kMargin});
   };
   for (std::uintptr_t va = 0x63d5d4; va <= 0x63d6b0; va += 4) consider(ZealWindowPtr(va));
   if (void* mgr = ZealWindowPtr(0x63d6b8))
@@ -1612,6 +1616,28 @@ std::vector<HudOccRect> HudNativeOccluderRects() {
     }
   for (void* w : g_idPoolWindows) consider(w);
   consider(g_idMouseoverWindow);
+  // Native chat windows (incl. Main Chat) occlude the lowered chat layer.
+  if (void* cmgr = ZealWindowPtr(0x63d5d0)) {
+    unsigned maxChat = 0;
+    Read(cmgr, 0x80, maxChat);
+    if (maxChat > 32) maxChat = 32;
+    for (unsigned i = 0; i < maxChat; ++i) {
+      void* cw = nullptr;
+      Read(cmgr, std::size_t(i * 4), cw);
+      consider(cw);
+    }
+  }
+  // Context menus ( transient native popups ).
+  if (void* mmgr = ZealWindowPtr(0x63d5cc)) {
+    unsigned count = 0;
+    Read(mmgr, 0x1128, count);
+    if (count > 400) count = 400;
+    for (unsigned i = 0; i < count; ++i) {
+      void* mw = nullptr;
+      Read(mmgr, std::size_t(0x128 + i * 4), mw);
+      consider(mw);
+    }
+  }
   return out;
 }
 bool HudPointInOccluders(float x, float y) {
