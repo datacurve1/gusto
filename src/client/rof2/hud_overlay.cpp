@@ -24,6 +24,7 @@
 #include <algorithm>
 #include <array>
 #include <random>
+#include <deque>
 #include <list>
 #include <atomic>
 #include <charconv>
@@ -164,6 +165,13 @@ int __fastcall MusSetHook(void*, int, int, int, int, int, int, int, int, int, in
 extern int(__fastcall* originalMusicPlay)(void*, int, int, int);
 extern int(__fastcall* originalMusicSet)(void*, int, int, int, int, int, int, int, int, int, int);
 void MusFixupPlayTrampoline();
+void RdTick(); // Zeal raid.cpp queued moves tick
+void __fastcall RdSetLootTypeHook(void*, int, int);
+extern void(__fastcall* originalRaidSetLootType)(void*, int, int);
+void __fastcall PcPercentConvertHook(void*, int, char*, int); // Zeal chat DoPercentConvert
+extern void(__fastcall* originalPercentConvert)(void*, int, char*, int);
+bool AiTryAutoInvite(const char* text, int chatColor, std::string& replaced); // Zeal chat auto-raid-invite
+void CcApplyByte(); // Zeal chat set_classes threshold byte
 void __fastcall IdSetItemHook(void*, int, void*, bool);
 void __fastcall IdSetSpellHook(void*, int, int, bool, int);
 void __cdecl IdInspectItemHook(void*);
@@ -315,6 +323,7 @@ struct Settings {
   bool addGroupColors=false; // Zeal ui_group AddGroupColors
   bool hideFakeSlots=false; // Zeal ui_hide_fake_slots HideFakeSlots
   bool classicMusic=false; // Zeal music ClassicMusic
+  bool classicClasses=false; // Zeal chat ClassicClasses (class title level threshold)
   bool castAutoStand=true,spellBookAutoStand=true,enhancedAutoRun=false,autoFollowEnable=false; float autoFollowDistance=15.f; // Zeal player_movement
   bool netstatVisible=true,tooltipAllContainers=false; int tooltipTimeout=500; // Zeal netstat/tooltip
   bool buffPanel=false; // Gusto custom buff panel (opt-in; native timers default)
@@ -675,7 +684,7 @@ void Save() {
   put(L"Scale", cfg.scale);
   put(L"Smoothing", cfg.smoothing);
   put(L"Fov", cfg.fov); put(L"SensX",cfg.sensX); put(L"SensY",cfg.sensY); put(L"Sens3X",cfg.sens3X); put(L"Sens3Y",cfg.sens3Y); put(L"OldSens",cfg.useOldSens); put(L"CamLock",cfg.camLock); put(L"SelfClickThru",cfg.selfClickThru); put(L"PlayerClickThru",cfg.playerClickThru); put(L"LeftClickCon",cfg.leftClickCon); put(L"DampenLev",cfg.dampenLev); put(L"ToggleOverheadView",cfg.toggleOverheadView); put(L"ToggleZealView",cfg.toggleZealView); put(L"ToggleFree1View",cfg.toggleFree1View); put(L"ToggleFree2View",cfg.toggleFree2View); put(L"PanDelay",cfg.panDelay); put(L"RecastTimers",cfg.recastTimers); put(L"RecastTimersLeftAlign",cfg.recastLeftAlign); put(L"BuffClickThru",cfg.buffClickThru); put(L"ZealInput",cfg.zealInput); put(L"BrownSkeletons",cfg.brownSkeletons); put(L"LootHideLooted",cfg.lootHideLooted); put(L"LootCtrlRightClick",cfg.lootCtrlRightClick); put(L"LootCompactLinkAll",cfg.lootCompactLinkAll); put(L"LootAltDelimiter",cfg.lootAltDelimiter); put(L"LootLastItem",cfg.lootLastItem); put(L"ProtectEnabled",cfg.protectEnabled); put(L"ProtectValue",cfg.protectValue); put(L"TellWindowsEnabled",cfg.tellWindowsEnabled); put(L"TellWindowsHistory",cfg.tellWindowsHistory); put(L"ShowHelm",cfg.showHelm); put(L"LockToggleBagSlot",cfg.lockToggleBagSlot); put(L"AltTransportCats",cfg.altTransportCats); put(L"CharSelectZone",cfg.charSelectZone); put(L"MouseoverTooltips",cfg.mouseoverTooltips); put(L"MouseoverMaxWidth",cfg.mouseoverMaxWidth); put(L"MouseoverMaxHeight",cfg.mouseoverMaxHeight); put(L"MouseoverSmartScroll",cfg.mouseoverSmartScroll); put(L"EnhancedSpellInfo",cfg.enhancedSpellInfo); put(L"ShowSpellId",cfg.showSpellId); put(L"CastAutoStand",cfg.castAutoStand); put(L"SpellBookAutoStand",cfg.spellBookAutoStand); put(L"EnhancedAutoRun",cfg.enhancedAutoRun);
-  put(L"AutoFollowEnable",cfg.autoFollowEnable); put(L"AutoFollowDistance",cfg.autoFollowDistance); put(L"NetstatVisibilityState",cfg.netstatVisible); put(L"AltAllContainers",cfg.tooltipAllContainers); put(L"TooltipTime",cfg.tooltipTimeout); put(L"BuffPanel",cfg.buffPanel); put(L"SpellFxDisableSprites",cfg.spellFxDisableSprites); put(L"SpellFxBardEffects",cfg.spellFxBardEffects); put(L"SpellFxClassic",cfg.spellFxClassic); put(L"SpellFxBuffEffects",cfg.spellFxBuffEffects); put(L"SpellFxHealingEffects",cfg.spellFxHealingEffects); put(L"BandolierBagSlot",cfg.bandolierBagSlot); put(L"SingleClickGive",cfg.singleClickGive); put(L"SingleClickLogTrade",cfg.singleClickLogTrade); put(L"RightClickToEquip",cfg.rightClickEquip); put(L"ClickFromInventory",cfg.clickFromInventory); put(L"UseAltForClicky",cfg.useAltForClicky); put(L"AddGroupColors",cfg.addGroupColors); put(L"HideFakeSlots",cfg.hideFakeSlots); put(L"ClassicMusic",cfg.classicMusic);
+  put(L"AutoFollowEnable",cfg.autoFollowEnable); put(L"AutoFollowDistance",cfg.autoFollowDistance); put(L"NetstatVisibilityState",cfg.netstatVisible); put(L"AltAllContainers",cfg.tooltipAllContainers); put(L"TooltipTime",cfg.tooltipTimeout); put(L"BuffPanel",cfg.buffPanel); put(L"SpellFxDisableSprites",cfg.spellFxDisableSprites); put(L"SpellFxBardEffects",cfg.spellFxBardEffects); put(L"SpellFxClassic",cfg.spellFxClassic); put(L"SpellFxBuffEffects",cfg.spellFxBuffEffects); put(L"SpellFxHealingEffects",cfg.spellFxHealingEffects); put(L"BandolierBagSlot",cfg.bandolierBagSlot); put(L"SingleClickGive",cfg.singleClickGive); put(L"SingleClickLogTrade",cfg.singleClickLogTrade); put(L"RightClickToEquip",cfg.rightClickEquip); put(L"ClickFromInventory",cfg.clickFromInventory); put(L"UseAltForClicky",cfg.useAltForClicky); put(L"AddGroupColors",cfg.addGroupColors); put(L"HideFakeSlots",cfg.hideFakeSlots); put(L"ClassicMusic",cfg.classicMusic); put(L"ClassicClasses",cfg.classicClasses);
   put(L"MaxZoom", cfg.maxZoom);
   section.push_back(L'\0');
   if (!WritePrivateProfileSectionW(L"GustoHUD",section.c_str(),settingsPath.c_str()))
@@ -938,7 +947,8 @@ void Load() {
   cfg.enhancedAutoRun=get(L"EnhancedAutoRun",0)!=0; cfg.autoFollowEnable=get(L"AutoFollowEnable",0)!=0;
   cfg.autoFollowDistance=number(L"AutoFollowDistance",15.f,1,50); cfg.netstatVisible=get(L"NetstatVisibilityState",1)!=0; cfg.tooltipAllContainers=get(L"AltAllContainers",0)!=0;
   cfg.tooltipTimeout=std::clamp(get(L"TooltipTime",500),0,60000); cfg.buffPanel=get(L"BuffPanel",0)!=0;
-  cfg.spellFxDisableSprites=get(L"SpellFxDisableSprites",0)!=0; cfg.spellFxBardEffects=std::clamp(get(L"SpellFxBardEffects",0),0,3); cfg.spellFxClassic=get(L"SpellFxClassic",0)!=0; cfg.spellFxBuffEffects=std::clamp(get(L"SpellFxBuffEffects",-1),-1,1); cfg.spellFxHealingEffects=std::clamp(get(L"SpellFxHealingEffects",-1),-1,1); cfg.bandolierBagSlot=std::clamp(get(L"BandolierBagSlot",0),0,8); cfg.singleClickGive=get(L"SingleClickGive",0)!=0; cfg.singleClickLogTrade=get(L"SingleClickLogTrade",0)!=0; cfg.rightClickEquip=get(L"RightClickToEquip",0)!=0; cfg.clickFromInventory=get(L"ClickFromInventory",1)!=0; cfg.useAltForClicky=get(L"UseAltForClicky",1)!=0; cfg.addGroupColors=get(L"AddGroupColors",0)!=0; cfg.hideFakeSlots=get(L"HideFakeSlots",0)!=0; cfg.classicMusic=get(L"ClassicMusic",0)!=0;
+  cfg.spellFxDisableSprites=get(L"SpellFxDisableSprites",0)!=0; cfg.spellFxBardEffects=std::clamp(get(L"SpellFxBardEffects",0),0,3); cfg.spellFxClassic=get(L"SpellFxClassic",0)!=0; cfg.spellFxBuffEffects=std::clamp(get(L"SpellFxBuffEffects",-1),-1,1); cfg.spellFxHealingEffects=std::clamp(get(L"SpellFxHealingEffects",-1),-1,1); cfg.bandolierBagSlot=std::clamp(get(L"BandolierBagSlot",0),0,8); cfg.singleClickGive=get(L"SingleClickGive",0)!=0; cfg.singleClickLogTrade=get(L"SingleClickLogTrade",0)!=0; cfg.rightClickEquip=get(L"RightClickToEquip",0)!=0; cfg.clickFromInventory=get(L"ClickFromInventory",1)!=0; cfg.useAltForClicky=get(L"UseAltForClicky",1)!=0; cfg.addGroupColors=get(L"AddGroupColors",0)!=0; cfg.hideFakeSlots=get(L"HideFakeSlots",0)!=0; cfg.classicMusic=get(L"ClassicMusic",0)!=0; cfg.classicClasses=get(L"ClassicClasses",0)!=0;
+  CcApplyByte();
 }
 void UpdateZoom() {
   // Quarm/Zeal has no RoF2 max-zoom constant to patch: Zeal clamps zoom
@@ -2077,6 +2087,7 @@ void Action(int a) {
   case 356: { Guard guard; cfg.addGroupColors=!cfg.addGroupColors; } GrpHandleColors(false); break;
   case 357: { Guard guard; cfg.hideFakeSlots=!cfg.hideFakeSlots; } HfsUpdateVisibility(); break;
   case 358: { Guard guard; cfg.classicMusic=!cfg.classicMusic; } break;
+  case 359: { Guard guard; cfg.classicClasses=!cfg.classicClasses; } CcApplyByte(); break;
   case 229: cfg.mainChatFiltersOff=!cfg.mainChatFiltersOff; break; // per-tab suppression in ChatHook
   case 230: cfg.crosstalk=!cfg.crosstalk; if(!cfg.crosstalk){CrosstalkStop();g_xtWorkerActive=false;g_xtWorkerKey.clear();} break;
   case 41: cfg.healing=!cfg.healing; break;
@@ -4127,6 +4138,7 @@ void DrawMenu(const D3DVIEWPORT8 &view) {
     row("Group window class colors",cfg.addGroupColors,356);
     row("Hide empty bag slots",cfg.hideFakeSlots,357);
     row("Classic combat music",cfg.classicMusic,358);
+    row("Classic class names (50+ titles)",cfg.classicClasses,359);
   }
 }
 
@@ -6597,6 +6609,7 @@ int __cdecl ProcessMouseAndGetKeyHook(){
   BkTick(); // Zeal ui_bank money display fix
   HbTick(); // Zeal ui_hotbutton /timer render
   HfsTick(); // Zeal ui_hide_fake_slots delayed visibility check
+  RdTick(); // Zeal raid.cpp queued raidmove sender
   return result;
 }
 using ProcMouseFn=void(__fastcall*)(void*,void*,int);
@@ -7052,7 +7065,7 @@ std::vector<std::string> ZealCommandMatches(const std::string& prefix){
       if(!name.empty()&&ZealStartsWithCi(name,prefix)&&(localized.empty()||name!=localized))result.push_back(name);
     }
   }
-  static const char* kGustoCommands[]={"/gusto","/assistbar","/raidbars","/targetring","/timestamp","/triggers","/abbreviatedchat","/classchatcolors","/ct","/tag","/pipe","/pipedelay","/pipeverbose","/pipespells","/pipeconsider","/camera","/map","/minimap","/fcd","/drag","/sit","/autoaaswitch","/buffpos","/helptarget","/resetexp","/targetprevious","/tellconsent","/replyconsent","/consentclerics","/consentmonks","/consentrogues","/melody","/mel","/stopsong","/ctjoin","/spelleffects","/spellfx","/autofire","/af","/bandolier","/band","/bd","/singleclick","/sortgroup","/sg","/timer"};
+  static const char* kGustoCommands[]={"/gusto","/assistbar","/raidbars","/targetring","/timestamp","/triggers","/abbreviatedchat","/classchatcolors","/ct","/tag","/pipe","/pipedelay","/pipeverbose","/pipespells","/pipeconsider","/camera","/map","/minimap","/fcd","/drag","/sit","/autoaaswitch","/buffpos","/helptarget","/resetexp","/targetprevious","/tellconsent","/replyconsent","/consentclerics","/consentmonks","/consentrogues","/melody","/mel","/stopsong","/ctjoin","/spelleffects","/spellfx","/autofire","/af","/bandolier","/band","/bd","/singleclick","/sortgroup","/sg","/timer","/zealinput","/autoconsent","/classicclasses","/autoraidinvite","/optchat","/raidmove","/raidpromote","/raidmoves","/cc","/ari","/rm","/rp"};
   for(const char* c:kGustoCommands)
     if(ZealStartsWithCi(c,prefix)&&std::find(result.begin(),result.end(),c)==result.end())result.push_back(c);
   return result;
@@ -8158,6 +8171,9 @@ bool InstallHudHooks(HMODULE module, const ValidatedClient &validation) {
     installRuntime(0x4d54c1,6,reinterpret_cast<void*>(&MusPlayHook),reinterpret_cast<void**>(&originalMusicPlay)); // Zeal music MusicManager_Play/SetMusicSelection (len6; trampoline fixed up for rel8 jne below)
     MusFixupPlayTrampoline();
     installRuntime(0x550af8,5,reinterpret_cast<void*>(&MusSetHook),reinterpret_cast<void**>(&originalMusicSet)); // Zeal music MusicManager_Set (len5: stolen mov excludes rel32 call)
+    installRuntime(0x49dbc1,12,reinterpret_cast<void*>(&RdSetLootTypeHook),reinterpret_cast<void**>(&originalRaidSetLootType)); // Zeal raid SetLootTypeResponse (len12)
+    { const BYTE four=4; ZealWriteGameBytes(0x49e182,&four,1); ZealWriteGameBytes(0x42fab3,&four,1); } // Zeal raid: allow 4 loot types in options UI
+    installRuntime(0x538110,13,reinterpret_cast<void*>(&PcPercentConvertHook),reinterpret_cast<void**>(&originalPercentConvert)); // Zeal chat DoPercentConvert (len13: prologue only, no rel branches)
     installRuntime(0x53d026,9,reinterpret_cast<void*>(&GetZoneInfoHook),reinterpret_cast<void**>(&originalGetZoneInfo));
     installRuntime(0x528e16,9,reinterpret_cast<void*>(&ProcessDeathHook),reinterpret_cast<void**>(&originalProcessDeath));
     installRuntime(0x4c0dab,9,reinterpret_cast<void*>(&CanIBreatheHook),reinterpret_cast<void**>(&originalCanIBreathe));
@@ -11372,6 +11388,11 @@ void HudChatText(const char* text, int chatColor) {
   if(!text)return;
   Guard guard;
   if (XtellRecentInvalidCmd(text)) return; // game rejects the xtell-shaped command; omit entirely
+  std::string aiReplaced;
+  if (AiTryAutoInvite(text, chatColor, aiReplaced)) {
+    text = aiReplaced.c_str();
+    chatColor = 0; // Zeal CHATCOLOR_DEFAULT
+  }
   {
     std::string stamped = HudTimestampedText(HudClassTagText(text).c_str());
     int advChannel = 0;
@@ -15664,6 +15685,263 @@ void MusFixupPlayTrampoline() {
   FlushInstructionCache(GetCurrentProcess(), tramp, 16);
 }
 
+
+// ---- Zeal raid.cpp port (/raidmove, /raidmoves, /raidpromote) ----
+void(__fastcall* originalRaidSetLootType)(void*, int, int) = nullptr;
+std::deque<std::string> g_rdPendingMoves;
+ULONGLONG g_rdNextMoveTime = 0;
+int g_rdMovesSent = 0;
+bool RdInRaid() {
+  const auto a = VA(0x7914d0, 4); // RaidInfo direct base; MemberCount at +0x3ACC
+  if (!a) return false;
+  int count = 0;
+  Read(reinterpret_cast<void*>(a), 0x3acc, count);
+  return count > 0;
+}
+std::string RdTargetName() {
+  void* tgt = AfTarget();
+  if (!tgt) return {};
+  char buf[31] = {};
+  Read(tgt, 0x01, buf);
+  buf[30] = 0;
+  return buf;
+}
+void CbSendSayHidden(const std::string& text) {
+  // Zeal do_say(hide_local=true): NOP the 13-byte echo call in the say
+  // wrapper at 0x538672 for the duration of the send.
+  const auto a = VA(0x538672, 13);
+  BYTE orig[13] = {};
+  SIZE_T got = 0;
+  const bool haveOrig = a && ReadProcessMemory(GetCurrentProcess(), reinterpret_cast<void*>(a), orig, 13,
+                                               &got) &&
+                        got == 13;
+  if (haveOrig) {
+    const BYTE nops[13] = {0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90};
+    ZealWriteGameBytes(0x538672, nops, 13);
+  }
+  SubmitHudCommand(text.c_str());
+  if (haveOrig) ZealWriteGameBytes(0x538672, orig, 13);
+}
+void RdTick() {
+  if (g_rdPendingMoves.empty()) return;
+  if (!InGame() || !SsSelfEnt() || !RdInRaid()) {
+    SsPrint("Raid moves cancelled with " + std::to_string(g_rdPendingMoves.size()) + " not sent.");
+    g_rdPendingMoves.clear();
+    return;
+  }
+  const ULONGLONG now = GetTickCount64();
+  if (now < g_rdNextMoveTime) return;
+  g_rdNextMoveTime = now + 1000;
+  CbSendSayHidden(g_rdPendingMoves.front());
+  g_rdPendingMoves.pop_front();
+  ++g_rdMovesSent;
+  if (g_rdPendingMoves.empty())
+    SsPrint("Raid moves done: " + std::to_string(g_rdMovesSent) + " sent.");
+}
+void __fastcall RdSetLootTypeHook(void* t, int unused, int p1) {
+  int newLootType = 0;
+  if (p1) Read(reinterpret_cast<void*>((std::uintptr_t)p1), 0x84, newLootType);
+  if (newLootType == 4) {
+    InjectLocalChatLine("The loot type is now - free for all", 273);
+    return;
+  }
+  if (originalRaidSetLootType) originalRaidSetLootType(t, unused, p1);
+}
+bool RdHandleRaidmove(const std::vector<std::string>& args) {
+  const std::string target = RdTargetName();
+  if (target.empty()) {
+    SsPrint("/raidmove requires a target.");
+    return true;
+  }
+  int groupNumber = 0;
+  if (args.size() == 1 && ParseIntArg(args[0], groupNumber)) {
+    CbSendSayHidden("#raidmove " + target + " " + std::to_string(groupNumber));
+  } else {
+    SsPrint("Usage: /raidmove [groupnumber]");
+  }
+  return true;
+}
+bool RdHandleRaidpromote() {
+  const std::string target = RdTargetName();
+  if (target.empty()) {
+    SsPrint("/raidpromote requires a target.");
+    return true;
+  }
+  CbSendSayHidden("#raidpromote " + target);
+  return true;
+}
+bool RdHandleRaidmoves(const std::vector<std::string>& args) {
+  if (args.size() == 1 && hud::LowerAscii(args[0]) == "stop") {
+    SsPrint("Raid moves stopped with " + std::to_string(g_rdPendingMoves.size()) + " not sent.");
+    g_rdPendingMoves.clear();
+    return true;
+  }
+  static constexpr int kPromote = -1;
+  std::vector<std::pair<std::string, int>> moves;
+  bool valid = args.size() >= 3 && args.size() % 2 == 1;
+  for (std::size_t i = 0; valid && i + 1 < args.size(); i += 2) {
+    int groupNumber = kPromote;
+    const std::string& name = args[i];
+    const bool alpha = !name.empty() &&
+                       std::all_of(name.begin(), name.end(),
+                                   [](unsigned char c) { return std::isalpha(c) != 0; });
+    valid = alpha &&
+            (args[i + 1] == "lead" ||
+             (ParseIntArg(args[i + 1], groupNumber) && groupNumber >= 0 && groupNumber <= 12));
+    if (valid) moves.emplace_back(name, groupNumber);
+  }
+  if (!valid) {
+    SsPrint("Usage: /raidmoves <name> <group 0-12 or lead> [<name> <group or lead> ...]");
+    SsPrint("Usage: /raidmoves stop");
+    return true;
+  }
+  if (!RdInRaid()) {
+    SsPrint("/raidmoves requires being in a raid.");
+    return true;
+  }
+  if (g_rdPendingMoves.empty()) g_rdMovesSent = 0;
+  for (const auto& m : moves) {
+    if (m.second == kPromote)
+      g_rdPendingMoves.push_back("#raidpromote " + m.first);
+    else
+      g_rdPendingMoves.push_back("#raidmove " + m.first + " " + std::to_string(m.second));
+  }
+  SsPrint("Queued " + std::to_string(moves.size()) + " raid commands, sending one per second.");
+  return true;
+}
+
+// ---- Zeal chat.cpp leftovers: percent replacements, /log, /loc noprint,
+// ---- optchat, autoraidinvite, classic class names ----
+void(__fastcall* originalPercentConvert)(void*, int, char*, int) = nullptr;
+std::string g_aiPassword; // non-persistent (Zeal autoInvitePassword)
+std::string PcLabelText(int type) {
+  if (!originalGetLabel) return {};
+  ZealCxStrView str{};
+  TellCxCtor(&str, "");
+  bool overrideColor = false;
+  unsigned long color = 0;
+  originalGetLabel(type, &str, &overrideColor, &color);
+  std::string out = TellCxCast(&str);
+  TellCxFree(&str);
+  return out;
+}
+std::string PcLocString() {
+  void* self = SsSelfEnt();
+  if (!self) return {};
+  float x = 0, y = 0, z = 0;
+  Read(self, 0x4c, x); // Zeal Position.x (+0x4C; memory order Y,X,Z)
+  Read(self, 0x48, y);
+  Read(self, 0x50, z);
+  char buf[128];
+  std::snprintf(buf, sizeof(buf), "%.2f, %.2f, %.2f", std::ceil(x * 100) / 100.0, std::ceil(y * 100) / 100.0,
+                std::ceil(z * 100) / 100.0);
+  return buf;
+}
+void PcReplaceAll(std::string& s, const std::string& from, const std::string& to) {
+  if (from.empty()) return;
+  std::size_t pos = 0;
+  while ((pos = s.find(from, pos)) != std::string::npos) {
+    s.replace(pos, from.size(), to);
+    pos += to.size();
+  }
+}
+void PcDoReplacements(std::string& s) {
+  const std::string mana = PcLabelText(20) + "%";
+  PcReplaceAll(s, "%mana", mana);
+  PcReplaceAll(s, "%n", mana);
+  const std::string hp = PcLabelText(19) + "%";
+  PcReplaceAll(s, "%hp", hp);
+  PcReplaceAll(s, "%h", hp);
+  PcReplaceAll(s, "%loc", PcLocString());
+  const std::string thp = PcLabelText(29) + "%";
+  PcReplaceAll(s, "%targethp", thp);
+  PcReplaceAll(s, "%th", thp);
+}
+void PcLogText(const std::string& s) {
+  const auto a = VA(0x5240dc, 5); // Zeal Game::log
+  if (!a) return;
+  using Fn = void(__cdecl*)(const char*);
+  reinterpret_cast<Fn>(a)(s.c_str());
+}
+void __fastcall PcPercentConvertHook(void* t, int u, char* data, int u2) {
+  if (!data) return;
+  std::string s = data;
+  if (s.find('%') == std::string::npos) return; // Zeal: skip original entirely
+  if (InGame()) {
+    PcDoReplacements(s);
+    const std::size_t cap = 2047;
+    const std::size_t n = std::min(s.size(), cap);
+    std::memcpy(data, s.c_str(), n);
+    data[n] = 0;
+  }
+  if (originalPercentConvert) originalPercentConvert(t, u, data, u2);
+}
+bool AiWordName(const std::string& s) {
+  return !s.empty() &&
+         std::all_of(s.begin(), s.end(), [](unsigned char c) { return std::isalnum(c) || c == '_'; });
+}
+bool AiTryAutoInvite(const char* text, int chatColor, std::string& replaced) {
+  if (!text || g_aiPassword.empty()) return false;
+  if (chatColor != 257 && chatColor != 308) return false; // TELL + tell echo
+  std::string s = text;
+  std::string name;
+  if (s.rfind("[Fr] [", 0) == 0) {
+    const auto close = s.find("]: ", 5);
+    if (close != std::string::npos) {
+      std::string cand = s.substr(6, close - 6);
+      if (AiWordName(cand) && s.substr(close + 3) == g_aiPassword) name = cand;
+    }
+  }
+  if (name.empty()) {
+    std::string t = s;
+    while (!t.empty() && t[0] == '[') {
+      const auto close = t.find(']');
+      if (close == std::string::npos) break;
+      std::size_t after = close + 1;
+      if (after < t.size() && t[after] == ' ') ++after;
+      t = t.substr(after);
+    }
+    const std::string marker = " tells you, '";
+    const auto pos = t.find(marker);
+    if (pos != std::string::npos && pos > 0) {
+      std::string cand = t.substr(0, pos);
+      if (AiWordName(cand) && t.substr(pos + marker.size()) == g_aiPassword + "'") name = cand;
+    }
+  }
+  if (name.empty()) return false;
+  CbSendSayHidden("#raidinvite " + name);
+  RecordTell(name);
+  replaced = name + " sent a tell that triggered a #raidinvite.";
+  return true;
+}
+void CcApplyByte() {
+  bool v = false;
+  { Guard guard; v = cfg.classicClasses; }
+  const BYTE b = v ? 66 : 51; // cmp dx,imm8 at 0x4BC090 (level threshold for modern class titles)
+  ZealWriteGameBytes(0x4bc090, &b, 1);
+}
+bool CbHandleOptChat(const std::vector<std::string>& args) {
+  if (args.size() >= 2) {
+    const std::string mode = hud::LowerAscii(args[0]);
+    const bool rsay = (mode == "rs" || mode == "rsgs");
+    const bool gsay = (mode == "rsgs" || mode == "gs");
+    const bool doRsay = rsay && RdInRaid();
+    bool doGsay = false;
+    if (!doRsay && gsay) {
+      void* gi = GrpGroupInfo();
+      doGsay = gi && IdByteAt(static_cast<BYTE*>(gi) + 0x15c, 0) != 0;
+    }
+    if (doRsay || doGsay) {
+      std::string message = args[1];
+      for (std::size_t i = 2; i < args.size(); ++i) message += " " + args[i];
+      SubmitHudCommand(((doRsay ? "/rsay " : "/gsay ") + message).c_str());
+    }
+    if (rsay || gsay) return true;
+  }
+  SsPrint("Usage: /optchat <rs | gs | rsgs> <message>");
+  return true;
+}
+
 void HfsTick() {
   static void* lastSelf = nullptr;
   void* self = SsSelfEnt();
@@ -17788,6 +18066,55 @@ bool HandleHudCommand(std::string_view text, std::string &reply) {
       SeHandleCommand(args);
       return true;
     }
+    if(cmd=="/zealinput"||cmd=="/zinput"){
+      {Guard guard; cfg.zealInput=!cfg.zealInput;} Save();
+      return true;
+    }
+    if(cmd=="/autoconsent"){
+      bool now=false; {Guard guard; cfg.autoConsent=!cfg.autoConsent; now=cfg.autoConsent;} Save();
+      SsPrint(std::string("Auto-consent response is ")+(now?"ON":"OFF"));
+      return true;
+    }
+    if(cmd=="/classicclasses"||cmd=="/cc"){
+      bool now=false; {Guard guard; cfg.classicClasses=!cfg.classicClasses; now=cfg.classicClasses;} Save(); CcApplyByte();
+      SsPrint(std::string("Classic Class Names ")+(now?"enabled":"disabled"));
+      return true;
+    }
+    if(cmd=="/autoraidinvite"||cmd=="/ari"){
+      const auto args=rest(1);
+      if(args.size()==1){
+        if(hud::LowerAscii(args[0])=="off") g_aiPassword.clear(); else g_aiPassword=args[0];
+        SsPrint(std::string("Auto-Raid invite ")+(g_aiPassword.empty()?"disabled.":"enabled."));
+      } else {
+        SsPrint("Use \"/autoraidinvite <password>\" to enable or \"/autoraidinvite off\" to disable.");
+      }
+      return true;
+    }
+    if(cmd=="/optchat"){ CbHandleOptChat(rest(1)); return true; }
+    if(cmd=="/loc"){
+      const auto args=rest(1);
+      if(args.size()>=1&&hud::LowerAscii(args[0])=="noprint"){
+        PcLogText("Your Location is "+PcLocString());
+        return true;
+      }
+      return false;
+    }
+    if(cmd=="/log"){
+      const auto args=rest(1);
+      if(args.size()>=1){
+        const std::string lo=hud::LowerAscii(args[0]);
+        if(lo=="on"||lo=="off")return false; // native toggles the file log
+        std::string full;
+        for(std::size_t i=0;i<args.size();++i){ if(i)full+=" "; full+=args[i]; }
+        PcDoReplacements(full);
+        PcLogText(full);
+        return true;
+      }
+      return false;
+    }
+    if(cmd=="/raidmove"||cmd=="/rm"){ RdHandleRaidmove(rest(1)); return true; }
+    if(cmd=="/raidpromote"||cmd=="/rp"){ RdHandleRaidpromote(); return true; }
+    if(cmd=="/raidmoves"){ RdHandleRaidmoves(rest(1)); return true; }
     if(cmd=="/timer"){
       HbHandleTimerCommand(rest(1));
       return true;

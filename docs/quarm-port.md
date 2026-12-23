@@ -99,7 +99,14 @@ container sub-slots past bag capacity hidden via SidlWnd::show,
 refreshed on pack-slot clicks, 0x4031 packets, and zone-in), classic
 music (`music.cpp`: MusicManager_Play/Set detours remap combat track 2
 to classic tracks 2500-2521; Play trampoline uses a second-stage rel32
-fixup for its rel8 entry jump). Rendering
+fixup for its rel8 entry jump), raid moves (`raid.cpp`:
+`/raidmove|/rm`, `/raidpromote|/rp`, queued `/raidmoves` at 1/s with
+echo-hidden `#raidmove/#raidpromote` says, free-for-all loot-type
+notice + options byte patches), chat leftovers (`chat.cpp`:
+`/zealinput`, `/autoconsent`, `/classicclasses` level-threshold byte,
+`/autoraidinvite` password tell trigger, `/optchat` rs/gs/rsgs,
+`/loc noprint`, `/log` text, `%mana/%hp/%loc/%th` percent
+replacements via the DoPercentConvert detour). Rendering
 layers:
 Gusto Chat/menu draw in the BeginScene world pass clipped (CPU
 triangle clip) by visible native window rects so native windows
