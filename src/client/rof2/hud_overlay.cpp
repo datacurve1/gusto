@@ -8330,9 +8330,11 @@ void DrainCrosstalk() {
       const std::string disp = dit != xtellProbeDisplay.end() ? dit->second : std::string();
       if (dit != xtellProbeDisplay.end()) xtellProbeDisplay.erase(dit);
       it = xtellProbeDeadlines.erase(it);
-      if (!disp.empty())
-        PushAdvChatLine(HudTimestampedText((disp + " appears to be offline").c_str()),
-                        AdvEmote, AdvPlayerChatColor(290), disp);
+      if (!disp.empty()) {
+        PushAdvChatLine(HudTimestampedText(("Crosstalk tells you, '" + disp + " appears to be offline'").c_str()),
+                        AdvTell, AdvPlayerChatColor(257), "Crosstalk");
+        { Guard guard; if (cfg.tellSound) PlayTellSound(); }
+      }
     }
   }
 }
