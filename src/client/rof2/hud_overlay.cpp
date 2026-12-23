@@ -8712,15 +8712,8 @@ AdvBorderNames AdvParseBorder(const std::string& tpl) {
 void AdvLoadUiSkin() {
   if (advUiTried) return;
   advUiTried = true;
-  { // Active skin folder from eqclient.ini [Defaults] UISkin (game loader order: skin overrides default per file).
-    wchar_t buf[128]{};
-    const auto iniPath = SpellGameDirectory() / L"eqclient.ini";
-    if (GetPrivateProfileStringW(L"Defaults", L"UISkin", L"", buf, 128, iniPath.c_str()) && buf[0]) {
-      std::string v;
-      for (wchar_t c : buf) { if (!c) break; v.push_back(c < 128 ? char(c) : ' '); }
-      if (v != "default") advSkinFolder = v;
-    }
-  }
+  // Target look is the stock TAKP/Quarm default UI (not the active custom
+  // UISkin folder), so pieces always load from uifiles/default.
   const std::string tpl = AdvReadSkinFile(L"EQUI_Templates.xml");
   const std::string anim = AdvReadSkinFile(L"EQUI_Animations.xml");
   const std::string chat = AdvReadSkinFile(L"EQUI_ChatWindow.xml");
