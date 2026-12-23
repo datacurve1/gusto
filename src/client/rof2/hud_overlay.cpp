@@ -6650,7 +6650,7 @@ std::vector<std::string> ZealCommandMatches(const std::string& prefix){
       if(!name.empty()&&ZealStartsWithCi(name,prefix)&&(localized.empty()||name!=localized))result.push_back(name);
     }
   }
-  static const char* kGustoCommands[]={"/gusto","/assistbar","/raidbars","/targetring","/timestamp","/triggers","/abbreviatedchat","/classchatcolors","/ct","/tag","/pipe","/pipedelay","/pipeverbose","/pipespells","/pipeconsider","/camera","/map","/minimap","/fcd","/drag","/sit","/autoaaswitch","/buffpos","/helptarget","/resetexp","/targetprevious","/tellconsent","/replyconsent","/consentclerics","/consentmonks","/consentrogues","/melody","/mel","/stopsong"};
+  static const char* kGustoCommands[]={"/gusto","/assistbar","/raidbars","/targetring","/timestamp","/triggers","/abbreviatedchat","/classchatcolors","/ct","/tag","/pipe","/pipedelay","/pipeverbose","/pipespells","/pipeconsider","/camera","/map","/minimap","/fcd","/drag","/sit","/autoaaswitch","/buffpos","/helptarget","/resetexp","/targetprevious","/tellconsent","/replyconsent","/consentclerics","/consentmonks","/consentrogues","/melody","/mel","/stopsong","/ctjoin"};
   for(const char* c:kGustoCommands)
     if(ZealStartsWithCi(c,prefix)&&std::find(result.begin(),result.end(),c)==result.end())result.push_back(c);
   return result;
@@ -8153,7 +8153,7 @@ void PushCrosstalkLine(const std::string& srv, const std::string& name, const st
   const std::string displayName = srvDisplay.empty() ? name : srvDisplay + ":" + name;
   const std::string own = CrosstalkServerShortName();
   const bool remote = !srv.empty() && CrosstalkNormSrv(srv) != CrosstalkNormSrv(own);
-  PushAdvChatLine(HudTimestampedText((displayName + " " + text).c_str()), AdvEmote, AdvPlayerChatColor(263), displayName, remote);
+  PushAdvChatLine(HudTimestampedText((displayName + " " + text).c_str()), AdvEmote, AdvPlayerChatColor(290), displayName, remote);
 }
 bool g_xtWorkerActive = false;
 std::string g_xtWorkerKey;
@@ -8250,7 +8250,7 @@ void DrainCrosstalk() {
             xtellProbeDisplay.erase(XtellProbeKey(srv, name));
             const std::string disp = CrosstalkServerAlias(srv).empty() ? name : CrosstalkServerAlias(srv) + ":" + name;
             PushAdvChatLine(HudTimestampedText(("%%" + disp + " is alive").c_str()),
-                            AdvEmote, AdvPlayerChatColor(263), "%%" + disp);
+                            AdvEmote, AdvPlayerChatColor(290), "%%" + disp);
           } else {
             const bool fromSelf = CrosstalkNormSrv(srv) == CrosstalkNormSrv(ownSrv) &&
                                   hud::LowerAscii(name) == hud::LowerAscii(ownName);
@@ -8259,7 +8259,7 @@ void DrainCrosstalk() {
                                 " " + CrosstalkToken(ownName) + " %%" + CrosstalkToken(srv) + ":" + CrosstalkToken(name) + " is alive");
               const std::string ownDisp = CrosstalkServerAlias(ownSrv).empty() ? ownName : CrosstalkServerAlias(ownSrv) + ":" + ownName;
               PushAdvChatLine(HudTimestampedText(("%%" + ownDisp + " is alive").c_str()),
-                              AdvEmote, AdvPlayerChatColor(263), "%%" + ownDisp);
+                              AdvEmote, AdvPlayerChatColor(290), "%%" + ownDisp);
             }
           }
         }
@@ -8321,7 +8321,7 @@ void DrainCrosstalk() {
       it = xtellProbeDeadlines.erase(it);
       if (!disp.empty())
         PushAdvChatLine(HudTimestampedText(("%%" + disp + " appears to be offline").c_str()),
-                        AdvEmote, AdvPlayerChatColor(263), "%%" + disp);
+                        AdvEmote, AdvPlayerChatColor(290), "%%" + disp);
     }
   }
 }
@@ -8635,11 +8635,46 @@ std::string advVsbUp = "A_VSBUpNormal", advVsbDown = "A_VSBDownNormal";
 std::string advVsbThT = "A_VSBThumbTop", advVsbThM = "A_VSBThumbMiddle", advVsbThB = "A_VSBThumbBottom";
 int advOutLeft = 2, advOutTop = 3, advOutRight = 2, advInLeft = 2, advInBottom = 1, advInTopFromBottom = 21;
 bool advUiReady = false, advUiTried = false;
+std::string advSkinFolder; // active UISkin folder name (eqclient.ini [Defaults] UISkin), empty = default
 std::string AdvReadSkinFile(const wchar_t* name) {
-  const auto path = SpellGameDirectory() / L"uifiles" / L"default" / name;
+  const std::filesystem::path base = SpellGameDirectory() / L"uifiles";
+  std::filesystem::path path = base / L"default" / name;
+  if (!advSkinFolder.empty()) {
+    const std::filesystem::path skinPath = base / std::wstring(advSkinFolder.begin(), advSkinFolder.end()) / name;
+    std::ifstream skinIn(skinPath, std::ios::binary);
+    if (skinIn) return std::string((std::istreambuf_iterator<char>(skinIn)), {});
+  }
   std::ifstream in(path, std::ios::binary);
   if (!in) return {};
   return std::string((std::istreambuf_iterator<char>(in)), {});
+}
+std::string AdvXmlSectionItem(const std::string& src, const std::string& tag, const std::string& item,
+                              const std::string& closeTag) {
+  // Like AdvXmlSection but matches <tag item = "name"> with any spacing around '='.
+  const std::string pat = "<" + tag;
+  std::size_t pos = 0;
+  while (true) {
+    const std::size_t a = src.find(pat, pos);
+    if (a == std::string::npos) return {};
+    const std::size_t gt = src.find('>', a);
+    if (gt == std::string::npos) return {};
+    const std::string attrs = src.substr(a, gt - a);
+    const std::size_t ip = attrs.find("item");
+    bool match = false;
+    if (ip != std::string::npos) {
+      const std::size_t q1 = attrs.find('"', ip);
+      if (q1 != std::string::npos) {
+        const std::size_t q2 = attrs.find('"', q1 + 1);
+        if (q2 != std::string::npos) match = attrs.substr(q1 + 1, q2 - q1 - 1) == item;
+      }
+    }
+    if (match) {
+      const std::size_t b = src.find(closeTag, gt);
+      if (b == std::string::npos) return {};
+      return src.substr(a, b + closeTag.size() - a);
+    }
+    pos = a + pat.size();
+  }
 }
 std::string AdvXmlSection(const std::string& src, const std::string& open, const std::string& close) {
   const std::size_t a = src.find(open);
@@ -8677,12 +8712,21 @@ AdvBorderNames AdvParseBorder(const std::string& tpl) {
 void AdvLoadUiSkin() {
   if (advUiTried) return;
   advUiTried = true;
+  { // Active skin folder from eqclient.ini [Defaults] UISkin (game loader order: skin overrides default per file).
+    wchar_t buf[128]{};
+    const auto iniPath = SpellGameDirectory() / L"eqclient.ini";
+    if (GetPrivateProfileStringW(L"Defaults", L"UISkin", L"", buf, 128, iniPath.c_str()) && buf[0]) {
+      std::string v;
+      for (wchar_t c : buf) { if (!c) break; v.push_back(c < 128 ? char(c) : ' '); }
+      if (v != "default") advSkinFolder = v;
+    }
+  }
   const std::string tpl = AdvReadSkinFile(L"EQUI_Templates.xml");
   const std::string anim = AdvReadSkinFile(L"EQUI_Animations.xml");
   const std::string chat = AdvReadSkinFile(L"EQUI_ChatWindow.xml");
   if (tpl.empty() || anim.empty()) return;
-  const std::string def2 = AdvXmlSection(tpl, "<WindowDrawTemplate item=\"WDT_Def2\">", "</WindowDrawTemplate>");
-  const std::string inner = AdvXmlSection(tpl, "<WindowDrawTemplate item=\"WDT_Inner\">", "</WindowDrawTemplate>");
+  const std::string def2 = AdvXmlSectionItem(tpl, "WindowDrawTemplate", "WDT_Def2", "</WindowDrawTemplate>");
+  const std::string inner = AdvXmlSectionItem(tpl, "WindowDrawTemplate", "WDT_Inner", "</WindowDrawTemplate>");
   if (def2.empty() || inner.empty()) return;
   if (const std::string bg = AdvXmlTag(def2, "Background"); !bg.empty()) advBgDarkFile = bg;
   advBorderDef = AdvParseBorder(def2);
@@ -8732,7 +8776,7 @@ void AdvLoadUiSkin() {
   needed.erase(std::unique(needed.begin(), needed.end()), needed.end());
   for (const auto& name : needed) {
     if (name.empty()) continue;
-    const std::string sec = AdvXmlSection(anim, "<Ui2DAnimation item=\"" + name + "\">", "</Ui2DAnimation>");
+    const std::string sec = AdvXmlSectionItem(anim, "Ui2DAnimation", name, "</Ui2DAnimation>");
     if (sec.empty()) continue;
     const std::string frames = AdvXmlSection(sec, "<Frames>", "</Frames>");
     if (frames.empty()) continue;
@@ -8746,13 +8790,13 @@ void AdvLoadUiSkin() {
     if (r.valid) advAnimMap[name] = r;
   }
   if (!chat.empty()) {
-    const std::string outSec = AdvXmlSection(chat, "<STMLbox item=\"CW_ChatOutput\">", "</STMLbox>");
+    const std::string outSec = AdvXmlSectionItem(chat, "STMLbox", "CW_ChatOutput", "</STMLbox>");
     if (!outSec.empty()) {
       advOutLeft = AdvXmlTagInt(outSec, "LeftAnchorOffset", advOutLeft);
       advOutTop = AdvXmlTagInt(outSec, "TopAnchorOffset", advOutTop);
       advOutRight = AdvXmlTagInt(outSec, "RightAnchorOffset", advOutRight);
     }
-    const std::string inSec = AdvXmlSection(chat, "<Editbox item=\"CW_ChatInput\">", "</Editbox>");
+    const std::string inSec = AdvXmlSectionItem(chat, "Editbox", "CW_ChatInput", "</Editbox>");
     if (!inSec.empty()) {
       advInLeft = AdvXmlTagInt(inSec, "LeftAnchorOffset", advInLeft);
       advInBottom = AdvXmlTagInt(inSec, "BottomAnchorOffset", advInBottom);
@@ -8767,8 +8811,15 @@ const AdvUiTex* LoadAdvUiTexture(const std::string& fileName) {
   AdvUiTex entry;
   auto* device = canvas.Device();
   if (device && device->TestCooperativeLevel() == D3D_OK) {
-    const std::filesystem::path path = SpellGameDirectory() / L"uifiles" / L"default" /
+    std::filesystem::path path = SpellGameDirectory() / L"uifiles" / L"default" /
         std::wstring(fileName.begin(), fileName.end());
+    if (!advSkinFolder.empty()) {
+      const std::filesystem::path skinPath = SpellGameDirectory() / L"uifiles" /
+          std::wstring(advSkinFolder.begin(), advSkinFolder.end()) /
+          std::wstring(fileName.begin(), fileName.end());
+      std::ifstream skinIn(skinPath, std::ios::binary);
+      if (skinIn) path = skinPath;
+    }
     std::ifstream input(path, std::ios::binary);
     std::error_code ec;
     if (input && std::filesystem::file_size(path, ec) <= 8 * 1024 * 1024 && !ec) {
@@ -12047,6 +12098,27 @@ bool HandleHudCommand(std::string_view text, std::string &reply) {
     if(cmd=="/tell"||cmd=="/t"){ std::string rep; if(CrosstalkTryServerTell(std::string(text).c_str(),rep)){reply=rep;return true;} }
     if(cmd=="/melody"||cmd=="/mel"||(root&&sub=="melody")){ MelodyHandleCommand(rest(cmd=="/melody"||cmd=="/mel"?1:2)); return true; }
     if(cmd=="/stopsong"&&MelodyHandleStopsong())return true; // Zeal desync guard: swallow unless bard singing a song
+    if(cmd=="/ctjoin"){
+      const auto args=rest(1);
+      std::string hostport;
+      if(args.size()==1)hostport=args[0];
+      else if(args.size()==2)hostport=args[0]+":"+args[1];
+      const auto colon=hostport.rfind(':');
+      int port=0; bool ok=false;
+      if(colon!=std::string::npos&&colon>0&&colon+1<hostport.size()){
+        const std::string portStr=hostport.substr(colon+1);
+        ok=MelodyParseInt(portStr,port)&&port>=1&&port<=65535;
+      }
+      if(!ok){
+        std::string cur; {Guard guard;cur=cfg.crosstalkRelay;}
+        reply="Crosstalk relay: "+(cur.empty()?std::string("(none)")+" - ":cur+" - ")+"Usage: /ctjoin <host> <port>";
+        return true;
+      }
+      {Guard guard;cfg.crosstalkRelay=hostport;cfg.crosstalk=true;}
+      Save();
+      reply="Crosstalk relay set to "+hostport+".";
+      return true;
+    }
     if(cmd=="/hidecorpse"||cmd=="/hc"||cmd=="/hideco"||cmd=="/hidec"||cmd=="/lootall"||cmd=="/linkall"||cmd=="/lootlast"||cmd=="/lootctrl"||cmd=="/protect"){
       LootHandleCommand(cmd,rest(1));
       return true;
