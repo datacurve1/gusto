@@ -219,6 +219,7 @@ const std::vector<std::string>& AdvSkinFolders();
 std::string AdvActiveSkinName();
 
 void EnsureAdvSoundsLoaded(); // defined after AdvEndsWithSoundExt below
+void AdvReloadSounds(); void AdvReloadEmotes(); // force rescan of gusto-sounds / gusto-emoticons
 void EnsureAdvEmoteNames(); // defined after AdvEndsWithSoundExt below
 std::string AdvResolveSoundToken(const std::string& body); // chat sound token -> pack filename (or "")
 bool AdvEndsWithSoundExt(std::string_view s); // defined below (after DrawChatBubbles)
@@ -1846,8 +1847,8 @@ void Action(int a) {
   auto tags=GetTagDisplayOptions();
   if(a>=6000 && a<7000){const int idx=a-6000;const auto& roster=RaidRoster();if(idx>=0&&idx<int(roster.size())){std::string cmd="/target "+roster[idx].name;SubmitHudCommand(cmd.c_str());}return;}
 
-  if (a == 326) { advSoundOpen = !advSoundOpen; if (advSoundOpen) { advEmoteOpen = false; EnsureAdvSoundsLoaded(); advPanelScroll = 0; } return; }
-  if (a == 327) { advEmoteOpen = !advEmoteOpen; if (advEmoteOpen) { advSoundOpen = false; EnsureAdvEmoteNames(); advPanelScroll = 0; } return; }
+  if (a == 326) { advSoundOpen = !advSoundOpen; if (advSoundOpen) { advEmoteOpen = false; AdvReloadSounds(); advPanelScroll = 0; } return; }
+  if (a == 327) { advEmoteOpen = !advEmoteOpen; if (advEmoteOpen) { advSoundOpen = false; AdvReloadEmotes(); advPanelScroll = 0; } return; }
   if (a >= 10000) { // sound panel items (moved out of the 400s: collided with Colors actions 500-595)
     const int idx = a - 10000;
     EnsureAdvSoundsLoaded();
@@ -9007,6 +9008,18 @@ void EnsureAdvEmoteNames() {
   advEmoteNames.reserve(bubbleEmoticons.size());
   for (const auto& kv : bubbleEmoticons) advEmoteNames.push_back(kv.first);
   std::sort(advEmoteNames.begin(), advEmoteNames.end());
+}
+void AdvReloadSounds() {
+  advSoundsTried = false;
+  advSoundFiles.clear();
+  EnsureAdvSoundsLoaded();
+}
+void AdvReloadEmotes() {
+  advEmoteTried = false;
+  advEmoteNames.clear();
+  emoticonsLoadTried = false;
+  bubbleEmoticons.clear();
+  EnsureAdvEmoteNames();
 }
 bool AdvIsSoundToken(const std::string& s) { return AdvEndsWithSoundExt(s) || AdvIsSndPrefixToken(s); }
 std::string AdvResolveSoundToken(const std::string& body) {
