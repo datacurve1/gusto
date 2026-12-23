@@ -98,6 +98,8 @@ using IdInspectFn = void(__cdecl*)(void*);
 extern IdSetItemFn originalSetItem;
 extern IdSetSpellFn originalSetSpell;
 extern IdInspectFn originalMsgInspectItem;
+extern std::vector<void*> g_idPoolWindows;
+extern void* g_idMouseoverWindow;
 BYTE IdByteAt(const void* p, std::size_t off); // fwd: defined with item-display block
 int IdIntAt(const void* p, std::size_t off);
 void MoTick();
@@ -1584,6 +1586,39 @@ void AdvInsertIntoChatInput(const std::string& text) { // panel/token click: que
   advChatCursor += ins.size();
   AdvSetFocus(true);
 }
+void* ZealWindowPtr(std::uintptr_t fieldVa); // fwd (defined below, anonymous namespace)
+struct HudOccRect { float l, t, r, b; };
+bool g_chatRaised = false; // Gusto Chat raised over native windows (click-to-front, Main Chat layer)
+std::vector<HudOccRect> HudNativeOccluderRects() {
+  std::vector<HudOccRect> out;
+  auto consider = [&](void* wnd) {
+    if (!wnd) return;
+    BYTE vis = 0;
+    if (!Read(wnd, 0x50, vis) || !vis) return;
+    BYTE mini = 0;
+    Read(wnd, 0x52, mini);
+    if (mini) return;
+    int l = 0, tt = 0, r = 0, b = 0;
+    Read(wnd, 0x30, l); Read(wnd, 0x34, tt); Read(wnd, 0x38, r); Read(wnd, 0x3c, b);
+    if (r <= l || b <= tt) return;
+    out.push_back({(float)l, (float)tt, (float)r, (float)b});
+  };
+  for (std::uintptr_t va = 0x63d5d4; va <= 0x63d6b0; va += 4) consider(ZealWindowPtr(va));
+  if (void* mgr = ZealWindowPtr(0x63d6b8))
+    for (int i = 0; i < 0x11; ++i) {
+      void* cw = nullptr;
+      Read(mgr, std::size_t(4 + i * 4), cw);
+      consider(cw);
+    }
+  for (void* w : g_idPoolWindows) consider(w);
+  consider(g_idMouseoverWindow);
+  return out;
+}
+bool HudPointInOccluders(float x, float y) {
+  for (const auto& o : HudNativeOccluderRects())
+    if (x >= o.l && x <= o.r && y >= o.t && y <= o.b) return true;
+  return false;
+}
 bool OwnedPoint(float x, float y) {
   if (MapHit(x, y))
     return true;
@@ -1592,6 +1627,9 @@ bool OwnedPoint(float x, float y) {
   if (menu && x >= menuX && x <= menuX + menuW && y >= menuY &&
       y <= menuY + menuH)
     return true;
+  if (cfg.advChat && advChatBounds.w > 0 && Inside(x, y, advChatBounds) && !g_chatRaised &&
+      HudPointInOccluders(x, y))
+    return false; // native window over the chat area owns this point
   for (auto b : buttons)
     if (Inside(x, y, b))
       return true;
@@ -2061,6 +2099,30 @@ LRESULT CALLBACK HudWndProc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp) {
     if (message == WM_LBUTTONDOWN && advChatFocus && cfg.advChat &&
         advChatBounds.w > 0 && !Inside(x, y, advChatBounds))
       AdvSetFocus(false);
+    // Gusto Chat z-order follows Main Chat: clicking Main Chat or the (visible
+    // part of) Gusto Chat raises it over native windows; clicking another
+    // native window lowers it behind them again.
+    bool occludedClick = false;
+    if (message == WM_LBUTTONDOWN && cfg.advChat && advChatBounds.w > 0) {
+      const bool inChat = Inside(x, y, advChatBounds);
+      bool inMain = false;
+      if (void* mgr = ZealWindowPtr(0x63d5d0)) {
+        void* mc = nullptr;
+        Read(mgr, 0, mc);
+        if (mc) {
+          int l = 0, tt = 0, r = 0, b = 0;
+          Read(mc, 0x30, l); Read(mc, 0x34, tt); Read(mc, 0x38, r); Read(mc, 0x3c, b);
+          inMain = x >= l && x <= r && y >= tt && y <= b;
+        }
+      }
+      bool inOcc = false;
+      if (!inMain && (inChat || g_chatRaised)) inOcc = HudPointInOccluders(x, y);
+      if (inMain || (inChat && (!inOcc || g_chatRaised)))
+        g_chatRaised = true;
+      else if (inOcc)
+        g_chatRaised = false;
+      occludedClick = !g_chatRaised && inChat && inOcc;
+    }
     if (message == WM_SETCURSOR && LOWORD(lp)==HTCLIENT && OwnedPoint(x,y) && !ExpandedMapSuppressesCursor()) {
       arrowCursor=true;
       consumed=true;
@@ -2223,7 +2285,7 @@ LRESULT CALLBACK HudWndProc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp) {
           if (button) break;
         }
       }
-      if (!button && cfg.advChat && advChatBounds.w > 0 && Inside(x, y, advChatBounds)) {
+      if (!button && !occludedClick && cfg.advChat && advChatBounds.w > 0 && Inside(x, y, advChatBounds)) {
         // Resize grip first: it overlaps the input box's bottom-right corner.
         if (Inside(x, y, advResizeRect)) {
           advResizing = true; advResizeStartX = x; advResizeStartY = y;
@@ -2241,7 +2303,7 @@ LRESULT CALLBACK HudWndProc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp) {
           advDragging = true; advDragDX = x - cfg.advChatX; advDragDY = y - cfg.advChatY; button = true;
         } else if (!Inside(x, y, advTitleRect)) AdvSetFocus(false);
       }
-      if (!button) for (auto b : buttons)
+      if (!button && !(occludedClick && cfg.advChat && advChatBounds.w > 0 && Inside(x, y, advChatBounds))) for (auto b : buttons)
         if (Inside(x, y, b)) {
           if (b.action==75) { arrowSliding=true; UpdateArrowSlider(x); }
           else if (b.action==190) { buffDragging=true; buffDragX=x-cfg.buffX; buffDragY=y-cfg.buffY; }
@@ -8151,51 +8213,47 @@ void DrawHudQuarmWorldPass(IDirect3DDevice8* device) {
     // tooltips, options) occlude them just like Main Chat. Owns the
     // per-frame buttons reset.
     canvas.Depth(false);
-    buttons.clear();
-    if (cfg.advChat) {
-      // Occlusion by visible native windows (pInstWindows range, excluding the
-      // two manager hacks): subtract their rects from the chat rect and draw
-      // the chat layer clipped to the remainder, so native windows opened
-      // over the chat area cover it like they cover Main Chat.
-      struct OccRect { float l, t, r, b; };
-      OccRect chatR;
-      if (advChatBounds.w > 0)
-        chatR = {advChatBounds.x, advChatBounds.y, advChatBounds.x + advChatBounds.w, advChatBounds.y + advChatBounds.h};
-      else
-        chatR = {cfg.advChatX, cfg.advChatY, cfg.advChatX + cfg.advChatW, cfg.advChatY + cfg.advChatH};
-      std::vector<OccRect> vis{chatR};
-      for (std::uintptr_t va = 0x63d5d4; va <= 0x63d6b0 && !vis.empty(); va += 4) {
-        void* wnd = ZealWindowPtr(va);
-        if (!wnd) continue;
-        if (!IdByteAt(wnd, 0x50)) continue; // IsVisible
-        if (IdByteAt(wnd, 0x52)) continue;  // IsMinimized
-        const OccRect wr{(float)IdIntAt(wnd, 0x30), (float)IdIntAt(wnd, 0x34),
-                         (float)IdIntAt(wnd, 0x38), (float)IdIntAt(wnd, 0x3c)};
-        if (wr.r <= wr.l || wr.b <= wr.t) continue;
-        std::vector<OccRect> next;
-        for (const auto& r : vis) {
-          const float il = std::max(r.l, wr.l), it = std::max(r.t, wr.t);
-          const float ir = std::min(r.r, wr.r), ib = std::min(r.b, wr.b);
-          if (il >= ir || it >= ib) { next.push_back(r); continue; }
-          if (r.t < it) next.push_back({r.l, r.t, r.r, it});
-          if (ib < r.b) next.push_back({r.l, ib, r.r, r.b});
-          if (r.l < il) next.push_back({r.l, it, il, ib});
-          if (ir < r.r) next.push_back({ir, it, r.r, ib});
+    if (!g_chatRaised) {
+      buttons.clear();
+      if (cfg.advChat) {
+        // Clip-by-occluders: subtract visible native window rects (fully
+        // opaque for our purposes, incl. translucent areas) from the chat
+        // rect and draw clipped to the remainder.
+        struct OccRect { float l, t, r, b; };
+        OccRect chatR;
+        if (advChatBounds.w > 0)
+          chatR = {advChatBounds.x, advChatBounds.y, advChatBounds.x + advChatBounds.w, advChatBounds.y + advChatBounds.h};
+        else
+          chatR = {cfg.advChatX, cfg.advChatY, cfg.advChatX + cfg.advChatW, cfg.advChatY + cfg.advChatH};
+        std::vector<OccRect> vis{chatR};
+        for (const auto& o : HudNativeOccluderRects()) {
+          if (vis.empty()) break;
+          const HudOccRect& wr = o;
+          std::vector<OccRect> next;
+          for (const auto& r : vis) {
+            const float il = std::max(r.l, wr.l), it = std::max(r.t, wr.t);
+            const float ir = std::min(r.r, wr.r), ib = std::min(r.b, wr.b);
+            if (il >= ir || it >= ib) { next.push_back(r); continue; }
+            if (r.t < it) next.push_back({r.l, r.t, r.r, it});
+            if (ib < r.b) next.push_back({r.l, ib, r.r, r.b});
+            if (r.l < il) next.push_back({r.l, it, il, ib});
+            if (ir < r.r) next.push_back({ir, it, r.r, ib});
+          }
+          vis = std::move(next);
         }
-        vis = std::move(next);
-      }
-      if (vis.size() == 1 && vis[0].l == chatR.l && vis[0].t == chatR.t &&
-          vis[0].r == chatR.r && vis[0].b == chatR.b) {
-        DrawAdvChatWindow(view);
-      } else {
-        for (const auto& r : vis) {
-          canvas.SetClipRect(true, r.l, r.t, r.r, r.b);
+        if (vis.size() == 1 && vis[0].l == chatR.l && vis[0].t == chatR.t &&
+            vis[0].r == chatR.r && vis[0].b == chatR.b) {
           DrawAdvChatWindow(view);
+        } else {
+          for (const auto& r : vis) {
+            canvas.SetClipRect(true, r.l, r.t, r.r, r.b);
+            DrawAdvChatWindow(view);
+          }
+          canvas.SetClipRect(false, 0, 0, 0, 0);
         }
-        canvas.SetClipRect(false, 0, 0, 0, 0);
       }
     }
-    if (menu) DrawMenu(view);
+    if (menu && !g_chatRaised) DrawMenu(view);
   }
   canvas.Flush();
   device->ApplyStateBlock(saved);
@@ -10969,8 +11027,14 @@ void DrawHudOverlay(IDirect3DDevice8 *device, void *render) {
   if (FAILED(device->GetViewport(&viewport)))
     return;
   canvas.Begin();
-  // Gusto Chat + menu draw in the world pass (native-window layer); overlay
-  // buttons append after them (buttons reset lives in the world pass).
+  // Gusto Chat + menu normally draw in the world pass clipped by native
+  // windows (Main Chat layer); when raised by a click they draw here instead,
+  // over native windows, and own the buttons reset for this frame.
+  if (g_chatRaised) {
+    buttons.clear();
+    if (cfg.advChat) DrawAdvChatWindow(viewport);
+    if (menu) DrawMenu(viewport);
+  }
   DrawOverheadBars(render,viewport,player,2);
   if (fullMap || mapGesture.preview)
     DrawFullMap(player, viewport);
