@@ -118,7 +118,10 @@ MovePlayer 60fps gate, levitation fall multiplier operand;
 `patches.cpp` was already fully ported in ZealApplyClientPatches),
 page-10 binds (`page10_binds.cpp`: hotbar page-10 press via temporary
 page swap around ExecuteCmd, social page-10 lines from the char ini
-with /pause delays). Rendering
+with /pause delays), output files (`outputfile.cpp`:
+`/outputfile|/output|/out` inventory/spellbook/quarmy (CRC32-checked)/
+raidlist exports, #popflags capture with optional chat hiding, camp
+export via GameCamp detour with auto-sit/dismount). Rendering
 layers:
 Gusto Chat/menu draw in the BeginScene world pass clipped (CPU
 triangle clip) by visible native window rects so native windows

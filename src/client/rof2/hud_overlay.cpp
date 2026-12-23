@@ -179,6 +179,10 @@ extern int(__fastcall* originalMovePlayer)(void*, int, void*);
 void PhysInstall(); void PhysTick();
 void P10Tick(); // Zeal page10_binds social queue tick
 void P10PressHotbutton(int slot); void P10ExecuteSocial(int button);
+void OfTick(); // Zeal outputfile popflags capture scheduler
+bool OfCapturePopflags(const char* text, int chatColor); // Zeal outputfile popflags capture
+void __fastcall OfGameCampHook(void*, int); // Zeal outputfile GameCamp detour
+extern void(__fastcall* originalGameCamp)(void*, int);
 void __fastcall IdSetItemHook(void*, int, void*, bool);
 void __fastcall IdSetSpellHook(void*, int, int, bool, int);
 void __cdecl IdInspectItemHook(void*);
@@ -331,6 +335,7 @@ struct Settings {
   bool hideFakeSlots=false; // Zeal ui_hide_fake_slots HideFakeSlots
   bool classicMusic=false; // Zeal music ClassicMusic
   bool classicClasses=false; // Zeal chat ClassicClasses (class title level threshold)
+  bool exportOnCamp=false, popFlagsHide=false, popFlagsOnCamp=false; int exportFormat=0; // Zeal outputfile settings
   bool castAutoStand=true,spellBookAutoStand=true,enhancedAutoRun=false,autoFollowEnable=false; float autoFollowDistance=15.f; // Zeal player_movement
   bool netstatVisible=true,tooltipAllContainers=false; int tooltipTimeout=500; // Zeal netstat/tooltip
   bool buffPanel=false; // Gusto custom buff panel (opt-in; native timers default)
@@ -691,7 +696,7 @@ void Save() {
   put(L"Scale", cfg.scale);
   put(L"Smoothing", cfg.smoothing);
   put(L"Fov", cfg.fov); put(L"SensX",cfg.sensX); put(L"SensY",cfg.sensY); put(L"Sens3X",cfg.sens3X); put(L"Sens3Y",cfg.sens3Y); put(L"OldSens",cfg.useOldSens); put(L"CamLock",cfg.camLock); put(L"SelfClickThru",cfg.selfClickThru); put(L"PlayerClickThru",cfg.playerClickThru); put(L"LeftClickCon",cfg.leftClickCon); put(L"DampenLev",cfg.dampenLev); put(L"ToggleOverheadView",cfg.toggleOverheadView); put(L"ToggleZealView",cfg.toggleZealView); put(L"ToggleFree1View",cfg.toggleFree1View); put(L"ToggleFree2View",cfg.toggleFree2View); put(L"PanDelay",cfg.panDelay); put(L"RecastTimers",cfg.recastTimers); put(L"RecastTimersLeftAlign",cfg.recastLeftAlign); put(L"BuffClickThru",cfg.buffClickThru); put(L"ZealInput",cfg.zealInput); put(L"BrownSkeletons",cfg.brownSkeletons); put(L"LootHideLooted",cfg.lootHideLooted); put(L"LootCtrlRightClick",cfg.lootCtrlRightClick); put(L"LootCompactLinkAll",cfg.lootCompactLinkAll); put(L"LootAltDelimiter",cfg.lootAltDelimiter); put(L"LootLastItem",cfg.lootLastItem); put(L"ProtectEnabled",cfg.protectEnabled); put(L"ProtectValue",cfg.protectValue); put(L"TellWindowsEnabled",cfg.tellWindowsEnabled); put(L"TellWindowsHistory",cfg.tellWindowsHistory); put(L"ShowHelm",cfg.showHelm); put(L"LockToggleBagSlot",cfg.lockToggleBagSlot); put(L"AltTransportCats",cfg.altTransportCats); put(L"CharSelectZone",cfg.charSelectZone); put(L"MouseoverTooltips",cfg.mouseoverTooltips); put(L"MouseoverMaxWidth",cfg.mouseoverMaxWidth); put(L"MouseoverMaxHeight",cfg.mouseoverMaxHeight); put(L"MouseoverSmartScroll",cfg.mouseoverSmartScroll); put(L"EnhancedSpellInfo",cfg.enhancedSpellInfo); put(L"ShowSpellId",cfg.showSpellId); put(L"CastAutoStand",cfg.castAutoStand); put(L"SpellBookAutoStand",cfg.spellBookAutoStand); put(L"EnhancedAutoRun",cfg.enhancedAutoRun);
-  put(L"AutoFollowEnable",cfg.autoFollowEnable); put(L"AutoFollowDistance",cfg.autoFollowDistance); put(L"NetstatVisibilityState",cfg.netstatVisible); put(L"AltAllContainers",cfg.tooltipAllContainers); put(L"TooltipTime",cfg.tooltipTimeout); put(L"BuffPanel",cfg.buffPanel); put(L"SpellFxDisableSprites",cfg.spellFxDisableSprites); put(L"SpellFxBardEffects",cfg.spellFxBardEffects); put(L"SpellFxClassic",cfg.spellFxClassic); put(L"SpellFxBuffEffects",cfg.spellFxBuffEffects); put(L"SpellFxHealingEffects",cfg.spellFxHealingEffects); put(L"BandolierBagSlot",cfg.bandolierBagSlot); put(L"SingleClickGive",cfg.singleClickGive); put(L"SingleClickLogTrade",cfg.singleClickLogTrade); put(L"RightClickToEquip",cfg.rightClickEquip); put(L"ClickFromInventory",cfg.clickFromInventory); put(L"UseAltForClicky",cfg.useAltForClicky); put(L"AddGroupColors",cfg.addGroupColors); put(L"HideFakeSlots",cfg.hideFakeSlots); put(L"ClassicMusic",cfg.classicMusic); put(L"ClassicClasses",cfg.classicClasses);
+  put(L"AutoFollowEnable",cfg.autoFollowEnable); put(L"AutoFollowDistance",cfg.autoFollowDistance); put(L"NetstatVisibilityState",cfg.netstatVisible); put(L"AltAllContainers",cfg.tooltipAllContainers); put(L"TooltipTime",cfg.tooltipTimeout); put(L"BuffPanel",cfg.buffPanel); put(L"SpellFxDisableSprites",cfg.spellFxDisableSprites); put(L"SpellFxBardEffects",cfg.spellFxBardEffects); put(L"SpellFxClassic",cfg.spellFxClassic); put(L"SpellFxBuffEffects",cfg.spellFxBuffEffects); put(L"SpellFxHealingEffects",cfg.spellFxHealingEffects); put(L"BandolierBagSlot",cfg.bandolierBagSlot); put(L"SingleClickGive",cfg.singleClickGive); put(L"SingleClickLogTrade",cfg.singleClickLogTrade); put(L"RightClickToEquip",cfg.rightClickEquip); put(L"ClickFromInventory",cfg.clickFromInventory); put(L"UseAltForClicky",cfg.useAltForClicky); put(L"AddGroupColors",cfg.addGroupColors); put(L"HideFakeSlots",cfg.hideFakeSlots); put(L"ClassicMusic",cfg.classicMusic); put(L"ClassicClasses",cfg.classicClasses); put(L"ExportOnCamp",cfg.exportOnCamp); put(L"ExportFormat",cfg.exportFormat); put(L"PopFlagsHide",cfg.popFlagsHide); put(L"PopFlagsOnCamp",cfg.popFlagsOnCamp);
   put(L"MaxZoom", cfg.maxZoom);
   section.push_back(L'\0');
   if (!WritePrivateProfileSectionW(L"GustoHUD",section.c_str(),settingsPath.c_str()))
@@ -954,7 +959,7 @@ void Load() {
   cfg.enhancedAutoRun=get(L"EnhancedAutoRun",0)!=0; cfg.autoFollowEnable=get(L"AutoFollowEnable",0)!=0;
   cfg.autoFollowDistance=number(L"AutoFollowDistance",15.f,1,50); cfg.netstatVisible=get(L"NetstatVisibilityState",1)!=0; cfg.tooltipAllContainers=get(L"AltAllContainers",0)!=0;
   cfg.tooltipTimeout=std::clamp(get(L"TooltipTime",500),0,60000); cfg.buffPanel=get(L"BuffPanel",0)!=0;
-  cfg.spellFxDisableSprites=get(L"SpellFxDisableSprites",0)!=0; cfg.spellFxBardEffects=std::clamp(get(L"SpellFxBardEffects",0),0,3); cfg.spellFxClassic=get(L"SpellFxClassic",0)!=0; cfg.spellFxBuffEffects=std::clamp(get(L"SpellFxBuffEffects",-1),-1,1); cfg.spellFxHealingEffects=std::clamp(get(L"SpellFxHealingEffects",-1),-1,1); cfg.bandolierBagSlot=std::clamp(get(L"BandolierBagSlot",0),0,8); cfg.singleClickGive=get(L"SingleClickGive",0)!=0; cfg.singleClickLogTrade=get(L"SingleClickLogTrade",0)!=0; cfg.rightClickEquip=get(L"RightClickToEquip",0)!=0; cfg.clickFromInventory=get(L"ClickFromInventory",1)!=0; cfg.useAltForClicky=get(L"UseAltForClicky",1)!=0; cfg.addGroupColors=get(L"AddGroupColors",0)!=0; cfg.hideFakeSlots=get(L"HideFakeSlots",0)!=0; cfg.classicMusic=get(L"ClassicMusic",0)!=0; cfg.classicClasses=get(L"ClassicClasses",0)!=0;
+  cfg.spellFxDisableSprites=get(L"SpellFxDisableSprites",0)!=0; cfg.spellFxBardEffects=std::clamp(get(L"SpellFxBardEffects",0),0,3); cfg.spellFxClassic=get(L"SpellFxClassic",0)!=0; cfg.spellFxBuffEffects=std::clamp(get(L"SpellFxBuffEffects",-1),-1,1); cfg.spellFxHealingEffects=std::clamp(get(L"SpellFxHealingEffects",-1),-1,1); cfg.bandolierBagSlot=std::clamp(get(L"BandolierBagSlot",0),0,8); cfg.singleClickGive=get(L"SingleClickGive",0)!=0; cfg.singleClickLogTrade=get(L"SingleClickLogTrade",0)!=0; cfg.rightClickEquip=get(L"RightClickToEquip",0)!=0; cfg.clickFromInventory=get(L"ClickFromInventory",1)!=0; cfg.useAltForClicky=get(L"UseAltForClicky",1)!=0; cfg.addGroupColors=get(L"AddGroupColors",0)!=0; cfg.hideFakeSlots=get(L"HideFakeSlots",0)!=0; cfg.classicMusic=get(L"ClassicMusic",0)!=0; cfg.classicClasses=get(L"ClassicClasses",0)!=0; cfg.exportOnCamp=get(L"ExportOnCamp",0)!=0; cfg.exportFormat=std::clamp(get(L"ExportFormat",0),0,1); cfg.popFlagsHide=get(L"PopFlagsHide",0)!=0; cfg.popFlagsOnCamp=get(L"PopFlagsOnCamp",0)!=0;
   CcApplyByte();
 }
 void UpdateZoom() {
@@ -2095,6 +2100,11 @@ void Action(int a) {
   case 357: { Guard guard; cfg.hideFakeSlots=!cfg.hideFakeSlots; } HfsUpdateVisibility(); break;
   case 358: { Guard guard; cfg.classicMusic=!cfg.classicMusic; } break;
   case 359: { Guard guard; cfg.classicClasses=!cfg.classicClasses; } CcApplyByte(); break;
+  case 360: { Guard guard; cfg.exportOnCamp=!cfg.exportOnCamp; } break;
+  case 361: { Guard guard; cfg.popFlagsHide=!cfg.popFlagsHide; } break;
+  case 362: { Guard guard; cfg.popFlagsOnCamp=!cfg.popFlagsOnCamp; } break;
+  case 364: { Guard guard; cfg.exportFormat=0; } break;
+  case 365: { Guard guard; cfg.exportFormat=1; } break;
   case 229: cfg.mainChatFiltersOff=!cfg.mainChatFiltersOff; break; // per-tab suppression in ChatHook
   case 230: cfg.crosstalk=!cfg.crosstalk; if(!cfg.crosstalk){CrosstalkStop();g_xtWorkerActive=false;g_xtWorkerKey.clear();} break;
   case 41: cfg.healing=!cfg.healing; break;
@@ -4146,6 +4156,10 @@ void DrawMenu(const D3DVIEWPORT8 &view) {
     row("Hide empty bag slots",cfg.hideFakeSlots,357);
     row("Classic combat music",cfg.classicMusic,358);
     row("Classic class names (50+ titles)",cfg.classicClasses,359);
+    row("Export files on camp",cfg.exportOnCamp,360);
+    row("Hide #popflags reply",cfg.popFlagsHide,361);
+    row("Include popflags on camp",cfg.popFlagsOnCamp,362);
+    adjust("Output file format: "+std::to_string(cfg.exportFormat),364,365);
   }
 }
 
@@ -6619,6 +6633,7 @@ int __cdecl ProcessMouseAndGetKeyHook(){
   RdTick(); // Zeal raid.cpp queued raidmove sender
   PhysTick(); // Zeal physics.cpp move-timer reset on zone
   P10Tick(); // Zeal page10_binds social queue
+  OfTick(); // Zeal outputfile popflags sends/finish
   return result;
 }
 using ProcMouseFn=void(__fastcall*)(void*,void*,int);
@@ -7074,7 +7089,7 @@ std::vector<std::string> ZealCommandMatches(const std::string& prefix){
       if(!name.empty()&&ZealStartsWithCi(name,prefix)&&(localized.empty()||name!=localized))result.push_back(name);
     }
   }
-  static const char* kGustoCommands[]={"/gusto","/assistbar","/raidbars","/targetring","/timestamp","/triggers","/abbreviatedchat","/classchatcolors","/ct","/tag","/pipe","/pipedelay","/pipeverbose","/pipespells","/pipeconsider","/camera","/map","/minimap","/fcd","/drag","/sit","/autoaaswitch","/buffpos","/helptarget","/resetexp","/targetprevious","/tellconsent","/replyconsent","/consentclerics","/consentmonks","/consentrogues","/melody","/mel","/stopsong","/ctjoin","/spelleffects","/spellfx","/autofire","/af","/bandolier","/band","/bd","/singleclick","/sortgroup","/sg","/timer","/zealinput","/autoconsent","/classicclasses","/autoraidinvite","/optchat","/raidmove","/raidpromote","/raidmoves","/cc","/ari","/rm","/rp"};
+  static const char* kGustoCommands[]={"/gusto","/assistbar","/raidbars","/targetring","/timestamp","/triggers","/abbreviatedchat","/classchatcolors","/ct","/tag","/pipe","/pipedelay","/pipeverbose","/pipespells","/pipeconsider","/camera","/map","/minimap","/fcd","/drag","/sit","/autoaaswitch","/buffpos","/helptarget","/resetexp","/targetprevious","/tellconsent","/replyconsent","/consentclerics","/consentmonks","/consentrogues","/melody","/mel","/stopsong","/ctjoin","/spelleffects","/spellfx","/autofire","/af","/bandolier","/band","/bd","/singleclick","/sortgroup","/sg","/timer","/zealinput","/autoconsent","/classicclasses","/autoraidinvite","/optchat","/raidmove","/raidpromote","/raidmoves","/cc","/ari","/rm","/rp","/outputfile","/output","/out"};
   for(const char* c:kGustoCommands)
     if(ZealStartsWithCi(c,prefix)&&std::find(result.begin(),result.end(),c)==result.end())result.push_back(c);
   return result;
@@ -8186,6 +8201,7 @@ bool InstallHudHooks(HMODULE module, const ValidatedClient &validation) {
     installRuntime(0x54d964,15,reinterpret_cast<void*>(&PhysProcessHook),reinterpret_cast<void**>(&originalProcessPhysics)); // Zeal physics ProcessPhysics (len15)
     installRuntime(0x504765,13,reinterpret_cast<void*>(&PhysMovePlayerHook),reinterpret_cast<void**>(&originalMovePlayer)); // Zeal physics MovePlayer (len13)
     PhysInstall(); // Zeal physics: lev fall multiplier operand + move timers
+    installRuntime(0x530c7b,5,reinterpret_cast<void*>(&OfGameCampHook),reinterpret_cast<void**>(&originalGameCamp)); // Zeal outputfile GameCamp (len5: stolen mov)
     installRuntime(0x53d026,9,reinterpret_cast<void*>(&GetZoneInfoHook),reinterpret_cast<void**>(&originalGetZoneInfo));
     installRuntime(0x528e16,9,reinterpret_cast<void*>(&ProcessDeathHook),reinterpret_cast<void**>(&originalProcessDeath));
     installRuntime(0x4c0dab,9,reinterpret_cast<void*>(&CanIBreatheHook),reinterpret_cast<void**>(&originalCanIBreathe));
@@ -11405,6 +11421,7 @@ void HudChatText(const char* text, int chatColor) {
     text = aiReplaced.c_str();
     chatColor = 0; // Zeal CHATCOLOR_DEFAULT
   }
+  if (OfCapturePopflags(text, chatColor)) text = ""; // Zeal outputfile popflags hide
   {
     std::string stamped = HudTimestampedText(HudClassTagText(text).c_str());
     int advChannel = 0;
@@ -16359,6 +16376,460 @@ void P10Tick() {
   }
 }
 
+
+// ---- Zeal outputfile.cpp port (/outputfile exports + camp export) ----
+void(__fastcall* originalGameCamp)(void*, int) = nullptr;
+bool g_ofPfPending = false;
+bool g_ofPfVerbose = false;
+bool g_ofPfInReply = false;
+int g_ofPfSent = 0;
+ULONGLONG g_ofPfNextTick = 0;
+ULONGLONG g_ofPfFinishTick = 0;
+std::string g_ofPfCharacter;
+std::string g_ofPfFilename;
+std::vector<std::string> g_ofPfLines;
+std::string OfTimestamp() {
+  const std::time_t raw = std::time(nullptr);
+  std::tm tmv{};
+  if (const std::tm* p = std::localtime(&raw)) tmv = *p;
+  char buf[32] = {};
+  std::strftime(buf, sizeof(buf), "%Y-%m-%d_%H-%M-%S", &tmv);
+  return buf;
+}
+unsigned int OfCrc32(const std::string& data) {
+  // Standard zlib CRC32 (miniz mz_crc32 with MZ_CRC32_INIT == zlib crc32(0,...)).
+  static unsigned int table[256] = {};
+  static bool built = false;
+  if (!built) {
+    for (unsigned int i = 0; i < 256; ++i) {
+      unsigned int c = i;
+      for (int k = 0; k < 8; ++k) c = (c & 1) ? (0xedb88320u ^ (c >> 1)) : (c >> 1);
+      table[i] = c;
+    }
+    built = true;
+  }
+  unsigned int crc = 0xffffffffu;
+  for (const unsigned char ch : data) crc = table[(crc ^ ch) & 0xff] ^ (crc >> 8);
+  return crc ^ 0xffffffffu;
+}
+std::string OfEquipSlotName(int idx, bool newFormat) {
+  switch (idx) {
+    case 0: return newFormat ? "Ear1" : "Ear";
+    case 3: return newFormat ? "Ear2" : "Ear";
+    case 1: return "Head";
+    case 2: return "Face";
+    case 4: return "Neck";
+    case 5: return "Shoulders";
+    case 6: return "Arms";
+    case 7: return "Back";
+    case 8: return newFormat ? "Wrist1" : "Wrist";
+    case 9: return newFormat ? "Wrist2" : "Wrist";
+    case 10: return "Range";
+    case 11: return "Hands";
+    case 12: return "Primary";
+    case 13: return "Secondary";
+    case 14: return newFormat ? "Finger1" : "Fingers";
+    case 15: return newFormat ? "Finger2" : "Fingers";
+    case 16: return "Chest";
+    case 17: return "Legs";
+    case 18: return "Feet";
+    case 19: return "Waist";
+    case 20: return "Ammo";
+    default: return "Unknown";
+  }
+}
+bool OfIsContainer(void* item) {
+  return item && IdByteAt(item, 0xb2) == 1 && IdByteAt(item, 0x10d) > 0;
+}
+int OfTotalBankSlots() {
+  int total = 0;
+  const auto ta = VA(0x4ce985, 4);
+  if (ta) Read(reinterpret_cast<void*>(ta), 0, total);
+  int sizeVal = 0;
+  const auto sa = VA(0x40b037, 4);
+  if (sa) Read(reinterpret_cast<void*>(sa), 0, sizeVal);
+  if (total == 60 && sizeVal == 0x21a4) return 60;
+  return 8; // GAME_NUM_INVENTORY_BANK_SLOTS fallback
+}
+int OfPersonalBankSlots() { return OfTotalBankSlots() == 60 ? 30 : 8; }
+std::string OfGuildName(short guildId) {
+  const auto a = VA(0x54c7e1, 5);
+  if (!a) return {};
+  using Fn = const char*(__cdecl*)(short);
+  const char* desc = reinterpret_cast<Fn>(a)(guildId);
+  return desc ? desc : "";
+}
+void OfWriteToFile(const std::string& data, const std::string& fileArg, const std::string& optionalName,
+                   bool addHostTag) {
+  std::string filename = optionalName;
+  if (filename.empty()) {
+    void* ci = SsCharInfo();
+    char buf[64] = {};
+    if (ci) Read(ci, 0x02, buf);
+    buf[63] = 0;
+    filename = std::string(buf) + "-" + fileArg;
+    if (addHostTag) filename += P10HostTag();
+  }
+  filename += ".txt";
+  std::ofstream file((SpellGameDirectory() / std::filesystem::path(filename)).string());
+  file << data;
+}
+void OfInventorySection(std::ostringstream& oss, void* ci, bool newFormat) {
+  const char* t = "\t";
+  const char* countTitle = newFormat ? "Count/Charges" : "Count";
+  oss << "Location" << t << "Name" << t << "ID" << t << countTitle << t << "Slots" << std::endl;
+  auto itemLine = [&](const std::string& loc, void* item, bool containerLine) {
+    if (item && OfIsContainer(item) && containerLine) {
+      const int capacity = IdByteAt(item, 0x10d);
+      oss << loc << t << BdItemName(item) << t << BdItemId(item) << t << 1 << t << capacity << std::endl;
+      for (int j = 0; j < capacity && j < 10; ++j) {
+        void* sub = nullptr;
+        Read(item, std::size_t(0xe4 + j * 4), sub);
+        oss << loc << "-Slot" << j + 1 << t << (sub ? BdItemName(sub) : "Empty") << t
+            << (sub ? BdItemId(sub) : 0) << t << (sub ? (int)IdByteAt(sub, 0x116) : 0) << t << 0 << std::endl;
+      }
+    } else if (item) {
+      oss << loc << t << BdItemName(item) << t << BdItemId(item) << t << (int)IdByteAt(item, 0x116) << t << 0
+          << std::endl;
+    } else {
+      oss << loc << t << "Empty" << t << 0 << t << 0 << t << 0 << std::endl;
+    }
+  };
+  for (int i = 0; i < 21; ++i) {
+    void* item = nullptr;
+    Read(ci, std::size_t(0xd7c + i * 4), item);
+    itemLine(OfEquipSlotName(i, newFormat), item, false);
+  }
+  for (int i = 0; i < 8; ++i) {
+    void* item = nullptr;
+    Read(ci, std::size_t(0xdd0 + i * 4), item);
+    itemLine("General" + std::to_string(i + 1), item, true);
+  }
+  ULONGLONG coin = (ULONGLONG)IdDwordAt(ci, 0xb68) * 1000 + (ULONGLONG)IdDwordAt(ci, 0xb6c) * 100 +
+                   (ULONGLONG)IdDwordAt(ci, 0xb70) * 10 + IdDwordAt(ci, 0xb74);
+  oss << "General-Coin" << t << "Currency" << t << 0 << t << coin << t << 0 << std::endl;
+  {
+    void* item = BdCursorItem(ci);
+    if (item) {
+      itemLine("Held", item, true);
+    } else {
+      ULONGLONG ccoin = (ULONGLONG)IdDwordAt(ci, 0xb88) * 1000 + (ULONGLONG)IdDwordAt(ci, 0xb8c) * 100 +
+                        (ULONGLONG)IdDwordAt(ci, 0xb90) * 10 + IdDwordAt(ci, 0xb94);
+      if (ccoin != 0)
+        oss << "Held" << t << "Currency" << t << 0 << t << ccoin << t << 0 << std::endl;
+      else
+        oss << "Held" << t << "Empty" << t << 0 << t << 0 << t << 0 << std::endl;
+    }
+  }
+  const int personal = OfPersonalBankSlots();
+  const int total = OfTotalBankSlots();
+  for (int i = 0; i < total; ++i) {
+    void* item = nullptr;
+    Read(ci, std::size_t(0x20b4 + i * 4), item); // InventoryBankItem
+    const std::string label = (i < personal ? "Bank" : "SharedBank") +
+                              std::to_string(i < personal ? i + 1 : i + 1 - personal);
+    itemLine(label, item, true);
+  }
+  ULONGLONG bcoin = (ULONGLONG)IdDwordAt(ci, 0xb78) * 1000 + (ULONGLONG)IdDwordAt(ci, 0xb7c) * 100 +
+                    (ULONGLONG)IdDwordAt(ci, 0xb80) * 10 + IdDwordAt(ci, 0xb84);
+  oss << "Bank-Coin" << t << "Currency" << t << 0 << t << bcoin << t << 0 << std::endl;
+}
+bool OfNewFormat() {
+  bool v = false;
+  { Guard guard; v = cfg.exportFormat != 0; }
+  return v;
+}
+void OfExportInventory(const std::string& optionalName) {
+  void* ci = SsCharInfo();
+  if (!ci || !SsSelfEnt()) return;
+  std::ostringstream oss;
+  OfInventorySection(oss, ci, OfNewFormat());
+  OfWriteToFile(oss.str(), "Inventory", optionalName, OfNewFormat());
+}
+void OfExportQuarmy(const std::string& optionalName) {
+  void* self = SsSelfEnt();
+  void* ci = SsCharInfo();
+  if (!self || !ci) return;
+  const bool newFormat = OfNewFormat();
+  std::ostringstream oss;
+  const char* t = "\t";
+  oss << "Character" << t << "Name" << t << "LastName" << t << "Level" << t << "Class" << t << "Race" << t
+      << "Gender" << t << "Deity" << t << "Guild" << t << "GuildRank" << t << "BaseSTR" << t << "BaseSTA" << t
+      << "BaseCHA" << t << "BaseDEX" << t << "BaseINT" << t << "BaseAGI" << t << "BaseWIS" << std::endl;
+  char nameBuf[64] = {};
+  Read(ci, 0x02, nameBuf);
+  nameBuf[63] = 0;
+  char lastBuf[71] = {};
+  Read(ci, 0x42, lastBuf);
+  lastBuf[70] = 0;
+  std::string guildName = OfGuildName((short)IdWordAt(self, 0xa0));
+  if (guildName.empty()) guildName = "None";
+  oss << "Character" << t << nameBuf << t << lastBuf << t << IdWordAt(ci, 0x90) << t << (int)IdByteAt(ci, 0x8c)
+      << t << IdWordAt(ci, 0x8a) << t << IdWordAt(ci, 0x88) << t << IdWordAt(ci, 0x134c) << t << guildName << t
+      << (int)IdByteAt(ci, 0x1363) << t << IdWordAt(ci, 0xa0) << t << IdWordAt(ci, 0xa2) << t << IdWordAt(ci, 0xa4)
+      << t << IdWordAt(ci, 0xa6) << t << IdWordAt(ci, 0xa8) << t << IdWordAt(ci, 0xaa) << t << IdWordAt(ci, 0xac)
+      << std::endl;
+  OfInventorySection(oss, ci, newFormat);
+  oss << "AAIndex" << t << "Rank" << std::endl;
+  void* actor = nullptr;
+  Read(self, 0x84, actor);
+  if (actor) {
+    for (int i = 0; i <= 227; ++i) {
+      const int rank = IdByteAt(actor, std::size_t(0x338 + i));
+      if (rank > 0) oss << i << t << rank << std::endl;
+    }
+  }
+  oss << "SkillID" << t << "Value" << std::endl;
+  static const int kTradeskills[12] = {55, 56, 57, 58, 59, 60, 61, 63, 64, 65, 68, 69};
+  for (int skill : kTradeskills) oss << skill << t << IdWordAt(ci, std::size_t(0xba8 + skill * 2)) << std::endl;
+  std::string content = oss.str();
+  content += "Checksum\t" + std::to_string(OfCrc32(content)) + "\n";
+  OfWriteToFile(content, "Quarmy", optionalName, newFormat);
+}
+void OfExportSpellbook(const std::string& optionalName) {
+  void* ci = SsCharInfo();
+  if (!ci) return;
+  const BYTE myClass = IdByteAt(ci, 0x8c);
+  std::ostringstream oss;
+  oss << "Index\tSpellId\tLevel\tName" << std::endl;
+  for (int i = 0; i < 512; ++i) {
+    const int spellId = IdWordAt(ci, std::size_t(0x732 + i * 2));
+    if (spellId == 0 || spellId == 0xffff) continue;
+    void* spell = SsSpellById(spellId);
+    const int level = spell ? IdByteAt(spell, std::size_t(0x9c + myClass)) : -1;
+    const std::string name = spell ? SsSpellName(spell) : "Unknown";
+    oss << i << "\t" << spellId << "\t" << level << "\t" << (name.empty() ? "Unknown" : name) << std::endl;
+  }
+  OfWriteToFile(oss.str(), "Spellbook", optionalName, OfNewFormat());
+}
+void OfExportRaidlist(const std::string& points) {
+  const auto raidVa = VA(0x7914d0, 4);
+  if (!raidVa) {
+    SsPrint("Currently not in a raid.");
+    return;
+  }
+  int count = 0;
+  Read(reinterpret_cast<void*>(raidVa), 0x3acc, count);
+  if (count <= 0) {
+    SsPrint("Currently not in a raid.");
+    return;
+  }
+  const std::string timestamp = OfTimestamp();
+  std::ostringstream oss;
+  oss << "Player\tLevel\tClass\tTimestamp\tPoints" << std::endl;
+  int written = 0;
+  for (int i = 0; i < 72; ++i) {
+    const std::size_t base = std::size_t(0x48 + i * 0xd0);
+    char nameBuf[65] = {};
+    Read(reinterpret_cast<void*>(raidVa), base, nameBuf);
+    nameBuf[64] = 0;
+    if (!nameBuf[0]) continue;
+    char levelBuf[9] = {};
+    Read(reinterpret_cast<void*>(raidVa), base + 0x40, levelBuf);
+    levelBuf[8] = 0;
+    char classBuf[65] = {};
+    Read(reinterpret_cast<void*>(raidVa), base + 0x48, classBuf);
+    classBuf[64] = 0;
+    oss << nameBuf << "\t" << levelBuf << "\t" << classBuf << "\t" << timestamp << "\t" << points << std::endl;
+    ++written;
+  }
+  if (!written) {
+    SsPrint("Currently not in a raid.");
+    return;
+  }
+  const std::string fname = "RaidTick-" + timestamp;
+  OfWriteToFile(oss.str(), "", fname, false);
+  SsPrint("Raid tick saved to: " + fname);
+}
+std::string OfStripTimestamp(const std::string& msg) {
+  if (msg.size() < 3 || msg[0] != '[') return msg;
+  const auto close = msg.find(']');
+  if (close == std::string::npos || close > 12) return msg;
+  for (std::size_t i = 1; i < close; ++i)
+    if (!std::isdigit((unsigned char)msg[i]) && msg[i] != ':') return msg;
+  return msg.substr((close + 1 < msg.size() && msg[close + 1] == ' ') ? close + 2 : close + 1);
+}
+bool OfCapturePopflags(const char* text, int chatColor) {
+  if (!g_ofPfPending || !text) return false;
+  const std::string msg = text;
+  const std::string line = OfStripTimestamp(msg);
+  const bool header = line.rfind("===", 0) == 0 || line.rfind("---", 0) == 0;
+  if (header) g_ofPfInReply = true;
+  const bool colorOk = chatColor == 0 || chatColor == 14 || chatColor == 15 || chatColor == 13;
+  const bool reply = colorOk && (header || line.find(": ") != std::string::npos ||
+                                 (g_ofPfInReply && chatColor == 15));
+  if (reply) g_ofPfLines.push_back(line);
+  bool hide = false;
+  { Guard guard; hide = cfg.popFlagsHide; }
+  return hide && (reply || msg.find("#popflags") != std::string::npos);
+}
+void OfPopflagsFinish() {
+  if (!g_ofPfPending) return;
+  g_ofPfPending = false;
+  std::vector<std::string> lines;
+  lines.swap(g_ofPfLines);
+  const bool print = g_ofPfVerbose && InGame();
+  if (lines.empty()) {
+    if (print) SsPrint("No reply to #popflags, nothing saved.");
+    return;
+  }
+  std::ostringstream oss;
+  const char* t = "\t";
+  oss << "Character" << t << g_ofPfCharacter << std::endl;
+  oss << "Timestamp" << t << OfTimestamp() << std::endl;
+  oss << "Command" << t << "#popflags, #popflags 1-5" << std::endl;
+  oss << "---" << std::endl;
+  for (const auto& line : lines) oss << line << std::endl;
+  OfWriteToFile(oss.str(), "", g_ofPfFilename, false);
+  if (print) SsPrint("PoP flags saved to: " + g_ofPfFilename + ".txt (" + std::to_string(lines.size()) + " lines)");
+}
+void OfExportPopflags(const std::string& optionalName, bool verbose) {
+  void* ci = SsCharInfo();
+  if (!ci || !InGame()) return;
+  if (g_ofPfPending) {
+    if (verbose) SsPrint("A #popflags request is already running. Try again in a few seconds.");
+    return;
+  }
+  char nameBuf[64] = {};
+  Read(ci, 0x02, nameBuf);
+  nameBuf[63] = 0;
+  g_ofPfCharacter = nameBuf;
+  g_ofPfFilename = optionalName;
+  if (g_ofPfFilename.empty()) {
+    g_ofPfFilename = g_ofPfCharacter + "-PoPFlags";
+    if (OfNewFormat()) g_ofPfFilename += P10HostTag();
+  }
+  g_ofPfVerbose = verbose;
+  g_ofPfLines.clear();
+  g_ofPfInReply = false;
+  g_ofPfPending = true;
+  static const char* kCommands[6] = {"#popflags", "#popflags 1", "#popflags 2", "#popflags 3", "#popflags 4",
+                                     "#popflags 5"};
+  const ULONGLONG now = GetTickCount64();
+  CbSendSayHidden(kCommands[0]);
+  g_ofPfSent = 1;
+  g_ofPfNextTick = now + 250;
+  g_ofPfFinishTick = now + 5 * 250 + 1500;
+}
+void OfTick() {
+  if (!g_ofPfPending) return;
+  static const char* kCommands[6] = {"#popflags", "#popflags 1", "#popflags 2", "#popflags 3", "#popflags 4",
+                                     "#popflags 5"};
+  const ULONGLONG now = GetTickCount64();
+  if (g_ofPfSent < 6 && now >= g_ofPfNextTick) {
+    if (InGame()) {
+      CbSendSayHidden(kCommands[g_ofPfSent]);
+      ++g_ofPfSent;
+      g_ofPfNextTick = now + 250;
+    } else {
+      g_ofPfSent = 6; // Zeal delayed sends no-op out of game; finish still runs
+    }
+  }
+  if (g_ofPfPending && now >= g_ofPfFinishTick) OfPopflagsFinish();
+}
+void OfSit() {
+  if (!InGame()) return;
+  void* self = SsSelfEnt();
+  void* ci = SsCharInfo();
+  if (!self || !ci) return;
+  if (MelodyTotalSpellAffects(ci, 31, 1) != 0) return; // SE_Mez
+  BYTE est = 0;
+  Read(self, 0xb1, est);
+  if (est == 0x66) return; // Stance::NotInControl
+  BYTE cst = 0;
+  Read(ci, 0xb64, cst); // CharInfo::StandingState
+  if (cst == 100 || cst == 111) ZealChangeStance(self, 110); // Stand/Duck -> Sit
+}
+void __fastcall OfGameCampHook(void* gameObj, int unused) {
+  auto noSlash = []() {
+    const auto a = VA(0x545bbd, 5);
+    if (!a) return false;
+    using Fn = bool(__cdecl*)();
+    return reinterpret_cast<Fn>(a)() != 0;
+  };
+  if (InGame() && !noSlash()) {
+    void* self = SsSelfEnt();
+    void* actor = nullptr;
+    if (self) Read(self, 0x84, actor);
+    void* mount = nullptr;
+    if (actor) Read(actor, 0x194, mount);
+    if (mount) {
+      const auto da = VA(0x4ff5a6, 5);
+      if (da) reinterpret_cast<void(__cdecl*)(int)>(da)(1);
+    }
+    OfSit();
+  }
+  bool onCamp = false;
+  { Guard guard; onCamp = cfg.exportOnCamp; }
+  if (onCamp) {
+    OfExportInventory("");
+    OfExportSpellbook("");
+    OfExportQuarmy("");
+    bool pfOnCamp = false;
+    { Guard guard; pfOnCamp = cfg.popFlagsOnCamp; }
+    if (InGame() && !noSlash() && pfOnCamp) OfExportPopflags("", false);
+  }
+  if (originalGameCamp) originalGameCamp(gameObj, unused);
+}
+bool OfHandleCommand(const std::vector<std::string>& args) {
+  // args = tokens after /outputfile (or /output, /out)
+  auto lower = [](const std::string& s) { return hud::LowerAscii(s); };
+  if (args.size() == 1 || args.size() == 2) {
+    const std::string sub = lower(args[0]);
+    const std::string opt = args.size() == 2 ? args[1] : "";
+    if (sub == "inventory") {
+      SsPrint("Outputting inventory...");
+      OfExportInventory(opt);
+      return true;
+    }
+    if (sub == "spellbook") {
+      SsPrint("Outputting spellbook...");
+      OfExportSpellbook(opt);
+      return true;
+    }
+    if (sub == "quarmy") {
+      SsPrint("Outputting quarmy...");
+      OfExportQuarmy(opt);
+      return true;
+    }
+    if (sub == "popflags") {
+      SsPrint("Requesting #popflags (saved in a few seconds)...");
+      OfExportPopflags(opt, true);
+      return true;
+    }
+    if (sub == "raidlist") {
+      OfExportRaidlist(opt.empty() ? "1" : opt);
+      return true;
+    }
+  }
+  if (args.size() == 2 && lower(args[0]) == "format") {
+    int format = 0;
+    if (ParseIntArg(args[1], format) && (format == 0 || format == 1)) {
+      { Guard guard; cfg.exportFormat = format; }
+      Save();
+      SsPrint("Output format set to " + std::to_string(format));
+      return true;
+    }
+  }
+  if (args.size() == 1 && lower(args[0]) == "hidepopflags") {
+    bool now = false;
+    { Guard guard; cfg.popFlagsHide = !cfg.popFlagsHide; now = cfg.popFlagsHide; }
+    Save();
+    SsPrint(std::string("Hiding the #popflags reply in chat is ") + (now ? "on" : "off"));
+    return true;
+  }
+  if (args.size() == 1 && lower(args[0]) == "popflagsoncamp") {
+    bool now = false;
+    { Guard guard; cfg.popFlagsOnCamp = !cfg.popFlagsOnCamp; now = cfg.popFlagsOnCamp; }
+    Save();
+    SsPrint(std::string("Including the #popflags reply with the camp export is ") + (now ? "on" : "off"));
+    return true;
+  }
+  SsPrint("usage: /outputfile [inventory | spellbook | quarmy | popflags | raidlist] [optional filename]");
+  SsPrint("usage: /outputfile format [0 | 1], /outputfile [ hidepopflags | popflagsoncamp ]");
+  return true;
+}
+
 void HfsTick() {
   static void* lastSelf = nullptr;
   void* self = SsSelfEnt();
@@ -18532,6 +19003,10 @@ bool HandleHudCommand(std::string_view text, std::string &reply) {
     if(cmd=="/raidmove"||cmd=="/rm"){ RdHandleRaidmove(rest(1)); return true; }
     if(cmd=="/raidpromote"||cmd=="/rp"){ RdHandleRaidpromote(); return true; }
     if(cmd=="/raidmoves"){ RdHandleRaidmoves(rest(1)); return true; }
+    if(cmd=="/outputfile"||cmd=="/output"||cmd=="/out"){
+      OfHandleCommand(rest(1));
+      return true;
+    }
     if(cmd=="/timer"){
       HbHandleTimerCommand(rest(1));
       return true;
