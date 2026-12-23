@@ -55,6 +55,7 @@ using MelodyStopCastFn = void(__fastcall*)(int,int,BYTE,unsigned short);
 inline MelodyStopCastFn originalStopCast = nullptr;
 void __fastcall MelodyStopCastHook(int,int,BYTE,unsigned short);
 void AdvCycleSkin(int dir);
+bool XtellRecentInvalidCmd(const char* text);
 const std::vector<std::string>& AdvSkinFolders();
 std::string AdvActiveSkinName();
 
@@ -9828,6 +9829,7 @@ void* TellCreateWindow(const std::string& name){
   return TellFindWnd(name);
 }
 void __fastcall TellAddOutputTextHook(void* wnd,int unused,ZealCxStrView msg,short channel){
+  if (msg.data && XtellRecentInvalidCmd(TellCxCast(&msg).c_str())) return; // omit game invalid-command error after xtells
   bool enabled=false; {Guard guard;enabled=cfg.tellWindowsEnabled;}
   if(!enabled||!msg.data){
     if(originalAddOutputText)originalAddOutputText(wnd,unused,msg,channel);
