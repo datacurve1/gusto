@@ -8507,16 +8507,24 @@ bool AdvIsUrlToken(const std::string& s) {
          low.back() == ':' || low.back() == '!' || low.back() == '?' ||
          low.back() == ')' || low.back() == ']' || low.back() == '}'))
     low.pop_back();
+  // Strip leading quotes/brackets so 'www.x.com' or (https://...) classify.
+  std::size_t begin = 0;
+  while (begin < low.size() && std::strchr("\"'([{<", low[begin])) ++begin;
+  if (begin) low = low.substr(begin);
   if (low.rfind("http://", 0) == 0 || low.rfind("https://", 0) == 0 || low.rfind("www.", 0) == 0)
     return true;
-  // Bare domain like example.com or sub.example.org/path
+  // Bare domain like example.com or sub.example.org/path (any alphabetic TLD of 2+ chars)
   const std::size_t slash = low.find('/');
   const std::string host = low.substr(0, slash);
-  if (host.find('.') == std::string::npos) return false;
+  const std::size_t lastDot = host.rfind('.');
+  if (lastDot == std::string::npos || lastDot == 0 || lastDot + 1 >= host.size()) return false;
   for (char c : host)
     if (!(std::isalnum(static_cast<unsigned char>(c)) || c == '.' || c == '-' || c == '_')) return false;
-  auto ends = [&](std::string_view suf) { return host.size() >= suf.size() && host.compare(host.size() - suf.size(), suf.size(), suf) == 0; };
-  return ends(".com") || ends(".net") || ends(".org") || ends(".io") || ends(".gg") || ends(".tv") || ends(".edu") || ends(".gov");
+  const std::string tld = host.substr(lastDot + 1);
+  if (tld.size() < 2) return false;
+  for (char c : tld)
+    if (!std::isalpha(static_cast<unsigned char>(c))) return false;
+  return true;
 }
 // Split plain text into word tokens, classifying http(s)/www links and sound files.
 std::vector<hud::ChatBubbleSegment> AdvLinkifyPlain(const std::string& text) {
