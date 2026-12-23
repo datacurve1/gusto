@@ -5035,7 +5035,7 @@ std::size_t emoticonDecodedBytes = 0;
 // emoticon GIFs up front costs ~222MB resident and fragments the heap
 // until zone loads fail with "ran out of memory". Decode lazily per
 // emoticon and keep total decoded frames under this budget (LRU evict).
-constexpr std::size_t kEmoticonBudgetBytes = 48 * 1024 * 1024;
+constexpr std::size_t kEmoticonBudgetBytes = 384 * 1024 * 1024; // 48MB thrashed decode/evict with the 1340-file pack
 int Pow2AtLeast(int v) { int p = 1; while (p < v) p <<= 1; return p; }
 void EnsureEmoticonsLoaded() { // builds the filename index only (no decode)
   if (emoticonsLoadTried) return;
@@ -5068,7 +5068,7 @@ void EnsureEmoticonsLoaded() { // builds the filename index only (no decode)
       emo.key = key;
       emo.filePath = ent.path();
       bubbleEmoticons.emplace(key, std::move(emo));
-      if (bubbleEmoticons.size() >= 512) break;
+      if (bubbleEmoticons.size() >= 8192) break; // pack now ~1340 files; was 512
     }
     if (!bubbleEmoticons.empty()) break;
   }
