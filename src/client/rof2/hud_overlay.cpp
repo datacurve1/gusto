@@ -112,6 +112,7 @@ extern std::vector<void*> g_idPoolWindows;
 extern void* g_idMouseoverWindow;
 BYTE IdByteAt(const void* p, std::size_t off); // fwd: defined with item-display block
 int IdIntAt(const void* p, std::size_t off);
+void IdCrashLog(const std::string& s); // TEMP-CRASHDIAG
 void MoTick();
 void MoOnZone();
 void MoSetMouseoverEnabled(bool);
@@ -10675,6 +10676,7 @@ void __fastcall LootRequestSellHook(void* wnd,int unused,int param){
 }
 void* origLootCorpseAddr=nullptr;
 int __fastcall LootRightClickHook(void* game,int unused,void* entity,int param){
+  { char b[160]; std::snprintf(b, sizeof(b), "LOOTRC entity=%p param=%d", entity, param); IdCrashLog(b); } // TEMP-CRASHDIAG
   bool ctrlGate=false; {Guard guard;ctrlGate=cfg.lootCtrlRightClick;}
   if(ctrlGate){
     void* mgr=nullptr; const auto ma=VA(0x809db4,sizeof(void*));
@@ -14472,7 +14474,13 @@ void IdEnsureWindows() {
     MoInitUiRest();
   }
 }
+void IdCrashLog(const std::string& s) { // TEMP-CRASHDIAG
+  static std::ofstream dlog(SpellGameDirectory() / L"gusto-telllog.txt", std::ios::app);
+  if (dlog) { dlog << s << "\n"; dlog.flush(); }
+}
 void __fastcall IdSetItemHook(void* wnd, int unused, void* item, bool show) {
+  { WORD iid = 0xeeee; BYTE itype = 0xff; if (item) { Read(item, 0xb4, iid); Read(item, 0xb2, itype); }
+    char b[160]; std::snprintf(b, sizeof(b), "SETITEM wnd=%p item=%p id=%u type=%u show=%d", wnd, item, (unsigned)iid, (unsigned)itype, show ? 1 : 0); IdCrashLog(b); } // TEMP-CRASHDIAG
   if (originalSetItem) originalSetItem(wnd, unused, item, show);
   IdAddToCache(item);
   IdUpdateSetItemText(wnd, item);
@@ -14502,6 +14510,8 @@ void __cdecl IdInspectItemHook(void* item) {
 using IdInvSlotLButtonFn = int(__thiscall*)(void*, int, int, unsigned int);
 int __fastcall IdInvSlotLButtonUpHook(void* wnd, int unused, int mouseX, int mouseY, unsigned int flags) {
   (void)unused;
+  { void* isl = SsReadPtrAt(wnd, 0x118); void* itm = isl ? SsReadPtrAt(isl, 0x10) : nullptr; WORD iid = 0xeeee; if (itm) Read(itm, 0xb4, iid);
+    char b[200]; std::snprintf(b, sizeof(b), "INVLBUP wnd=%p active=%u invSlot=%p item=%p id=%u", wnd, (unsigned)IdDwordAt(wnd, 0x120), isl, itm, (unsigned)iid); IdCrashLog(b); } // TEMP-CRASHDIAG
   void* def = IdItemWndGlobal();
   const DWORD isActive = IdDwordAt(wnd, 0x120);
   void* invSlot = SsReadPtrAt(wnd, 0x118);
@@ -14992,6 +15002,14 @@ int __fastcall MoInvSlotMouseMoveHook(void* wnd, int unused, int mouseX, int mou
   if (!enabled) return result;
   void* invSlot = SsReadPtrAt(wnd, 0x118);
   void* item = invSlot ? SsReadPtrAt(invSlot, 0x10) : nullptr;
+  static void* lastHoverItem = nullptr;
+  if (item != lastHoverItem) {
+    lastHoverItem = item;
+    WORD iid = 0xeeee; BYTE itype = 0xff;
+    if (item) { Read(item, 0xb4, iid); Read(item, 0xb2, itype); }
+    char b[200]; std::snprintf(b, sizeof(b), "INVHOVER wnd=%p invSlot=%p item=%p id=%u type=%u idx=%u", wnd, invSlot, item, (unsigned)iid, (unsigned)itype, invSlot ? (unsigned)IdDwordAt(invSlot, 0xc) : 9999u);
+    IdCrashLog(b); // TEMP-CRASHDIAG
+  }
   if (item) {
     const int idx = (int)IdDwordAt(invSlot, 0xc);
     MoShowItem(item, idx, mouseX, mouseY);
