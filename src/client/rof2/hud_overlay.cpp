@@ -116,6 +116,10 @@ void IdInstallCrashFilter();
 extern ULONGLONG g_moZoneTick; // mouseover section
 void CdInitSnapshots(); // stale-trampoline guard for SetItem/SetSpell originals
 void MoTick();
+void SeEnsureInitialized(); // Zeal spell_effects lazy init (sprite patch + spell DB sync)
+bool SeHandleCommand(const std::vector<std::string>& args);
+void SeCycleBard(int dir); void SeCycleBuff(int dir); void SeCycleHeal(int dir);
+void SeToggleClassic(); void SeToggleDisableSprites();
 void MoOnZone();
 void MoSetMouseoverEnabled(bool);
 void IdInstallVtableHooks();
@@ -262,6 +266,8 @@ struct Settings {
   int charSelectZone=-1; // Zeal character_select ZoneIndex (-1=default)
   bool mouseoverTooltips=false, mouseoverSmartScroll=false, enhancedSpellInfo=true, showSpellId=false; // Zeal mouseover/item_display
   int mouseoverMaxWidth=0, mouseoverMaxHeight=0;
+  bool spellFxDisableSprites=false, spellFxClassic=false; // Zeal spell_effects.cpp
+  int spellFxBardEffects=0, spellFxBuffEffects=-1, spellFxHealingEffects=-1;
   bool castAutoStand=true,spellBookAutoStand=true,enhancedAutoRun=false,autoFollowEnable=false; float autoFollowDistance=15.f; // Zeal player_movement
   bool netstatVisible=true,tooltipAllContainers=false; int tooltipTimeout=500; // Zeal netstat/tooltip
   bool buffPanel=false; // Gusto custom buff panel (opt-in; native timers default)
@@ -622,7 +628,7 @@ void Save() {
   put(L"Scale", cfg.scale);
   put(L"Smoothing", cfg.smoothing);
   put(L"Fov", cfg.fov); put(L"SensX",cfg.sensX); put(L"SensY",cfg.sensY); put(L"Sens3X",cfg.sens3X); put(L"Sens3Y",cfg.sens3Y); put(L"OldSens",cfg.useOldSens); put(L"CamLock",cfg.camLock); put(L"SelfClickThru",cfg.selfClickThru); put(L"PlayerClickThru",cfg.playerClickThru); put(L"LeftClickCon",cfg.leftClickCon); put(L"DampenLev",cfg.dampenLev); put(L"ToggleOverheadView",cfg.toggleOverheadView); put(L"ToggleZealView",cfg.toggleZealView); put(L"ToggleFree1View",cfg.toggleFree1View); put(L"ToggleFree2View",cfg.toggleFree2View); put(L"PanDelay",cfg.panDelay); put(L"RecastTimers",cfg.recastTimers); put(L"RecastTimersLeftAlign",cfg.recastLeftAlign); put(L"BuffClickThru",cfg.buffClickThru); put(L"ZealInput",cfg.zealInput); put(L"BrownSkeletons",cfg.brownSkeletons); put(L"LootHideLooted",cfg.lootHideLooted); put(L"LootCtrlRightClick",cfg.lootCtrlRightClick); put(L"LootCompactLinkAll",cfg.lootCompactLinkAll); put(L"LootAltDelimiter",cfg.lootAltDelimiter); put(L"LootLastItem",cfg.lootLastItem); put(L"ProtectEnabled",cfg.protectEnabled); put(L"ProtectValue",cfg.protectValue); put(L"TellWindowsEnabled",cfg.tellWindowsEnabled); put(L"TellWindowsHistory",cfg.tellWindowsHistory); put(L"ShowHelm",cfg.showHelm); put(L"LockToggleBagSlot",cfg.lockToggleBagSlot); put(L"AltTransportCats",cfg.altTransportCats); put(L"CharSelectZone",cfg.charSelectZone); put(L"MouseoverTooltips",cfg.mouseoverTooltips); put(L"MouseoverMaxWidth",cfg.mouseoverMaxWidth); put(L"MouseoverMaxHeight",cfg.mouseoverMaxHeight); put(L"MouseoverSmartScroll",cfg.mouseoverSmartScroll); put(L"EnhancedSpellInfo",cfg.enhancedSpellInfo); put(L"ShowSpellId",cfg.showSpellId); put(L"CastAutoStand",cfg.castAutoStand); put(L"SpellBookAutoStand",cfg.spellBookAutoStand); put(L"EnhancedAutoRun",cfg.enhancedAutoRun);
-  put(L"AutoFollowEnable",cfg.autoFollowEnable); put(L"AutoFollowDistance",cfg.autoFollowDistance); put(L"NetstatVisibilityState",cfg.netstatVisible); put(L"AltAllContainers",cfg.tooltipAllContainers); put(L"TooltipTime",cfg.tooltipTimeout); put(L"BuffPanel",cfg.buffPanel);
+  put(L"AutoFollowEnable",cfg.autoFollowEnable); put(L"AutoFollowDistance",cfg.autoFollowDistance); put(L"NetstatVisibilityState",cfg.netstatVisible); put(L"AltAllContainers",cfg.tooltipAllContainers); put(L"TooltipTime",cfg.tooltipTimeout); put(L"BuffPanel",cfg.buffPanel); put(L"SpellFxDisableSprites",cfg.spellFxDisableSprites); put(L"SpellFxBardEffects",cfg.spellFxBardEffects); put(L"SpellFxClassic",cfg.spellFxClassic); put(L"SpellFxBuffEffects",cfg.spellFxBuffEffects); put(L"SpellFxHealingEffects",cfg.spellFxHealingEffects);
   put(L"MaxZoom", cfg.maxZoom);
   section.push_back(L'\0');
   if (!WritePrivateProfileSectionW(L"GustoHUD",section.c_str(),settingsPath.c_str()))
@@ -885,6 +891,7 @@ void Load() {
   cfg.enhancedAutoRun=get(L"EnhancedAutoRun",0)!=0; cfg.autoFollowEnable=get(L"AutoFollowEnable",0)!=0;
   cfg.autoFollowDistance=number(L"AutoFollowDistance",15.f,1,50); cfg.netstatVisible=get(L"NetstatVisibilityState",1)!=0; cfg.tooltipAllContainers=get(L"AltAllContainers",0)!=0;
   cfg.tooltipTimeout=std::clamp(get(L"TooltipTime",500),0,60000); cfg.buffPanel=get(L"BuffPanel",0)!=0;
+  cfg.spellFxDisableSprites=get(L"SpellFxDisableSprites",0)!=0; cfg.spellFxBardEffects=std::clamp(get(L"SpellFxBardEffects",0),0,3); cfg.spellFxClassic=get(L"SpellFxClassic",0)!=0; cfg.spellFxBuffEffects=std::clamp(get(L"SpellFxBuffEffects",-1),-1,1); cfg.spellFxHealingEffects=std::clamp(get(L"SpellFxHealingEffects",-1),-1,1);
 }
 void UpdateZoom() {
   // Quarm/Zeal has no RoF2 max-zoom constant to patch: Zeal clamps zoom
@@ -2004,6 +2011,14 @@ void Action(int a) {
   case 290: { Guard guard; cfg.enhancedSpellInfo=!cfg.enhancedSpellInfo; Save(); break; }
   case 291: { bool v=false; {Guard guard; cfg.showSpellId=!cfg.showSpellId; v=cfg.showSpellId;} Save(); SsPrint(std::string("Spell ID in spell info: ")+(v?"on":"off")); break; }
   case 292: { Guard guard; cfg.mouseoverSmartScroll=!cfg.mouseoverSmartScroll; Save(); break; }
+  case 340: SeCycleBard(-1); break;
+  case 341: SeCycleBard(1); break;
+  case 342: SeToggleClassic(); break;
+  case 343: SeCycleBuff(-1); break;
+  case 344: SeCycleBuff(1); break;
+  case 345: SeCycleHeal(-1); break;
+  case 346: SeCycleHeal(1); break;
+  case 347: SeToggleDisableSprites(); break;
   case 229: cfg.mainChatFiltersOff=!cfg.mainChatFiltersOff; break; // per-tab suppression in ChatHook
   case 230: cfg.crosstalk=!cfg.crosstalk; if(!cfg.crosstalk){CrosstalkStop();g_xtWorkerActive=false;g_xtWorkerKey.clear();} break;
   case 41: cfg.healing=!cfg.healing; break;
@@ -4038,6 +4053,12 @@ void DrawMenu(const D3DVIEWPORT8 &view) {
     row("Enhanced spell info",cfg.enhancedSpellInfo,290);
     row("Show spell ID",cfg.showSpellId,291);
     row("Mouseover smart scroll",cfg.mouseoverSmartScroll,292);
+    header("Spell effects");
+    adjust("Bard song effects (0-3): "+std::to_string(cfg.spellFxBardEffects),340,341);
+    row("Classic spell effects (global)",cfg.spellFxClassic,342);
+    adjust(std::string("Buff spell effects: ")+(cfg.spellFxBuffEffects==1?"classic":cfg.spellFxBuffEffects==0?"default":"global"),343,344);
+    adjust(std::string("Heal spell effects: ")+(cfg.spellFxHealingEffects==1?"classic":cfg.spellFxHealingEffects==0?"default":"global"),345,346);
+    row("Disable sprite effects (crash patch)",cfg.spellFxDisableSprites,347);
   }
 }
 
@@ -6500,6 +6521,7 @@ int __cdecl ProcessMouseAndGetKeyHook(){
   HelmTick(); // Zeal helm_manager delayed refresh/zone sync
   SsTick(); // Zeal spellsets delayed memorize + abort check
   MoTick(); // Zeal mouseover/item_display lazy init + process frame
+  SeEnsureInitialized(); // Zeal spell_effects: sprite crash patch + deferred spell DB sync
   return result;
 }
 using ProcMouseFn=void(__fastcall*)(void*,void*,int);
@@ -6955,7 +6977,7 @@ std::vector<std::string> ZealCommandMatches(const std::string& prefix){
       if(!name.empty()&&ZealStartsWithCi(name,prefix)&&(localized.empty()||name!=localized))result.push_back(name);
     }
   }
-  static const char* kGustoCommands[]={"/gusto","/assistbar","/raidbars","/targetring","/timestamp","/triggers","/abbreviatedchat","/classchatcolors","/ct","/tag","/pipe","/pipedelay","/pipeverbose","/pipespells","/pipeconsider","/camera","/map","/minimap","/fcd","/drag","/sit","/autoaaswitch","/buffpos","/helptarget","/resetexp","/targetprevious","/tellconsent","/replyconsent","/consentclerics","/consentmonks","/consentrogues","/melody","/mel","/stopsong","/ctjoin"};
+  static const char* kGustoCommands[]={"/gusto","/assistbar","/raidbars","/targetring","/timestamp","/triggers","/abbreviatedchat","/classchatcolors","/ct","/tag","/pipe","/pipedelay","/pipeverbose","/pipespells","/pipeconsider","/camera","/map","/minimap","/fcd","/drag","/sit","/autoaaswitch","/buffpos","/helptarget","/resetexp","/targetprevious","/tellconsent","/replyconsent","/consentclerics","/consentmonks","/consentrogues","/melody","/mel","/stopsong","/ctjoin","/spelleffects","/spellfx"};
   for(const char* c:kGustoCommands)
     if(ZealStartsWithCi(c,prefix)&&std::find(result.begin(),result.end(),c)==result.end())result.push_back(c);
   return result;
@@ -13668,6 +13690,412 @@ WORD IdWordAt(const void* p, std::size_t off) { WORD v = 0; if (p) Read(p, off, 
 short IdShortAt(const void* p, std::size_t off) { short v = 0; if (p) Read(p, off, v); return v; }
 int IdIntAt(const void* p, std::size_t off) { int v = 0; if (p) Read(p, off, v); return v; }
 DWORD IdDwordAt(const void* p, std::size_t off) { DWORD v = 0; if (p) Read(p, off, v); return v; }
+// ---- Zeal spell_effects.cpp port ----
+// SPELL fields (Zeal game_structures SPELL): OldParticleEffect +0xF0,
+// SpellAffectIndex +0xF4, NewParticleEffect +0xF8, SpellAnim +0xFC.
+struct SeOrigEffect { void* oldFx = nullptr; int affect = 0; DWORD newFx = 0; int anim = 0; };
+struct SeOverride { int type = 0; int src = -1; bool useOld = false; }; // 0=ClientDefault 1=Classic 2=Replacement
+std::array<std::optional<SeOrigEffect>, 4000> g_seOriginal;
+std::array<std::optional<SeOverride>, 4000> g_seIndividual;
+bool g_seInitialized = false;
+bool g_seSpritesSynced = false; // sync-once guard for the per-frame init path
+struct SeIdName { int id; const char* name; };
+constexpr SeIdName kSeBardRefs[3] = {{717, "Selo`s Accelerando"}, {2050, "Nature's Melody"}, {7, "Hymn of Restoration"}};
+constexpr SeIdName kSeBardSongs[14] = {
+    {709, "Guardian Rhythms"}, {710, "Elemental Rhythms"}, {711, "Purifying Rhythms"},
+    {712, "Psalm of Warmth"}, {713, "Psalm of Cooling"}, {714, "Psalm of Mystic Shielding"},
+    {715, "Psalm of Vitality"}, {716, "Psalm of Purity"}, {722, "Jaxan`s Jig o` Vigor"},
+    {723, "Cassindra`s Chorus of Clarity"}, {1287, "Cassindra`s Chant of Clarity"},
+    {2607, "Elemental Chorus"}, {2608, "Purifying Chorus"}, {3368, "Psalm of Veeshan"}};
+bool SeIsBardRef(int id) { for (const auto& s : kSeBardRefs) if (s.id == id) return true; return false; }
+bool SeIsBardSong(int id) { for (const auto& s : kSeBardSongs) if (s.id == id) return true; return false; }
+DWORD SeSpellNewFx(void* spell) { return spell ? IdDwordAt(spell, 0xf8) : 0; }
+void SeSyncDisableSprites() {
+  bool disable = false;
+  { Guard guard; disable = cfg.spellFxDisableSprites; }
+  const auto a = VA(0x52cbb1, 5);
+  if (!a) return;
+  BYTE cur[5] = {};
+  SIZE_T got = 0;
+  if (!ReadProcessMemory(GetCurrentProcess(), reinterpret_cast<void*>(a), cur, 5, &got) || got < 5) return;
+  const bool currentlyDisabled = cur[0] == 0x90;
+  if (disable == currentlyDisabled) { g_seSpritesSynced = true; return; }
+  if (disable) {
+    const BYTE nops[5] = {0x90, 0x90, 0x90, 0x90, 0x90};
+    ZealWriteGameBytes(0x52cbb1, nops, 5);
+  } else {
+    const BYTE orig[5] = {0xe8, 0x89, 0xeb, 0xff, 0xff};
+    ZealWriteGameBytes(0x52cbb1, orig, 5);
+  }
+  g_seSpritesSynced = true;
+}
+bool SeSyncBardEffects() {
+  if (!SsSpellMgr()) return false;
+  int mode = 0;
+  { Guard guard; mode = cfg.spellFxBardEffects; }
+  DWORD newEffect = 0;
+  if (mode > 0 && mode <= 3) {
+    const auto& ref = kSeBardRefs[mode - 1];
+    void* refSpell = SsSpellById(ref.id);
+    if (!refSpell || SsSpellName(refSpell) != ref.name || !SeSpellNewFx(refSpell)) return false;
+    newEffect = SeSpellNewFx(refSpell);
+  }
+  bool noErrors = true;
+  for (const auto& song : kSeBardSongs) {
+    void* spell = SsSpellById(song.id);
+    if (!spell || SsSpellName(spell) != song.name || IdIntAt(spell, 0xf4) != 6) {
+      noErrors = false;
+      continue;
+    }
+    SsWriteMemAt(static_cast<BYTE*>(spell) + 0xf8, &newEffect, 4);
+  }
+  return noErrors;
+}
+void SeCacheOriginalEffects() {
+  g_seOriginal.fill(std::nullopt);
+  if (!SsSpellMgr()) return;
+  for (int id = 0; id < 4000; ++id) {
+    void* spell = SsSpellById(id);
+    if (!spell) continue;
+    SeOrigEffect o;
+    Read(spell, 0xf0, o.oldFx);
+    o.affect = IdIntAt(spell, 0xf4);
+    o.newFx = IdDwordAt(spell, 0xf8);
+    o.anim = IdIntAt(spell, 0xfc);
+    g_seOriginal[id] = o;
+  }
+}
+void SeSyncSpellEffect(int spellId) {
+  void* spell = SsSpellById(spellId);
+  if (!spell || !g_seOriginal[spellId]) return;
+  bool classic = false;
+  int buffFx = -1, healFx = -1;
+  { Guard guard; classic = cfg.spellFxClassic; buffFx = cfg.spellFxBuffEffects; healFx = cfg.spellFxHealingEffects; }
+  const int affect = IdIntAt(spell, 0xf4);
+  if (affect == 1 && healFx >= 0) classic = (healFx != 0);
+  else if (affect == 2 && buffFx >= 0) classic = (buffFx != 0);
+  const SeOrigEffect& orig = *g_seOriginal[spellId];
+  SsWriteMemAt(static_cast<BYTE*>(spell) + 0xf0, &orig.oldFx, sizeof(void*));
+  SsWriteMemAt(static_cast<BYTE*>(spell) + 0xf4, &orig.affect, 4);
+  const DWORD newFx = classic ? 0 : orig.newFx;
+  SsWriteMemAt(static_cast<BYTE*>(spell) + 0xf8, &newFx, 4);
+  SsWriteMemAt(static_cast<BYTE*>(spell) + 0xfc, &orig.anim, 4);
+  if (!g_seIndividual[spellId]) return;
+  const SeOverride& ov = *g_seIndividual[spellId];
+  if (ov.type == 1) { // Classic
+    const DWORD zero = 0;
+    SsWriteMemAt(static_cast<BYTE*>(spell) + 0xf8, &zero, 4);
+  } else if (ov.type == 0) { // ClientDefault
+    SsWriteMemAt(static_cast<BYTE*>(spell) + 0xf8, &orig.newFx, 4);
+  } else if (ov.type == 2) {
+    const int src = ov.src;
+    if (src < 0 || src >= 4000 || !g_seOriginal[src]) return;
+    const SeOrigEffect& srcFx = *g_seOriginal[src];
+    if (ov.useOld && srcFx.oldFx) {
+      const DWORD zero = 0;
+      SsWriteMemAt(static_cast<BYTE*>(spell) + 0xf8, &zero, 4);
+      SsWriteMemAt(static_cast<BYTE*>(spell) + 0xf0, &srcFx.oldFx, sizeof(void*));
+      SsWriteMemAt(static_cast<BYTE*>(spell) + 0xfc, &srcFx.anim, 4);
+      SsWriteMemAt(static_cast<BYTE*>(spell) + 0xf4, &srcFx.affect, 4);
+    } else if (srcFx.newFx) {
+      SsWriteMemAt(static_cast<BYTE*>(spell) + 0xf8, &srcFx.newFx, 4);
+    }
+  }
+}
+bool SeSyncSpellEffects() {
+  if (!SsSpellMgr()) return false;
+  SeSyncBardEffects();
+  for (int id = 0; id < 4000; ++id) {
+    if (!SsSpellById(id)) continue;
+    if ((SeIsBardRef(id) || SeIsBardSong(id)) && !g_seIndividual[id]) continue;
+    SeSyncSpellEffect(id);
+  }
+  return true;
+}
+std::filesystem::path SeOverridesPath() {
+  return SpellGameDirectory() / L"zeal_spell_effects_override.ini";
+}
+void SeSaveOverrides() {
+  std::ofstream out(SeOverridesPath());
+  if (!out) {
+    SsPrint("Error: Failed saving spell effect overrides to " + SeOverridesPath().string());
+    return;
+  }
+  int count = 0;
+  for (int id = 0; id < 4000; ++id) {
+    if (!g_seIndividual[id]) continue;
+    ++count;
+    const SeOverride& v = *g_seIndividual[id];
+    out << id << "^" << v.type << "^" << v.src << "^" << (v.useOld ? 1 : 0) << "\n";
+  }
+  SsPrint("Saved " + std::to_string(count) + " spell effect overrides to " + SeOverridesPath().string());
+}
+bool SeParseOverrideLine(const std::string& line) {
+  const auto f = SsSplitText(line, "^");
+  if (f.size() != 4) return false;
+  int spellId = -1, type = -1;
+  if (!ParseIntArg(f[0], spellId) || spellId < 0 || spellId >= 4000) return false;
+  if (!ParseIntArg(f[1], type) || type < 0 || type > 2) return false;
+  int src = -1;
+  bool useOld = false;
+  if (type == 2) {
+    if (!ParseIntArg(f[2], src) || src < 0 || src >= 4000 || !g_seOriginal[src]) return false;
+    int uo = 0;
+    if (!ParseIntArg(f[3], uo)) return false;
+    useOld = uo != 0;
+  }
+  g_seIndividual[spellId] = SeOverride{type, src, useOld};
+  return true;
+}
+void SeLoadOverrides() {
+  g_seIndividual.fill(std::nullopt);
+  const auto path = SeOverridesPath();
+  std::error_code ec;
+  if (!std::filesystem::exists(path, ec)) return;
+  std::ifstream in(path);
+  if (!in) return;
+  std::string line;
+  int errors = 0;
+  while (std::getline(in, line)) {
+    if (!SeParseOverrideLine(line)) {
+      ++errors;
+      if (errors == 1) InjectLocalChatLine(("Zeal error parsing spell effects override line: " + line).c_str(), 262);
+    }
+  }
+  if (errors)
+    InjectLocalChatLine(("Zeal failed to fully parse " + std::to_string(errors) + " spell effect overrides lines").c_str(), 262);
+}
+void SeInitialize() {
+  // Zeal syncs the sprite-crash patch immediately at load; the spell DB
+  // sync is deferred until the spell manager exists (zone-in).
+  if (!g_seSpritesSynced) SeSyncDisableSprites();
+  if (g_seInitialized) return;
+  if (!SsSpellMgr()) return; // retry next tick; caching now would cache nothing
+  g_seInitialized = true;
+  SeCacheOriginalEffects();
+  SeLoadOverrides();
+  SeSyncSpellEffects();
+}
+void SeEnsureInitialized() { SeInitialize(); }
+std::string SeNormalizeName(const std::string& in) {
+  std::string out;
+  out.reserve(in.size());
+  bool inWs = false;
+  for (unsigned char c : in) {
+    if (c == '\'' || c == '`') c = '`';
+    if (std::isspace(c)) {
+      if (!inWs) { out.push_back(' '); inWs = true; }
+    } else {
+      out.push_back((char)std::tolower(c));
+      inWs = false;
+    }
+  }
+  if (!out.empty() && out.front() == ' ') out.erase(out.begin());
+  if (!out.empty() && out.back() == ' ') out.pop_back();
+  if (out.size() >= 2 && ((out.front() == '"' && out.back() == '"') || (out.front() == '\'' && out.back() == '\'')))
+    out = out.substr(1, out.size() - 2);
+  return out;
+}
+void SePrintUsage() {
+  SsPrint("Usage:");
+  SsPrint("/spelleffects nosprites");
+  SsPrint("/spelleffects list (print current settings)");
+  SsPrint("/spelleffects bard <0,1,2,3>");
+  SsPrint("/spelleffects <classic | default> (global settings)");
+  SsPrint("/spelleffects buff <classic | default | global> (buff spells)");
+  SsPrint("/spelleffects heal <classic | default | global> (healing spells)");
+  SsPrint("/spelleffects lookup <spellname> (returns spell id for spellname)");
+  SsPrint("/spelleffects override <target spell id> <classic | default | copy spell id | reset>");
+  SsPrint("/spelleffects override reset (resets all individual spell overrides");
+  SsPrint("nosprites: Disables the minor sprite enhancement of the 180 songs (out of 4000) that can cause a crash when `/showspelleffects on` is enabled");
+  SsPrint("bard: Sets the effects mode (0 = default, 1, 2, 3 = alternatives) of 14 bard songs to optionally be more subtle (0 is invisible with /showspelleffects off)");
+  SsPrint("global: most spell effects unless overridden (bard, buff, and heal have optional group overrides)");
+  SsPrint("classic: use the old effects, default: use the new default style");
+}
+void SeHandleList() {
+  SsPrint("/spelleffect settings:");
+  bool noSprites = false, classic = false;
+  int bard = 0, buff = -1, heal = -1;
+  { Guard guard; noSprites = cfg.spellFxDisableSprites; bard = cfg.spellFxBardEffects; classic = cfg.spellFxClassic; buff = cfg.spellFxBuffEffects; heal = cfg.spellFxHealingEffects; }
+  SsPrint(std::string("No sprites: ") + (noSprites ? "True (crash source disabled)" : "False (may crash with /showspelleffects"));
+  SsPrint("Bard spells: " + std::to_string(bard) + " (0 = default invisible, 1-3 = visible)");
+  SsPrint(std::string("Global spells: ") + (classic ? "Use classic" : "Use default"));
+  auto modeName = [](int v) { return v == 1 ? "Use classic" : v == 0 ? "Use default" : "Use global"; };
+  SsPrint(std::string("Buff spells: ") + modeName(buff));
+  SsPrint(std::string("Heal spells: ") + modeName(heal));
+  for (int id = 0; id < 4000; ++id) {
+    if (!g_seIndividual[id]) continue;
+    const SeOverride& v = *g_seIndividual[id];
+    if (v.type == 0) SsPrint("[" + std::to_string(id) + "]: Use client default spell effects");
+    else if (v.type == 1) SsPrint("[" + std::to_string(id) + "]: Use classic spell effects");
+    else SsPrint("[" + std::to_string(id) + "]: Copy " + std::string(v.useOld ? "classic" : "default") + " effects from spell id: " + std::to_string(v.src));
+  }
+}
+bool SeHandleLookup(const std::vector<std::string>& args) {
+  if (args.empty()) return false;
+  std::string search = args[0];
+  for (std::size_t i = 1; i < args.size(); ++i) search += " " + args[i];
+  if (search.size() < 3) {
+    SsPrint("Spell name lookup search requires at least the first three letters");
+    return false;
+  }
+  if (!SsSpellMgr()) return false;
+  SsPrint("[Id] lookup for \"" + search + "\":");
+  const std::string norm = SeNormalizeName(search);
+  for (int id = 0; id < 4000; ++id) {
+    void* spell = SsSpellById(id);
+    if (!spell) continue;
+    const std::string name = SsSpellName(spell);
+    if (name.empty()) continue;
+    const std::string cand = SeNormalizeName(name);
+    if (cand.rfind(norm, 0) == 0) SsPrint("[" + std::to_string(id) + "]: " + cand);
+  }
+  return true;
+}
+bool SeHandleOverride(const std::vector<std::string>& args) {
+  if (args.size() == 1 && args[0] == "reset") {
+    g_seIndividual.fill(std::nullopt);
+    SsPrint("All individual spell effect overrides reset");
+    return true;
+  }
+  if (args.size() != 2) return false;
+  int target = -1;
+  if (!ParseIntArg(args[0], target) || target < 0 || target >= 4000) return false;
+  if (!SsSpellMgr()) return false;
+  void* spell = SsSpellById(target);
+  if (!spell || SsSpellName(spell).empty()) {
+    SsPrint("Unrecognized spell id: " + std::to_string(target));
+    return false;
+  }
+  const std::string spellName = SsSpellName(spell);
+  if (args[1] == "reset") {
+    SsPrint("Clearing override of spell [" + std::to_string(target) + "]: " + spellName);
+    g_seIndividual[target] = std::nullopt;
+    return true;
+  }
+  if (args[1] == "classic") {
+    SsPrint("Setting classic mode override for spell [" + std::to_string(target) + "]: " + spellName);
+    g_seIndividual[target] = SeOverride{1, -1, false};
+    return true;
+  }
+  if (args[1] == "default") {
+    SsPrint("Setting default mode override of spell [" + std::to_string(target) + "]: " + spellName);
+    g_seIndividual[target] = SeOverride{0, -1, false};
+    return true;
+  }
+  int copyId = -1;
+  if (!ParseIntArg(args[1], copyId) || copyId < 0 || copyId >= 4000) return false;
+  void* copySpell = SsSpellById(copyId);
+  if (!copySpell || SsSpellName(copySpell).empty()) {
+    SsPrint("Unrecognized copy spell id: " + std::to_string(copyId));
+    return false;
+  }
+  bool useClassic = false;
+  { Guard guard; useClassic = cfg.spellFxClassic; }
+  SsPrint("Setting override of spell [" + std::to_string(target) + "]: " + spellName + " to copy from [" +
+          std::to_string(copyId) + "]: " + SsSpellName(copySpell) + " in " + (useClassic ? "classic" : "default") + " mode");
+  g_seIndividual[target] = SeOverride{2, copyId, useClassic};
+  return true;
+}
+bool SeHandleCommand(const std::vector<std::string>& args) {
+  // args = tokens after /spelleffects (or /spellfx)
+  if (args.size() == 1 && args[0] == "nosprites") {
+    bool v = false;
+    { Guard guard; cfg.spellFxDisableSprites = !cfg.spellFxDisableSprites; v = cfg.spellFxDisableSprites; }
+    Save();
+    SsPrint(std::string("No sprites: ") + (v ? "True (disabled)" : "False(enabled, dpvs.dll may crash)"));
+    SeSyncDisableSprites();
+    return true;
+  }
+  if (args.size() == 1 && args[0] == "list") { SeHandleList(); return true; }
+  if (args.size() == 2 && args[0] == "bard") {
+    int mode = 0;
+    if (!ParseIntArg(args[1], mode) || mode < 0 || mode > 3) {
+      SsPrint("Error: bard effects mode must be between 0 and 3");
+      return true;
+    }
+    { Guard guard; cfg.spellFxBardEffects = mode; }
+    Save();
+    SsPrint("Bard effects mode: " + std::to_string(mode));
+    if (!SeSyncBardEffects()) SsPrint("Unable to modify bard effects (spell db change?)");
+    return true;
+  }
+  if (args.size() == 1 && args[0] == "classic") {
+    { Guard guard; cfg.spellFxClassic = true; }
+    Save();
+    SsPrint("Global spell effects: Classic");
+    SeSyncSpellEffects();
+    return true;
+  }
+  if (args.size() == 1 && args[0] == "default") {
+    { Guard guard; cfg.spellFxClassic = false; }
+    Save();
+    SsPrint("Global spell effects: Default");
+    SeSyncSpellEffects();
+    return true;
+  }
+  if (args.size() == 2 && (args[0] == "buff" || args[0] == "heal")) {
+    int& slot = (args[0] == "buff") ? cfg.spellFxBuffEffects : cfg.spellFxHealingEffects;
+    const char* what = (args[0] == "buff") ? "Buff" : "Heal";
+    if (args[1] == "classic") { { Guard guard; slot = 1; } SsPrint(std::string(what) + " spell effects: Classic"); }
+    else if (args[1] == "default") { { Guard guard; slot = 0; } SsPrint(std::string(what) + " spell effects: Default"); }
+    else if (args[1] == "global") { { Guard guard; slot = -1; } SsPrint(std::string(what) + " spell effects: Use global"); }
+    else { SePrintUsage(); return true; }
+    Save();
+    SeSyncSpellEffects();
+    return true;
+  }
+  if (args.size() >= 2 && args[0] == "lookup") {
+    std::vector<std::string> rest(args.begin() + 1, args.end());
+    SeHandleLookup(rest);
+    return true;
+  }
+  if (args.size() >= 2 && args[0] == "override") {
+    std::vector<std::string> rest(args.begin() + 1, args.end());
+    if (SeHandleOverride(rest)) {
+      SeSaveOverrides();
+      SeSyncSpellEffects();
+      return true;
+    }
+  }
+  SePrintUsage();
+  return true;
+}
+// Menu helpers (Misc page adjust rows)
+void SeCycleBard(int dir) {
+  int mode = 0;
+  { Guard guard; mode = cfg.spellFxBardEffects; }
+  mode += dir;
+  if (mode < 0) mode = 3;
+  if (mode > 3) mode = 0;
+  { Guard guard; cfg.spellFxBardEffects = mode; }
+  Save();
+  SeSyncBardEffects();
+}
+void SeCycleMode(int& slot, int dir) {
+  int v = -1;
+  { Guard guard; v = slot; }
+  v += dir;
+  if (v < -1) v = 1;
+  if (v > 1) v = -1;
+  { Guard guard; slot = v; }
+  Save();
+  SeSyncSpellEffects();
+}
+void SeCycleBuff(int dir) { SeCycleMode(cfg.spellFxBuffEffects, dir); }
+void SeCycleHeal(int dir) { SeCycleMode(cfg.spellFxHealingEffects, dir); }
+void SeToggleDisableSprites() {
+  { Guard guard; cfg.spellFxDisableSprites = !cfg.spellFxDisableSprites; }
+  Save();
+  SeSyncDisableSprites();
+}
+void SeToggleClassic() {
+  { Guard guard; cfg.spellFxClassic = !cfg.spellFxClassic; }
+  Save();
+  SeSyncSpellEffects();
+}
+
+
 std::string IdCxTextAt(void* wnd, std::size_t off) { return TellCxTextFrom(wnd, off); } // CXSTR at wnd+off
 void IdCxSetAt(void* wnd, std::size_t off, const std::string& s) {
   if (wnd) ZealCxSet(static_cast<BYTE*>(wnd) + off, s.c_str());
@@ -15761,6 +16189,13 @@ bool HandleHudCommand(std::string_view text, std::string &reply) {
       else { SsPrint("Usage: /spellid [on|off]"); return true; }
       bool now=false; {Guard guard; now=cfg.showSpellId;}
       SsPrint(std::string("Spell ID in spell info: ")+(now?"on":"off"));
+      return true;
+    }
+    if(cmd=="/spelleffects"||cmd=="/spellfx"||(root&&(sub=="spelleffects"||sub=="spellfx"))){
+      SeEnsureInitialized();
+      auto args=rest(cmd=="/spelleffects"||cmd=="/spellfx"?1:2);
+      for(auto& a:args)a=hud::LowerAscii(a);
+      SeHandleCommand(args);
       return true;
     }
     if(cmd=="/melody"||cmd=="/mel"||(root&&sub=="melody")){ MelodyHandleCommand(rest(cmd=="/melody"||cmd=="/mel"?1:2)); return true; }
