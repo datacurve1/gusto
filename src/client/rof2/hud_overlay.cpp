@@ -1868,8 +1868,8 @@ void Action(int a) {
     }
     return;
   }
-  if (a >= 5000 && a < 8000) {
-    const int idx = a - 5000;
+  if (a >= 8000 && a < 10000) {
+    const int idx = a - 8000;
     EnsureAdvEmoteNames();
     if (idx >= 0 && idx < int(advEmoteNames.size()))
       AdvInsertIntoChatInput(":" + advEmoteNames[idx] + ":"); // queue in chat bar only
@@ -9972,7 +9972,7 @@ void DrawAdvChatWindow(const D3DVIEWPORT8& view) {
           canvas.UseRingTexture(nullptr);
         }
       }
-      buttons.push_back({bx2, by2, cellW - 4 * s, cellH, 5000 + i});
+      buttons.push_back({bx2, by2, cellW - 4 * s, cellH, 8000 + i}); // 8000+: 5000+ collided with raid-roster 6000+ at idx>=1000
     }
     if (advEmoteNames.empty())
       canvas.Text(outX + 6 * s, outY + fontH + 10 * s, "(no emoticons loaded)", 0xff8a94a6u, 0, s, false, false);
