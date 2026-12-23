@@ -2321,7 +2321,7 @@ LRESULT CALLBACK HudWndProc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp) {
         if (delta) {
           if (cfg.advChat && advChatBounds.w > 0 && Inside(x, y, advChatBounds)) {
             if (advSoundOpen || advEmoteOpen) {
-              advPanelScroll = std::clamp(advPanelScroll + (delta > 0 ? 3 : -3), 0, 100000);
+              advPanelScroll = std::clamp(advPanelScroll + (delta > 0 ? -3 : 3), 0, 100000); // inverted: wheel up = toward top
             } else {
               advChatScroll = std::clamp(advChatScroll + (delta > 0 ? 3 : -3), 0, 1000000);
               if (delta > 0) advChatStick = false;
@@ -2596,10 +2596,10 @@ LRESULT CALLBACK HudWndProc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp) {
       if ((GetKeyState(VK_CONTROL) & 0x8000) != 0 && wp == 'A') { if (!search.empty()) { search.clear(); changed = true; } }
       else if (wp == VK_RETURN || wp == VK_ESCAPE) advSearchFocus = 0;
       else if (wp == VK_BACK) { if (!search.empty()) { search.pop_back(); changed = true; } }
-      else if (wp == VK_UP && (GetKeyState(VK_SHIFT) & 0x8000)) advPanelScroll = std::min(100000, advPanelScroll + 3);
-      else if (wp == VK_DOWN && (GetKeyState(VK_SHIFT) & 0x8000)) advPanelScroll = std::max(0, advPanelScroll - 3);
-      else if (wp == VK_UP && !(GetKeyState(VK_SHIFT) & 0x8000)) advPanelScroll = std::min(100000, advPanelScroll + 1);
-      else if (wp == VK_DOWN && !(GetKeyState(VK_SHIFT) & 0x8000)) advPanelScroll = std::max(0, advPanelScroll - 1);
+      else if (wp == VK_UP && (GetKeyState(VK_SHIFT) & 0x8000)) advPanelScroll = std::max(0, advPanelScroll - 3); // inverted: Up = toward top
+      else if (wp == VK_DOWN && (GetKeyState(VK_SHIFT) & 0x8000)) advPanelScroll = std::min(100000, advPanelScroll + 3);
+      else if (wp == VK_UP && !(GetKeyState(VK_SHIFT) & 0x8000)) advPanelScroll = std::max(0, advPanelScroll - 1);
+      else if (wp == VK_DOWN && !(GetKeyState(VK_SHIFT) & 0x8000)) advPanelScroll = std::min(100000, advPanelScroll + 1);
       else {
         BYTE kbd[256] = {};
         GetKeyboardState(kbd);
@@ -2662,11 +2662,11 @@ LRESULT CALLBACK HudWndProc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp) {
       else if (wp == VK_HOME) advChatCursor = 0;
       else if (wp == VK_END) advChatCursor = advChatInput.size();
       else if (wp == VK_UP && (GetKeyState(VK_SHIFT) & 0x8000)) { // Shift+Up: scroll log/panel up
-        if (advSoundOpen || advEmoteOpen) advPanelScroll = std::min(100000, advPanelScroll + 3);
+        if (advSoundOpen || advEmoteOpen) advPanelScroll = std::max(0, advPanelScroll - 3); // panel inverted: Shift+Up = toward top
         else { advChatScroll = std::min(1000000, advChatScroll + 3); advChatStick = false; }
       }
       else if (wp == VK_DOWN && (GetKeyState(VK_SHIFT) & 0x8000)) { // Shift+Down: scroll back down
-        if (advSoundOpen || advEmoteOpen) advPanelScroll = std::max(0, advPanelScroll - 3);
+        if (advSoundOpen || advEmoteOpen) advPanelScroll = std::min(100000, advPanelScroll + 3); // panel inverted: Shift+Down = toward bottom
         else { advChatScroll = std::max(0, advChatScroll - 3); if (advChatScroll == 0) advChatStick = true; }
       }
       else if (wp == VK_UP && !(GetKeyState(VK_SHIFT) & 0x8000)) {
@@ -6099,7 +6099,7 @@ void __cdecl WheelHook(int delta) {
       }
       used = true;
     } else if (cfg.advChat && advChatBounds.w > 0 && Inside(float(p.x), float(p.y), advChatBounds)) {
-      if (advSoundOpen || advEmoteOpen) advPanelScroll = std::clamp(advPanelScroll + (delta > 0 ? 3 : -3), 0, 100000);
+      if (advSoundOpen || advEmoteOpen) advPanelScroll = std::clamp(advPanelScroll + (delta > 0 ? -3 : 3), 0, 100000); // inverted wheel
       else { advChatScroll = std::clamp(advChatScroll + (delta > 0 ? 3 : -3), 0, 1000000); if (delta > 0) advChatStick = false; if (advChatScroll == 0) advChatStick = true; }
       used = true;
     } else if ((menu || (cfg.advChat && advChatBounds.w > 0 && Inside(float(p.x), float(p.y), advChatBounds))) && OwnedPoint(float(p.x), float(p.y)))
