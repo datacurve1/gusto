@@ -9799,9 +9799,10 @@ std::string TellGetActiveName(){
   return title.size()>1?title.substr(1):std::string();
 }
 bool HudTellBind(unsigned cmd,int isdown){
-  bool enabled=false; {Guard guard;enabled=cfg.tellWindowsEnabled;}
-  if(!enabled)return false;
-  void* mgr=TellChatManager(); if(!mgr)return false;
+  bool enabled=false,tellTabOn=false;
+  {Guard guard;enabled=cfg.tellWindowsEnabled;tellTabOn=cfg.advChat&&((cfg.advChatFilters>>AdvTell)&1u);}
+  if(!enabled&&!tellTabOn)return false;
+  void* mgr=nullptr;
   auto chatInputActive=[&](){
     using Fn=int(__cdecl*)();
     static Fn fn=nullptr; static bool tried=false;
@@ -9815,6 +9816,18 @@ bool HudTellBind(unsigned cmd,int isdown){
     const auto ra=VA(0x7ce45c+std::size_t(lastIdx)*0x40,64);
     if(!ra)return false;
     char buf[65]{}; Read(reinterpret_cast<void*>(ra),0,buf); buf[64]=0;
+    if(tellTabOn&&buf[0]){
+      // Tell tab selected in Gusto Chat: reply into the Gusto input (native
+      // windows untouched). Xtel reply entries ("srv:name") submit through
+      // the cross-server /tell interception.
+      advChatInput=std::string("/tell ")+buf+" ";
+      advChatCursor=advChatInput.size();
+      advChatSelAll=false;
+      AdvSetFocus(true);
+      return true;
+    }
+    if(!enabled)return false;
+    mgr=TellChatManager(); if(!mgr)return false;
     void* wnd=TellFindWnd(buf);
     if(!wnd)return false;
     void* edit=nullptr; Read(wnd,0x138,edit); if(!edit)return false;
@@ -9826,6 +9839,8 @@ bool HudTellBind(unsigned cmd,int isdown){
     return true;
   }
   if(cmd==206){ // chat key: switch focus to always-chat-here window
+    if(!enabled)return false;
+    mgr=TellChatManager(); if(!mgr)return false;
     if(isdown&&!chatInputActive()){
       std::int32_t always=-1; Read(mgr,0x88,always);
       if(always>=0){ SIZE_T w=0; WriteProcessMemory(GetCurrentProcess(),static_cast<BYTE*>(mgr)+0x84,&always,4,&w); }
