@@ -96,7 +96,10 @@ the bank is visible), hotbutton `/timer` (`ui_hotbutton.cpp`:
 DoHotButton/SetCheck detours hold a button visually pressed for a
 decisecond duration), hide empty bag slots (`ui_hide_fake_slots.cpp`:
 container sub-slots past bag capacity hidden via SidlWnd::show,
-refreshed on pack-slot clicks, 0x4031 packets, and zone-in). Rendering
+refreshed on pack-slot clicks, 0x4031 packets, and zone-in), classic
+music (`music.cpp`: MusicManager_Play/Set detours remap combat track 2
+to classic tracks 2500-2521; Play trampoline uses a second-stage rel32
+fixup for its rel8 entry jump). Rendering
 layers:
 Gusto Chat/menu draw in the BeginScene world pass clipped (CPU
 triangle clip) by visible native window rects so native windows

@@ -23,6 +23,7 @@
 #include "gusto/client/rof2/initialization.hpp"
 #include <algorithm>
 #include <array>
+#include <random>
 #include <list>
 #include <atomic>
 #include <charconv>
@@ -158,6 +159,11 @@ void HfsTick(); // Zeal ui_hide_fake_slots delayed check + InitUI update
 void HfsUpdateVisibility();
 void HfsCheckAndUpdate();
 void HfsOnSlotClicked(void* wnd); // called from IdInvSlotLButtonUpHook
+int __fastcall MusPlayHook(void*, int, int, int);
+int __fastcall MusSetHook(void*, int, int, int, int, int, int, int, int, int, int);
+extern int(__fastcall* originalMusicPlay)(void*, int, int, int);
+extern int(__fastcall* originalMusicSet)(void*, int, int, int, int, int, int, int, int, int, int);
+void MusFixupPlayTrampoline();
 void __fastcall IdSetItemHook(void*, int, void*, bool);
 void __fastcall IdSetSpellHook(void*, int, int, bool, int);
 void __cdecl IdInspectItemHook(void*);
@@ -308,6 +314,7 @@ struct Settings {
   bool rightClickEquip=false, clickFromInventory=true, useAltForClicky=true; // Zeal equip_item settings
   bool addGroupColors=false; // Zeal ui_group AddGroupColors
   bool hideFakeSlots=false; // Zeal ui_hide_fake_slots HideFakeSlots
+  bool classicMusic=false; // Zeal music ClassicMusic
   bool castAutoStand=true,spellBookAutoStand=true,enhancedAutoRun=false,autoFollowEnable=false; float autoFollowDistance=15.f; // Zeal player_movement
   bool netstatVisible=true,tooltipAllContainers=false; int tooltipTimeout=500; // Zeal netstat/tooltip
   bool buffPanel=false; // Gusto custom buff panel (opt-in; native timers default)
@@ -668,7 +675,7 @@ void Save() {
   put(L"Scale", cfg.scale);
   put(L"Smoothing", cfg.smoothing);
   put(L"Fov", cfg.fov); put(L"SensX",cfg.sensX); put(L"SensY",cfg.sensY); put(L"Sens3X",cfg.sens3X); put(L"Sens3Y",cfg.sens3Y); put(L"OldSens",cfg.useOldSens); put(L"CamLock",cfg.camLock); put(L"SelfClickThru",cfg.selfClickThru); put(L"PlayerClickThru",cfg.playerClickThru); put(L"LeftClickCon",cfg.leftClickCon); put(L"DampenLev",cfg.dampenLev); put(L"ToggleOverheadView",cfg.toggleOverheadView); put(L"ToggleZealView",cfg.toggleZealView); put(L"ToggleFree1View",cfg.toggleFree1View); put(L"ToggleFree2View",cfg.toggleFree2View); put(L"PanDelay",cfg.panDelay); put(L"RecastTimers",cfg.recastTimers); put(L"RecastTimersLeftAlign",cfg.recastLeftAlign); put(L"BuffClickThru",cfg.buffClickThru); put(L"ZealInput",cfg.zealInput); put(L"BrownSkeletons",cfg.brownSkeletons); put(L"LootHideLooted",cfg.lootHideLooted); put(L"LootCtrlRightClick",cfg.lootCtrlRightClick); put(L"LootCompactLinkAll",cfg.lootCompactLinkAll); put(L"LootAltDelimiter",cfg.lootAltDelimiter); put(L"LootLastItem",cfg.lootLastItem); put(L"ProtectEnabled",cfg.protectEnabled); put(L"ProtectValue",cfg.protectValue); put(L"TellWindowsEnabled",cfg.tellWindowsEnabled); put(L"TellWindowsHistory",cfg.tellWindowsHistory); put(L"ShowHelm",cfg.showHelm); put(L"LockToggleBagSlot",cfg.lockToggleBagSlot); put(L"AltTransportCats",cfg.altTransportCats); put(L"CharSelectZone",cfg.charSelectZone); put(L"MouseoverTooltips",cfg.mouseoverTooltips); put(L"MouseoverMaxWidth",cfg.mouseoverMaxWidth); put(L"MouseoverMaxHeight",cfg.mouseoverMaxHeight); put(L"MouseoverSmartScroll",cfg.mouseoverSmartScroll); put(L"EnhancedSpellInfo",cfg.enhancedSpellInfo); put(L"ShowSpellId",cfg.showSpellId); put(L"CastAutoStand",cfg.castAutoStand); put(L"SpellBookAutoStand",cfg.spellBookAutoStand); put(L"EnhancedAutoRun",cfg.enhancedAutoRun);
-  put(L"AutoFollowEnable",cfg.autoFollowEnable); put(L"AutoFollowDistance",cfg.autoFollowDistance); put(L"NetstatVisibilityState",cfg.netstatVisible); put(L"AltAllContainers",cfg.tooltipAllContainers); put(L"TooltipTime",cfg.tooltipTimeout); put(L"BuffPanel",cfg.buffPanel); put(L"SpellFxDisableSprites",cfg.spellFxDisableSprites); put(L"SpellFxBardEffects",cfg.spellFxBardEffects); put(L"SpellFxClassic",cfg.spellFxClassic); put(L"SpellFxBuffEffects",cfg.spellFxBuffEffects); put(L"SpellFxHealingEffects",cfg.spellFxHealingEffects); put(L"BandolierBagSlot",cfg.bandolierBagSlot); put(L"SingleClickGive",cfg.singleClickGive); put(L"SingleClickLogTrade",cfg.singleClickLogTrade); put(L"RightClickToEquip",cfg.rightClickEquip); put(L"ClickFromInventory",cfg.clickFromInventory); put(L"UseAltForClicky",cfg.useAltForClicky); put(L"AddGroupColors",cfg.addGroupColors); put(L"HideFakeSlots",cfg.hideFakeSlots);
+  put(L"AutoFollowEnable",cfg.autoFollowEnable); put(L"AutoFollowDistance",cfg.autoFollowDistance); put(L"NetstatVisibilityState",cfg.netstatVisible); put(L"AltAllContainers",cfg.tooltipAllContainers); put(L"TooltipTime",cfg.tooltipTimeout); put(L"BuffPanel",cfg.buffPanel); put(L"SpellFxDisableSprites",cfg.spellFxDisableSprites); put(L"SpellFxBardEffects",cfg.spellFxBardEffects); put(L"SpellFxClassic",cfg.spellFxClassic); put(L"SpellFxBuffEffects",cfg.spellFxBuffEffects); put(L"SpellFxHealingEffects",cfg.spellFxHealingEffects); put(L"BandolierBagSlot",cfg.bandolierBagSlot); put(L"SingleClickGive",cfg.singleClickGive); put(L"SingleClickLogTrade",cfg.singleClickLogTrade); put(L"RightClickToEquip",cfg.rightClickEquip); put(L"ClickFromInventory",cfg.clickFromInventory); put(L"UseAltForClicky",cfg.useAltForClicky); put(L"AddGroupColors",cfg.addGroupColors); put(L"HideFakeSlots",cfg.hideFakeSlots); put(L"ClassicMusic",cfg.classicMusic);
   put(L"MaxZoom", cfg.maxZoom);
   section.push_back(L'\0');
   if (!WritePrivateProfileSectionW(L"GustoHUD",section.c_str(),settingsPath.c_str()))
@@ -931,7 +938,7 @@ void Load() {
   cfg.enhancedAutoRun=get(L"EnhancedAutoRun",0)!=0; cfg.autoFollowEnable=get(L"AutoFollowEnable",0)!=0;
   cfg.autoFollowDistance=number(L"AutoFollowDistance",15.f,1,50); cfg.netstatVisible=get(L"NetstatVisibilityState",1)!=0; cfg.tooltipAllContainers=get(L"AltAllContainers",0)!=0;
   cfg.tooltipTimeout=std::clamp(get(L"TooltipTime",500),0,60000); cfg.buffPanel=get(L"BuffPanel",0)!=0;
-  cfg.spellFxDisableSprites=get(L"SpellFxDisableSprites",0)!=0; cfg.spellFxBardEffects=std::clamp(get(L"SpellFxBardEffects",0),0,3); cfg.spellFxClassic=get(L"SpellFxClassic",0)!=0; cfg.spellFxBuffEffects=std::clamp(get(L"SpellFxBuffEffects",-1),-1,1); cfg.spellFxHealingEffects=std::clamp(get(L"SpellFxHealingEffects",-1),-1,1); cfg.bandolierBagSlot=std::clamp(get(L"BandolierBagSlot",0),0,8); cfg.singleClickGive=get(L"SingleClickGive",0)!=0; cfg.singleClickLogTrade=get(L"SingleClickLogTrade",0)!=0; cfg.rightClickEquip=get(L"RightClickToEquip",0)!=0; cfg.clickFromInventory=get(L"ClickFromInventory",1)!=0; cfg.useAltForClicky=get(L"UseAltForClicky",1)!=0; cfg.addGroupColors=get(L"AddGroupColors",0)!=0; cfg.hideFakeSlots=get(L"HideFakeSlots",0)!=0;
+  cfg.spellFxDisableSprites=get(L"SpellFxDisableSprites",0)!=0; cfg.spellFxBardEffects=std::clamp(get(L"SpellFxBardEffects",0),0,3); cfg.spellFxClassic=get(L"SpellFxClassic",0)!=0; cfg.spellFxBuffEffects=std::clamp(get(L"SpellFxBuffEffects",-1),-1,1); cfg.spellFxHealingEffects=std::clamp(get(L"SpellFxHealingEffects",-1),-1,1); cfg.bandolierBagSlot=std::clamp(get(L"BandolierBagSlot",0),0,8); cfg.singleClickGive=get(L"SingleClickGive",0)!=0; cfg.singleClickLogTrade=get(L"SingleClickLogTrade",0)!=0; cfg.rightClickEquip=get(L"RightClickToEquip",0)!=0; cfg.clickFromInventory=get(L"ClickFromInventory",1)!=0; cfg.useAltForClicky=get(L"UseAltForClicky",1)!=0; cfg.addGroupColors=get(L"AddGroupColors",0)!=0; cfg.hideFakeSlots=get(L"HideFakeSlots",0)!=0; cfg.classicMusic=get(L"ClassicMusic",0)!=0;
 }
 void UpdateZoom() {
   // Quarm/Zeal has no RoF2 max-zoom constant to patch: Zeal clamps zoom
@@ -2069,6 +2076,7 @@ void Action(int a) {
   case 355: { Guard guard; cfg.useAltForClicky=!cfg.useAltForClicky; } break;
   case 356: { Guard guard; cfg.addGroupColors=!cfg.addGroupColors; } GrpHandleColors(false); break;
   case 357: { Guard guard; cfg.hideFakeSlots=!cfg.hideFakeSlots; } HfsUpdateVisibility(); break;
+  case 358: { Guard guard; cfg.classicMusic=!cfg.classicMusic; } break;
   case 229: cfg.mainChatFiltersOff=!cfg.mainChatFiltersOff; break; // per-tab suppression in ChatHook
   case 230: cfg.crosstalk=!cfg.crosstalk; if(!cfg.crosstalk){CrosstalkStop();g_xtWorkerActive=false;g_xtWorkerKey.clear();} break;
   case 41: cfg.healing=!cfg.healing; break;
@@ -4118,6 +4126,7 @@ void DrawMenu(const D3DVIEWPORT8 &view) {
     row("Alt+right-click for clickies",cfg.useAltForClicky,355);
     row("Group window class colors",cfg.addGroupColors,356);
     row("Hide empty bag slots",cfg.hideFakeSlots,357);
+    row("Classic combat music",cfg.classicMusic,358);
   }
 }
 
@@ -8146,6 +8155,9 @@ bool InstallHudHooks(HMODULE module, const ValidatedClient &validation) {
     installRuntime(0x431af5,7,reinterpret_cast<void*>(&GrpSetClassColorHook),reinterpret_cast<void**>(&originalRaidSetClassColor)); // Zeal ui_group CRaidWnd_SetClassColor (len7 excludes rel8 je)
     installRuntime(0x4209bd,13,reinterpret_cast<void*>(&HbDoHotButtonHook),reinterpret_cast<void**>(&originalDoHotButton)); // Zeal ui_hotbutton DoHotButton (len13 excludes rel8 je)
     installRuntime(0x595790,12,reinterpret_cast<void*>(&HbSetCheckHook),reinterpret_cast<void**>(&originalSetCheck)); // Zeal ui_hotbutton SetCheck (len12 excludes rel8 je)
+    installRuntime(0x4d54c1,6,reinterpret_cast<void*>(&MusPlayHook),reinterpret_cast<void**>(&originalMusicPlay)); // Zeal music MusicManager_Play/SetMusicSelection (len6; trampoline fixed up for rel8 jne below)
+    MusFixupPlayTrampoline();
+    installRuntime(0x550af8,5,reinterpret_cast<void*>(&MusSetHook),reinterpret_cast<void**>(&originalMusicSet)); // Zeal music MusicManager_Set (len5: stolen mov excludes rel32 call)
     installRuntime(0x53d026,9,reinterpret_cast<void*>(&GetZoneInfoHook),reinterpret_cast<void**>(&originalGetZoneInfo));
     installRuntime(0x528e16,9,reinterpret_cast<void*>(&ProcessDeathHook),reinterpret_cast<void**>(&originalProcessDeath));
     installRuntime(0x4c0dab,9,reinterpret_cast<void*>(&CanIBreatheHook),reinterpret_cast<void**>(&originalCanIBreathe));
@@ -15549,6 +15561,100 @@ void HfsOnSlotClicked(void* wnd) {
   const int slotId = (int)IdDwordAt(wnd, 0x100);
   if (slotId >= 22 && slotId <= 29) g_hfsPendingTick = GetTickCount64() + 50;
 }
+
+// ---- Zeal music.cpp port (ClassicMusic) ----
+// MusicManager_Play detour at 0x4D54C1 (SetMusicSelection): entry is
+// cmp [ecx+0x28],0 / jne rel8, whose rel8 the stock trampoline cannot
+// relocate within its 16-byte stolen limit. MusFixupPlayTrampoline (called
+// right after install) rewrites the trampoline to jump to a second-stage
+// stub with a proper rel32 conditional jump (see below).
+using MusPlayFn = int(__fastcall*)(void*, int, int, int);
+MusPlayFn originalMusicPlay = nullptr;
+using MusSetFn = int(__fastcall*)(void*, int, int, int, int, int, int, int, int, int, int);
+MusSetFn originalMusicSet = nullptr;
+ULONGLONG g_musLastStop = 0;
+int g_musCurTrack = 2;
+int g_musGlobalTrack = 0;
+bool MusClassicMusic() {
+  bool v = false;
+  { Guard guard; v = cfg.classicMusic; }
+  return v;
+}
+int __fastcall MusPlayHook(void* pthis, int unused, int trackIdx, int bStartStop) {
+  if (MusClassicMusic()) {
+    if (trackIdx == 2) {
+      const ULONGLONG now = GetTickCount64();
+      if (g_musLastStop == 0) g_musLastStop = now;
+      if (bStartStop == 1) {
+        if (now >= g_musLastStop + 10000) {
+          static std::mt19937 mt{std::random_device{}()};
+          const int r = std::uniform_int_distribution<int>(1, 3)(mt);
+          g_musCurTrack = (r == 1) ? 2501 : (r == 2) ? 2502 : 2500;
+        }
+        trackIdx = g_musCurTrack;
+      } else if (bStartStop == 0) {
+        trackIdx = g_musCurTrack;
+        g_musLastStop = now;
+      }
+    }
+  }
+  g_musGlobalTrack = (bStartStop == 1) ? trackIdx : 0;
+  return originalMusicPlay ? originalMusicPlay(pthis, unused, trackIdx, bStartStop) : 0;
+}
+int __fastcall MusSetHook(void* pthis, int unused, int musicIdx, int unknown1, int trackIdx, int volume,
+                          int unknown, int timeoutDelay, int timeInDelay, int range, int bIsMp3) {
+  MusSetFn orig = originalMusicSet;
+  if (orig && musicIdx == 2 && MusClassicMusic()) {
+    for (int i = 0; i < 22; ++i)
+      orig(pthis, unused, 2500 + i, unknown1, i, volume, unknown, timeoutDelay, timeInDelay, range, bIsMp3);
+  }
+  return orig ? orig(pthis, unused, musicIdx, unknown1, trackIdx, volume, unknown, timeoutDelay, timeInDelay,
+                     range, bIsMp3)
+              : 0;
+}
+// Second-stage trampoline for the rel8 jne at the Play entry:
+//   stage2: cmp [ecx+0x28],0   (copied, sets flags)
+//           jne rel32 -> original jne target (absolute)
+//           jmp rel32 -> entry+6 (original code resumes; flags intact)
+// The first-stage trampoline becomes a plain jmp to stage2. Skipped when
+// the entry was already an eqw E9 (stock installer handles that case).
+void MusFixupPlayTrampoline() {
+  BYTE* tramp = reinterpret_cast<BYTE*>(originalMusicPlay);
+  if (!tramp) return;
+  const auto entryVa = VA(0x4d54c1, 6);
+  if (!entryVa) return;
+  BYTE orig[6] = {};
+  SIZE_T got = 0;
+  if (!ReadProcessMemory(GetCurrentProcess(), reinterpret_cast<void*>(entryVa), orig, 6, &got) ||
+      got < 6)
+    return;
+  if (orig[0] == 0xe9) return;            // eqw chain: stock trampoline is correct
+  if (orig[0] != 0x80 || orig[1] != 0x79) return; // unexpected entry (validated binary: cmp)
+  BYTE* stage2 = static_cast<BYTE*>(
+      VirtualAlloc(nullptr, 64, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE));
+  if (!stage2) return;
+  std::memcpy(stage2, orig, 4); // cmp [ecx+0x28],0
+  const std::int8_t rel8 = static_cast<std::int8_t>(orig[5]);
+  const std::uintptr_t absTarget = entryVa + 6 + rel8;
+  stage2[4] = 0x0f;
+  stage2[5] = 0x85; // jne rel32
+  const std::int32_t d = (std::int32_t)(absTarget - (std::uintptr_t)(stage2 + 10));
+  std::memcpy(stage2 + 6, &d, 4);
+  stage2[10] = 0xe9; // jmp rel32 -> entry+6
+  const std::int32_t d2 = (std::int32_t)((entryVa + 6) - (std::uintptr_t)(stage2 + 15));
+  std::memcpy(stage2 + 11, &d2, 4);
+  FlushInstructionCache(GetCurrentProcess(), stage2, 15);
+  DWORD oldProt = 0;
+  if (!VirtualProtect(tramp, 16, PAGE_EXECUTE_READWRITE, &oldProt)) return;
+  tramp[0] = 0xe9;
+  const std::int32_t d3 = (std::int32_t)((std::uintptr_t)stage2 - (std::uintptr_t)(tramp + 5));
+  std::memcpy(tramp + 1, &d3, 4);
+  for (int i = 5; i < 11; ++i) tramp[i] = 0x90;
+  DWORD ign = 0;
+  VirtualProtect(tramp, 16, oldProt, &ign);
+  FlushInstructionCache(GetCurrentProcess(), tramp, 16);
+}
+
 void HfsTick() {
   static void* lastSelf = nullptr;
   void* self = SsSelfEnt();
