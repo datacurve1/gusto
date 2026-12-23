@@ -54,7 +54,25 @@ void MelodyOnEnterZone();
 using MelodyStopCastFn = void(__fastcall*)(int,int,BYTE,unsigned short);
 inline MelodyStopCastFn originalStopCast = nullptr;
 void __fastcall MelodyStopCastHook(int,int,BYTE,unsigned short);
+void HelmTick();
+void HelmOnZone();
+void HelmSyncShowHelm(bool);
+void HelmRefreshHelm(bool, int);
+void HelmToggleShow();
+bool HudHelmPacketOut(unsigned opcode, char* buffer, unsigned len);
+using HelmSwapHeadFn = int(__fastcall*)(void*, int, void*, int, int, unsigned int, int);
+using HelmChangeFormFn = int(__fastcall*)(void*, int, void*);
+using HelmWearArmorFn = void(__fastcall*)(void*, int, void*, int, unsigned short, unsigned short, unsigned int, int);
+extern HelmSwapHeadFn originalSwapHead;
+extern HelmChangeFormFn originalEntityChangeForm;
+extern HelmWearArmorFn originalWearChangeArmor;
+int __fastcall HelmSwapHeadHook(void*, int, void*, int, int, unsigned int, int);
+int __fastcall HelmIllusionHook(void*, int, void*);
+void __fastcall HelmWearChangeHook(void*, int, void*, int, unsigned short, unsigned short, unsigned int, int);
 void AdvCycleSkin(int dir);
+HelmSwapHeadFn originalSwapHead = nullptr;
+HelmChangeFormFn originalEntityChangeForm = nullptr;
+HelmWearArmorFn originalWearChangeArmor = nullptr;
 bool XtellRecentInvalidCmd(const char* text);
 const std::vector<std::string>& AdvSkinFolders();
 std::string AdvActiveSkinName();
@@ -175,6 +193,7 @@ struct Settings {
   int lootLastItem=0, protectValue=10;
   bool protectEnabled=false;
   bool tellWindowsEnabled=false, tellWindowsHistory=false; // Zeal tellwindows.cpp
+  bool showHelm=true; // Zeal helm_manager ShowHelm toggle
   bool castAutoStand=true,spellBookAutoStand=true,enhancedAutoRun=false,autoFollowEnable=false; float autoFollowDistance=15.f; // Zeal player_movement
   bool netstatVisible=true,tooltipAllContainers=false; int tooltipTimeout=500; // Zeal netstat/tooltip
   bool buffPanel=false; // Gusto custom buff panel (opt-in; native timers default)
@@ -535,7 +554,7 @@ void Save() {
   put(L"Y", cfg.y);
   put(L"Scale", cfg.scale);
   put(L"Smoothing", cfg.smoothing);
-  put(L"Fov", cfg.fov); put(L"SensX",cfg.sensX); put(L"SensY",cfg.sensY); put(L"Sens3X",cfg.sens3X); put(L"Sens3Y",cfg.sens3Y); put(L"OldSens",cfg.useOldSens); put(L"CamLock",cfg.camLock); put(L"SelfClickThru",cfg.selfClickThru); put(L"PlayerClickThru",cfg.playerClickThru); put(L"LeftClickCon",cfg.leftClickCon); put(L"DampenLev",cfg.dampenLev); put(L"ToggleOverheadView",cfg.toggleOverheadView); put(L"ToggleZealView",cfg.toggleZealView); put(L"ToggleFree1View",cfg.toggleFree1View); put(L"ToggleFree2View",cfg.toggleFree2View); put(L"PanDelay",cfg.panDelay); put(L"RecastTimers",cfg.recastTimers); put(L"RecastTimersLeftAlign",cfg.recastLeftAlign); put(L"BuffClickThru",cfg.buffClickThru); put(L"ZealInput",cfg.zealInput); put(L"BrownSkeletons",cfg.brownSkeletons); put(L"LootHideLooted",cfg.lootHideLooted); put(L"LootCtrlRightClick",cfg.lootCtrlRightClick); put(L"LootCompactLinkAll",cfg.lootCompactLinkAll); put(L"LootAltDelimiter",cfg.lootAltDelimiter); put(L"LootLastItem",cfg.lootLastItem); put(L"ProtectEnabled",cfg.protectEnabled); put(L"ProtectValue",cfg.protectValue); put(L"TellWindowsEnabled",cfg.tellWindowsEnabled); put(L"TellWindowsHistory",cfg.tellWindowsHistory); put(L"CastAutoStand",cfg.castAutoStand); put(L"SpellBookAutoStand",cfg.spellBookAutoStand); put(L"EnhancedAutoRun",cfg.enhancedAutoRun);
+  put(L"Fov", cfg.fov); put(L"SensX",cfg.sensX); put(L"SensY",cfg.sensY); put(L"Sens3X",cfg.sens3X); put(L"Sens3Y",cfg.sens3Y); put(L"OldSens",cfg.useOldSens); put(L"CamLock",cfg.camLock); put(L"SelfClickThru",cfg.selfClickThru); put(L"PlayerClickThru",cfg.playerClickThru); put(L"LeftClickCon",cfg.leftClickCon); put(L"DampenLev",cfg.dampenLev); put(L"ToggleOverheadView",cfg.toggleOverheadView); put(L"ToggleZealView",cfg.toggleZealView); put(L"ToggleFree1View",cfg.toggleFree1View); put(L"ToggleFree2View",cfg.toggleFree2View); put(L"PanDelay",cfg.panDelay); put(L"RecastTimers",cfg.recastTimers); put(L"RecastTimersLeftAlign",cfg.recastLeftAlign); put(L"BuffClickThru",cfg.buffClickThru); put(L"ZealInput",cfg.zealInput); put(L"BrownSkeletons",cfg.brownSkeletons); put(L"LootHideLooted",cfg.lootHideLooted); put(L"LootCtrlRightClick",cfg.lootCtrlRightClick); put(L"LootCompactLinkAll",cfg.lootCompactLinkAll); put(L"LootAltDelimiter",cfg.lootAltDelimiter); put(L"LootLastItem",cfg.lootLastItem); put(L"ProtectEnabled",cfg.protectEnabled); put(L"ProtectValue",cfg.protectValue); put(L"TellWindowsEnabled",cfg.tellWindowsEnabled); put(L"TellWindowsHistory",cfg.tellWindowsHistory); put(L"ShowHelm",cfg.showHelm); put(L"CastAutoStand",cfg.castAutoStand); put(L"SpellBookAutoStand",cfg.spellBookAutoStand); put(L"EnhancedAutoRun",cfg.enhancedAutoRun);
   put(L"AutoFollowEnable",cfg.autoFollowEnable); put(L"AutoFollowDistance",cfg.autoFollowDistance); put(L"NetstatVisibilityState",cfg.netstatVisible); put(L"AltAllContainers",cfg.tooltipAllContainers); put(L"TooltipTime",cfg.tooltipTimeout); put(L"BuffPanel",cfg.buffPanel);
   put(L"MaxZoom", cfg.maxZoom);
   section.push_back(L'\0');
@@ -791,7 +810,8 @@ void Load() {
   cfg.leftClickCon=get(L"LeftClickCon",0)!=0; cfg.dampenLev=get(L"DampenLev",0)!=0; cfg.toggleOverheadView=get(L"ToggleOverheadView",1)!=0; cfg.toggleZealView=get(L"ToggleZealView",1)!=0;
   cfg.toggleFree1View=get(L"ToggleFree1View",1)!=0; cfg.toggleFree2View=get(L"ToggleFree2View",1)!=0;
   cfg.panDelay=std::clamp(get(L"PanDelay",0),0,5000); cfg.recastTimers=get(L"RecastTimers",0)!=0; cfg.recastLeftAlign=get(L"RecastTimersLeftAlign",0)!=0;
-  cfg.buffClickThru=get(L"BuffClickThru",0)!=0; cfg.zealInput=get(L"ZealInput",1)!=0; cfg.brownSkeletons=get(L"BrownSkeletons",0)!=0; cfg.lootHideLooted=get(L"LootHideLooted",0)!=0; cfg.lootCtrlRightClick=get(L"LootCtrlRightClick",1)!=0; cfg.lootCompactLinkAll=get(L"LootCompactLinkAll",1)!=0; cfg.lootAltDelimiter=get(L"LootAltDelimiter",0)!=0; cfg.lootLastItem=int(get(L"LootLastItem",0)); cfg.protectEnabled=get(L"ProtectEnabled",0)!=0; cfg.protectValue=int(get(L"ProtectValue",10)); cfg.tellWindowsEnabled=get(L"TellWindowsEnabled",0)!=0; cfg.tellWindowsHistory=get(L"TellWindowsHistory",0)!=0; cfg.castAutoStand=get(L"CastAutoStand",1)!=0; cfg.spellBookAutoStand=get(L"SpellBookAutoStand",1)!=0;
+  cfg.buffClickThru=get(L"BuffClickThru",0)!=0; cfg.zealInput=get(L"ZealInput",1)!=0; cfg.brownSkeletons=get(L"BrownSkeletons",0)!=0; cfg.lootHideLooted=get(L"LootHideLooted",0)!=0; cfg.lootCtrlRightClick=get(L"LootCtrlRightClick",1)!=0; cfg.lootCompactLinkAll=get(L"LootCompactLinkAll",1)!=0; cfg.lootAltDelimiter=get(L"LootAltDelimiter",0)!=0; cfg.lootLastItem=int(get(L"LootLastItem",0)); cfg.protectEnabled=get(L"ProtectEnabled",0)!=0; cfg.protectValue=int(get(L"ProtectValue",10)); cfg.tellWindowsEnabled=get(L"TellWindowsEnabled",0)!=0; cfg.tellWindowsHistory=get(L"TellWindowsHistory",0)!=0;
+  cfg.showHelm=get(L"ShowHelm",1)!=0; cfg.castAutoStand=get(L"CastAutoStand",1)!=0; cfg.spellBookAutoStand=get(L"SpellBookAutoStand",1)!=0;
   cfg.enhancedAutoRun=get(L"EnhancedAutoRun",0)!=0; cfg.autoFollowEnable=get(L"AutoFollowEnable",0)!=0;
   cfg.autoFollowDistance=number(L"AutoFollowDistance",15.f,1,50); cfg.netstatVisible=get(L"NetstatVisibilityState",1)!=0; cfg.tooltipAllContainers=get(L"AltAllContainers",0)!=0;
   cfg.tooltipTimeout=std::clamp(get(L"TooltipTime",500),0,60000); cfg.buffPanel=get(L"BuffPanel",0)!=0;
@@ -1790,6 +1810,7 @@ void Action(int a) {
   case 219: cfg.bubbleDistance=std::clamp(cfg.bubbleDistance+10.f,20.f,300.f); break;
   case 284: AdvCycleSkin(-1); break;
   case 285: AdvCycleSkin(1); break;
+  case 286: HelmToggleShow(); break;
   case 229: cfg.mainChatFiltersOff=!cfg.mainChatFiltersOff; break; // per-tab suppression in ChatHook
   case 230: cfg.crosstalk=!cfg.crosstalk; if(!cfg.crosstalk){CrosstalkStop();g_xtWorkerActive=false;g_xtWorkerKey.clear();} break;
   case 41: cfg.healing=!cfg.healing; break;
@@ -3421,7 +3442,7 @@ void DrawExpBar(const D3DVIEWPORT8 &view) {
   float cy = y;
   if (cfg.expRateShow) {
     const double rate = expTracker.PointsPerHour(GetTickCount64());
-    if (rate > 0) {
+    {
       char text[64];
       std::snprintf(text, sizeof(text), "%.0f exp/hr", rate);
       canvas.Text(x + w / 2, cy + 2 * s, text, 0xff9fd8ff, 0, s, true);
@@ -3672,6 +3693,7 @@ void DrawMenu(const D3DVIEWPORT8 &view) {
     row("Gusto Chat filters native Main Chat",cfg.mainChatFiltersOff,229);
     row("Crosstalk relay chat (/ct)",cfg.crosstalk,230);
     row("Zeal native chat input",cfg.zealInput,273);
+    row("Show helm",cfg.showHelm,286);
     adjust("Adv chat opacity: "+std::to_string(int(cfg.advChatOpacity*100.f))+"%",322,323);
     adjust("Adv chat emoticons: "+std::to_string(int(cfg.advChatEmoticonScale*100.f))+"%",324,325);
     header("Sounds");
@@ -3882,6 +3904,7 @@ const HudSpawn* AssistLatestCandidate(unsigned targetId,unsigned& candidateId){
 using SendMessageFn=void(__cdecl*)(int*,unsigned int,char*,unsigned int,int);
 SendMessageFn originalSendMessage=nullptr;
 void __cdecl SendMessageHook(int* conn,unsigned int opcode,char* buffer,unsigned int len,int unknown){
+  if(buffer&&HudHelmPacketOut(opcode,buffer,len))return; // Zeal helm outbound WearChange gate
   if(buffer&&HudAssistOutgoing(opcode,buffer,len))return;
   if(originalSendMessage)originalSendMessage(conn,opcode,buffer,len,unknown);
 }
@@ -6250,6 +6273,7 @@ int __cdecl ProcessMouseAndGetKeyHook(){
   const int result=originalProcessMouseAndGetKey?originalProcessMouseAndGetKey():0;
   ZealHandleProcessMouse();
   MelodyTick(); // Zeal melody.cpp generic tick
+  HelmTick(); // Zeal helm_manager delayed refresh/zone sync
   return result;
 }
 using ProcMouseFn=void(__fastcall*)(void*,void*,int);
@@ -7764,6 +7788,9 @@ bool InstallHudHooks(HMODULE module, const ValidatedClient &validation) {
     installRuntime(0x409334,6,reinterpret_cast<void*>(&BuffRefreshHook),reinterpret_cast<void**>(&originalBuffRefresh));
     installRuntime(0x436680,7,reinterpret_cast<void*>(&GetLabelHook),reinterpret_cast<void**>(&originalGetLabel));
     installRuntime(0x4c483b,9,reinterpret_cast<void*>(&CastSpellHook),reinterpret_cast<void**>(&originalCastSpell));
+    installRuntime(0x4a1735,9,reinterpret_cast<void*>(&HelmSwapHeadHook),reinterpret_cast<void**>(&originalSwapHead)); // Zeal helm SwapHead
+    installRuntime(0x5074fa,9,reinterpret_cast<void*>(&HelmIllusionHook),reinterpret_cast<void**>(&originalEntityChangeForm)); // Zeal helm EntityChangeForm
+    installRuntime(0x4a2a7a,6,reinterpret_cast<void*>(&HelmWearChangeHook),reinterpret_cast<void**>(&originalWearChangeArmor)); // Zeal helm WearChangeArmor
     installRuntime(0x4cb510,10,reinterpret_cast<void*>(&MelodyStopCastHook),reinterpret_cast<void**>(&originalStopCast)); // Zeal melody StopCast
     installRuntime(0x53d026,9,reinterpret_cast<void*>(&GetZoneInfoHook),reinterpret_cast<void**>(&originalGetZoneInfo));
     installRuntime(0x528e16,9,reinterpret_cast<void*>(&ProcessDeathHook),reinterpret_cast<void**>(&originalProcessDeath));
@@ -10695,6 +10722,7 @@ void DrawHudOverlay(IDirect3DDevice8 *device, void *render) {
   if (mapZone != zone.shortName) {
     LoadMap(zone.shortName);
     MelodyOnEnterZone(); // Zeal melody EnterZone callback
+    HelmOnZone(); // Zeal helm_manager EnterZone callback
   }
   if (zone.characterNameValid) {
     hudCharacterName=zone.characterName;
@@ -12078,6 +12106,416 @@ void MelodyHandleCommand(const std::vector<std::string>& args) {
 bool MelodyHandleStopsong() { return !MelodyIsSingingSong(); } // true=swallow (Zeal desync guard)
 
 
+// Zeal helm_manager.cpp: /showhelm toggle + Velious racial helm fixes.
+// Hooks SwapHead / EntityChangeForm / WearChangeArmor, inbound/outbound
+// WearChange packets, delayed helm refresh, zone sync via #showhelm.
+constexpr unsigned short kHelmSlotHead = 0;
+constexpr unsigned short kHelmNone = 0, kHelmLeather = 1, kHelmChain = 2, kHelmPlate = 3;
+constexpr unsigned short kHelmVelious = 240, kHelmVeliousOgreRZ = 241;
+constexpr unsigned short kHelmDefaultHeadOverride = 4;
+struct HelmWcState { std::uint16_t spawn = 0; std::uint16_t material = 0; std::uint32_t color = 0; };
+HelmWcState g_helmLastWc;
+unsigned int g_helmBlockOutbound = 0;
+bool g_helmRefreshPending = false, g_helmRefreshLocal = false;
+ULONGLONG g_helmRefreshDue = 0;
+bool g_helmZonePending = false;
+std::string g_helmLastChar;
+bool g_helmFixesDone = false, g_helmFixHumF = false, g_helmFixBarF = false, g_helmFixEruF = false,
+     g_helmFixEruM = false, g_helmFixElfF = false, g_helmFixDefF = false;
+bool HelmIsPlayableRace(unsigned short race) {
+  switch (race) { case 1: case 2: case 3: case 4: case 5: case 6: case 7: case 8: case 9: case 10: case 11: case 12: case 128: case 130: return true; default: return false; }
+}
+void HelmReadRaceGender(void* ent, unsigned short& race, BYTE& gender) {
+  race = 0; gender = 0;
+  if (ent) { Read(ent, 0xaa, race); Read(ent, 0xac, gender); }
+}
+void* HelmDisplay() {
+  void* d = nullptr;
+  const auto da = VA(0x7f9510, sizeof(void*));
+  if (da) Read(reinterpret_cast<void*>(da), 0, d);
+  return d;
+}
+bool HelmIniBool(const wchar_t* key) {
+  wchar_t buf[16]{};
+  const auto iniPath = SpellGameDirectory() / L"eqclient.ini";
+  if (!GetPrivateProfileStringW(L"Defaults", key, L"", buf, 16, iniPath.c_str()) || !buf[0]) return false;
+  std::string v;
+  for (wchar_t c : buf) { if (!c) break; v.push_back(c < 128 ? char(c) : ' '); }
+  const std::string low = hud::LowerAscii(v);
+  return low == "true" || low == "1" || low == "yes";
+}
+void HelmDetectFixes() {
+  void* display = HelmDisplay();
+  if (!display) return;
+  std::uintptr_t dict = 0;
+  if (!Read(display, 4, dict) || !dict) return;
+  HMODULE mod = GetModuleHandleA("eqgfx_dx8.dll");
+  if (!mod) return;
+  using DictFn = std::uintptr_t(__cdecl*)(std::uintptr_t, const char*);
+  auto fn = reinterpret_cast<DictFn>(GetProcAddress(mod, "t3dGetPointerFromDictionary"));
+  if (!fn) return;
+  if (!fn(dict, "ELFHE00_DMSPRITEDEF")) return;
+  g_helmFixHumF = !HelmIniBool(L"UseLuclinHumanFemale") && fn(dict, "HUFHE04_DMSPRITEDEF") != 0;
+  g_helmFixBarF = !HelmIniBool(L"UseLuclinBarbarianFemale") && fn(dict, "BAFHE04_DMSPRITEDEF") != 0;
+  g_helmFixEruF = !HelmIniBool(L"UseLuclinEruditeFemale") && fn(dict, "ERFHE04_DMSPRITEDEF") != 0;
+  g_helmFixEruM = !HelmIniBool(L"UseLuclinEruditeMale") && fn(dict, "ERMHE04_DMSPRITEDEF") != 0;
+  g_helmFixElfF = !HelmIniBool(L"UseLuclinWoodElfFemale") && fn(dict, "ELFHE04_DMSPRITEDEF") != 0;
+  g_helmFixDefF = !HelmIniBool(L"UseLuclinDarkElfFemale") && fn(dict, "DAFHE04_DMSPRITEDEF") != 0;
+  g_helmFixesDone = true;
+}
+bool HelmIsBuggedOldModel(unsigned short race, BYTE gender) {
+  if (!g_helmFixesDone) HelmDetectFixes();
+  if (gender == 0) return race == 3 ? g_helmFixEruM : false;
+  if (gender == 1) {
+    switch (race) {
+      case 1: return g_helmFixHumF;
+      case 2: return g_helmFixBarF;
+      case 3: return g_helmFixEruF;
+      case 4: return g_helmFixElfF;
+      case 6: return g_helmFixDefF;
+      default: return false;
+    }
+  }
+  return false;
+}
+unsigned short HelmToCanonical(unsigned short material, unsigned short race) {
+  if (!HelmIsPlayableRace(race)) return material;
+  switch (material) {
+    case kHelmDefaultHeadOverride: return kHelmNone;
+    case 661: case 666: return kHelmLeather;
+    case 662: case 667: return kHelmChain;
+    case 663: case 668: return kHelmPlate;
+    case 665: case 660: case 627: case 620: case 537: case 530: case 570: case 575:
+    case 565: case 561: case 605: case 600: case 545: case 540: case 595: case 590:
+    case 557: case 550: case 655: case 650: case 645: case 640: case 615: case 610:
+    case 585: case 580: case 635: case 630:
+      if (race == 130) return kHelmPlate;
+      return kHelmVelious;
+    case 641: case 646:
+      if (race == 10) return kHelmVeliousOgreRZ;
+      return kHelmVelious;
+    default: return material;
+  }
+}
+unsigned short HelmToRacial(unsigned short material, unsigned short race, BYTE gender) {
+  if (material == kHelmNone) {
+    switch (race) {
+      case 1: return gender ? kHelmDefaultHeadOverride : material;
+      case 2: return gender ? kHelmDefaultHeadOverride : material;
+      case 3: return kHelmDefaultHeadOverride;
+      case 4: return gender ? kHelmDefaultHeadOverride : material;
+      case 6: return gender ? kHelmDefaultHeadOverride : material;
+      default: return material;
+    }
+  }
+  if (material == kHelmVeliousOgreRZ) {
+    if (race == 10) return kHelmVeliousOgreRZ;
+    if (HelmIsPlayableRace(race)) material = kHelmVelious;
+  }
+  if (material == kHelmVelious) {
+    switch (race) {
+      case 1: return gender ? 620 : material;
+      case 2: return gender ? 530 : material;
+      case 3: return gender ? 570 : 575;
+      case 4: return gender ? 561 : material;
+      case 6: return gender ? 540 : material;
+      default: return material;
+    }
+  }
+  return material;
+}
+unsigned short HelmGetMaterial(void* item) {
+  if (!item) return 0;
+  BYTE type = 255;
+  if (!Read(item, 0xb2, type) || type != 0) return 0;
+  unsigned int mat = 0;
+  Read(item, 0x100, mat);
+  if (mat) return static_cast<unsigned short>(mat);
+  char idf[16]{};
+  Read(item, 0x90, idf);
+  if (idf[0] == 'I' && idf[1] == 'T' && idf[2]) {
+    const int m = std::atoi(idf + 2);
+    if (m >= int(kHelmVelious)) return static_cast<unsigned short>(m);
+  }
+  return 0;
+}
+int HelmSwapHeadHookImpl(void* display, void* entity, int newMaterial, int oldMaterial, unsigned int color, int localOnly);
+int HelmCallSwapHead(void* entity, int newMaterial, int oldMaterial, unsigned int color, int localOnly) {
+  return HelmSwapHeadHookImpl(HelmDisplay(), entity, newMaterial, oldMaterial, color, localOnly);
+}
+int HelmSwapHeadHookImpl(void* display, void* entity, int newMaterial, int oldMaterial, unsigned int color, int localOnly) {
+  void* self = Global(addresses::LocalPlayer);
+  unsigned short race = 0;
+  BYTE gender = 0;
+  HelmReadRaceGender(entity, race, gender);
+  if (entity && entity == self) {
+    bool show = true;
+    { Guard guard; show = cfg.showHelm; }
+    if (!show && HelmIsPlayableRace(race)) newMaterial = kHelmNone;
+  }
+  if (entity && HelmIsBuggedOldModel(race, gender)) {
+    newMaterial = HelmToRacial(static_cast<unsigned short>(newMaterial), race, gender);
+    unsigned short cur = 0;
+    if (Read(entity, 0xb4, cur) && cur == kHelmDefaultHeadOverride) oldMaterial = kHelmDefaultHeadOverride;
+  }
+  if (newMaterial < int(kHelmVelious) || g_helmBlockOutbound > 0) localOnly = true;
+  const int result = originalSwapHead ? originalSwapHead(display, 0, entity, newMaterial, oldMaterial, color, localOnly) : 0;
+  if (entity) {
+    const unsigned short nm = static_cast<unsigned short>(newMaterial);
+    SIZE_T written = 0;
+    WriteProcessMemory(GetCurrentProcess(), static_cast<BYTE*>(entity) + 0xb4, &nm, 2, &written);
+  }
+  return result;
+}
+int __fastcall HelmSwapHeadHook(void* display, int unused, void* entity, int newMaterial, int oldMaterial,
+                                unsigned int color, int localOnly) {
+  return HelmSwapHeadHookImpl(display, entity, newMaterial, oldMaterial, color, localOnly);
+}
+int HelmSwapHeadOriginal(void* entity, int newMaterial, int oldMaterial, unsigned int color, int localOnly) {
+  return originalSwapHead ? originalSwapHead(HelmDisplay(), 0, entity, newMaterial, oldMaterial, color, localOnly) : 0;
+}
+void HelmWearChangeHookImpl(void* display, void* spawn, int wearSlot, unsigned short newMaterial,
+                            unsigned short oldMaterial, unsigned int colors, int localOnly);
+void __fastcall HelmWearChangeHook(void* display, int unused, void* spawn, int wearSlot, unsigned short newMaterial,
+                                   unsigned short oldMaterial, unsigned int colors, int localOnly) {
+  HelmWearChangeHookImpl(display, spawn, wearSlot, newMaterial, oldMaterial, colors, localOnly);
+}
+void HelmWearChangeHookImpl(void* display, void* spawn, int wearSlot, unsigned short newMaterial,
+                            unsigned short oldMaterial, unsigned int colors, int localOnly) {
+  int block = 0;
+  void* self = Global(addresses::LocalPlayer);
+  if (wearSlot == int(kHelmSlotHead) && localOnly && spawn && spawn == self) {
+    bool show = true;
+    { Guard guard; show = cfg.showHelm; }
+    if (newMaterial != kHelmNone && !show) HelmRefreshHelm(false, 0);
+    block = 1;
+  }
+  g_helmBlockOutbound += static_cast<unsigned int>(block);
+  if (originalWearChangeArmor) originalWearChangeArmor(display, 0, spawn, wearSlot, newMaterial, oldMaterial, colors, localOnly);
+  g_helmBlockOutbound -= static_cast<unsigned int>(block);
+}
+int HelmIllusionHookImpl(void* entity, void* illusion);
+int __fastcall HelmIllusionHook(void* entity, int unused, void* illusion) {
+  return HelmIllusionHookImpl(entity, illusion);
+}
+int HelmIllusionHookImpl(void* entity, void* illusion) {
+  if (!entity || !illusion) return originalEntityChangeForm ? originalEntityChangeForm(entity, 0, illusion) : 0;
+  void* self = Global(addresses::LocalPlayer);
+  g_helmLastWc = {};
+  bool refreshHelm = false;
+  unsigned short setBefore = 0xffff, setAfter = 0xffff, color = 0;
+  unsigned short oldMaterial = 0;
+  Read(entity, 0xb4, oldMaterial);
+  unsigned short race = 0;
+  BYTE gender = 0;
+  HelmReadRaceGender(entity, race, gender);
+  const unsigned short oldGeneric = HelmToCanonical(oldMaterial, race);
+  if (HelmIsBuggedOldModel(race, gender) &&
+      (oldMaterial == kHelmDefaultHeadOverride || oldGeneric >= kHelmVelious))
+    setBefore = kHelmNone;
+  unsigned short illRace = 0;
+  std::memcpy(&illRace, static_cast<const BYTE*>(illusion) + 2, 2);
+  BYTE illGender = 0, illHelm = 0;
+  std::memcpy(&illGender, static_cast<const BYTE*>(illusion) + 4, 1);
+  std::memcpy(&illHelm, static_cast<const BYTE*>(illusion) + 6, 1);
+  if (HelmIsPlayableRace(illRace)) {
+    if (illHelm != 0xff) {
+      setAfter = illHelm;
+    } else if (entity == self) {
+      refreshHelm = true;
+    } else {
+      setAfter = oldGeneric;
+      Read(entity, 0xc8, color);
+    }
+  }
+  (void)illGender;
+  g_helmBlockOutbound++;
+  if (setBefore != 0xffff) {
+    HelmSwapHeadOriginal(entity, setBefore, oldMaterial, 0, true);
+    const unsigned short v = setBefore;
+    SIZE_T written = 0;
+    WriteProcessMemory(GetCurrentProcess(), static_cast<BYTE*>(entity) + 0xb4, &v, 2, &written);
+  }
+  const int result = originalEntityChangeForm ? originalEntityChangeForm(entity, 0, illusion) : 0;
+  if (refreshHelm) {
+    HelmRefreshHelm(true, 0);
+  } else if (setAfter != 0xffff) {
+    HelmCallSwapHead(entity, setAfter, kHelmNone, color, true);
+  }
+  g_helmBlockOutbound--;
+  return result;
+}
+void HelmRefreshCallback(bool localOnly) {
+  void* self = Global(addresses::LocalPlayer);
+  void* ci = Global(LocalPC);
+  if (!self || !ci || !g_helmRefreshPending) return;
+  g_helmRefreshPending = false;
+  unsigned short race = 0;
+  BYTE gender = 0;
+  HelmReadRaceGender(self, race, gender);
+  if (!HelmIsPlayableRace(race)) return;
+  unsigned short oldMaterial = 0;
+  Read(self, 0xb4, oldMaterial);
+  unsigned short material = 0;
+  unsigned int color = 0;
+  bool show = true;
+  { Guard guard; show = cfg.showHelm; }
+  void* headItem = nullptr;
+  if (show) {
+    Read(ci, std::size_t(0xd7c + 4), headItem);
+    if (headItem) {
+      material = HelmGetMaterial(headItem);
+      Read(headItem, 0x104, color);
+    }
+  }
+  g_helmBlockOutbound++;
+  HelmCallSwapHead(self, material, oldMaterial, color, true);
+  g_helmBlockOutbound--;
+  if (!localOnly) {
+    const unsigned short canonical = HelmToCanonical(material, race);
+    unsigned short selfSpawn = 0;
+    Read(self, 0x94, selfSpawn);
+    if (selfSpawn != g_helmLastWc.spawn || canonical != g_helmLastWc.material || color != g_helmLastWc.color) {
+      struct HelmWcPkt { unsigned short spawn; BYTE slot; BYTE pad; unsigned short mat; unsigned short pad2; unsigned int color; } wc{};
+      wc.spawn = selfSpawn;
+      wc.slot = BYTE(kHelmSlotHead);
+      wc.mat = canonical;
+      wc.color = color;
+      if (originalSendMessage)
+        originalSendMessage(reinterpret_cast<int*>(0x7952fc), 0x4092, reinterpret_cast<char*>(&wc), sizeof(wc), 0);
+      g_helmLastWc = {selfSpawn, canonical, color};
+    }
+  }
+}
+void HelmRefreshHelm(bool localOnly, int delayMs) {
+  if (g_helmRefreshPending) return;
+  g_helmRefreshPending = true;
+  g_helmRefreshLocal = localOnly;
+  g_helmRefreshDue = GetTickCount64() + static_cast<unsigned int>(std::max(0, delayMs));
+}
+void HelmTick() {
+  if (g_helmRefreshPending && GetTickCount64() >= g_helmRefreshDue) HelmRefreshCallback(g_helmRefreshLocal);
+  if (g_helmZonePending) {
+    void* ci = Global(LocalPC);
+    if (ci && InGame()) {
+      char nameBuf[64]{};
+      Read(ci, 0x02, nameBuf);
+      nameBuf[63] = 0;
+      const std::string name(nameBuf);
+      if (!name.empty() && name != g_helmLastChar) {
+        g_helmLastChar = name;
+        HelmSyncShowHelm(true);
+      }
+      if (!name.empty()) g_helmZonePending = false;
+    }
+  }
+}
+void HelmOnZone() {
+  g_helmLastWc = {};
+  g_helmZonePending = true;
+}
+void HelmDoSay(const std::string& text) {
+  void* self = Global(addresses::LocalPlayer);
+  if (!self) return;
+  using SayFn = int(__cdecl*)(void*, const char*);
+  static SayFn fn = nullptr;
+  static bool tried = false;
+  if (!tried) { tried = true; fn = reinterpret_cast<SayFn>(VA(0x4f8172, 5)); }
+  if (!fn) return;
+  // Hide local echo (Zeal do_say hide_local): NOP the 13-byte echo block, restore after.
+  const auto patchAddr = VA(0x538672, 13);
+  BYTE orig[13]{};
+  DWORD oldProtect = 0;
+  bool patched = false;
+  if (patchAddr && Read(reinterpret_cast<void*>(patchAddr), 0, orig) &&
+      VirtualProtect(reinterpret_cast<void*>(patchAddr), 13, PAGE_EXECUTE_READWRITE, &oldProtect)) {
+    BYTE nops[13];
+    std::memset(nops, 0x90, sizeof(nops));
+    std::memcpy(reinterpret_cast<void*>(patchAddr), nops, sizeof(nops));
+    patched = true;
+  }
+  fn(self, text.c_str());
+  if (patched) {
+    std::memcpy(reinterpret_cast<void*>(patchAddr), orig, sizeof(orig));
+    DWORD ignored = 0;
+    VirtualProtect(reinterpret_cast<void*>(patchAddr), 13, oldProtect, &ignored);
+    FlushInstructionCache(GetCurrentProcess(), reinterpret_cast<void*>(patchAddr), 13);
+  }
+}
+void HelmSyncShowHelm(bool serverSilent) {
+  bool show = true;
+  { Guard guard; show = cfg.showHelm; }
+  HelmDoSay(std::string("#showhelm ") + (show ? "on" : "off") + (serverSilent ? " silent" : ""));
+}
+void HudHelmPacketIn(unsigned opcode, char* buffer, unsigned len) {
+  if (opcode != 0x4092 || !buffer || len < 12) return;
+  const BYTE slot = BYTE(buffer[2]);
+  if (slot != kHelmSlotHead) return;
+  unsigned short spawn = 0;
+  std::memcpy(&spawn, buffer, 2);
+  void* self = Global(addresses::LocalPlayer);
+  unsigned short selfSpawn = 0;
+  if (self) Read(self, 0x94, selfSpawn);
+  if (self && spawn == selfSpawn) {
+    unsigned short mat = 0;
+    unsigned int color = 0;
+    std::memcpy(&mat, buffer + 4, 2);
+    std::memcpy(&color, buffer + 8, 4);
+    g_helmLastWc = {spawn, mat, color};
+  }
+}
+bool HudHelmPacketOut(unsigned opcode, char* buffer, unsigned len) {
+  if (opcode != 0x4092 || !buffer || len < 12) return false;
+  const BYTE slot = BYTE(buffer[2]);
+  if (slot != kHelmSlotHead) return false;
+  if (g_helmBlockOutbound > 0) return true;
+  void* self = Global(addresses::LocalPlayer);
+  if (!self) return false;
+  unsigned short race = 0;
+  BYTE gender = 0;
+  HelmReadRaceGender(self, race, gender);
+  unsigned short wire = 0;
+  std::memcpy(&wire, buffer + 4, 2);
+  bool show = true;
+  { Guard guard; show = cfg.showHelm; }
+  unsigned short material = show ? wire : kHelmNone;
+  material = HelmToCanonical(material, race);
+  std::memcpy(buffer + 4, &material, 2);
+  unsigned short spawn = 0;
+  unsigned int color = 0;
+  std::memcpy(&spawn, buffer, 2);
+  std::memcpy(&color, buffer + 8, 4);
+  g_helmLastWc = {spawn, material, color};
+  return false;
+}
+void HelmSetShow(bool v) {
+  { Guard guard; cfg.showHelm = v; }
+  Save();
+  if (InGame()) { HelmSyncShowHelm(false); HelmRefreshHelm(false, 0); }
+}
+bool HelmHandleShowhelm(const std::vector<std::string>& args) {
+  void* ci = Global(LocalPC);
+  BYTE cls = 0;
+  bool show = true;
+  { Guard guard; show = cfg.showHelm; }
+  if (args.empty()) { HelmSetShow(!show); return true; }
+  if (args.size() == 1) {
+    const std::string low = hud::LowerAscii(args[0]);
+    if (low == "on") { HelmSetShow(true); return true; }
+    if (low == "off") { HelmSetShow(false); return true; }
+  }
+  (void)ci; (void)cls;
+  InjectLocalChatLine("Usage: /showhelm or /showhelm <on|off>", 273);
+  return true;
+}
+
+
+void HelmToggleShow() {
+  bool v = true;
+  { Guard guard; v = !cfg.showHelm; }
+  HelmSetShow(v);
+}
+
 bool HandleHudCommand(std::string_view text, std::string &reply) {
   { // Arm the invalid-command filter for tell-shaped submissions (xtell or native tell errors).
     std::string_view sv=text;
@@ -12226,6 +12664,7 @@ bool HandleHudCommand(std::string_view text, std::string &reply) {
     }
     if(cmd=="/rt"&&TellHandleRt())return true;
     if(cmd=="/tell"||cmd=="/t"){ std::string rep; if(CrosstalkTryServerTell(std::string(text).c_str(),rep)){reply=rep;return true;} }
+    if(cmd=="/showhelm"||cmd=="/helm"){ HelmHandleShowhelm(rest(1)); return true; }
     if(cmd=="/melody"||cmd=="/mel"||(root&&sub=="melody")){ MelodyHandleCommand(rest(cmd=="/melody"||cmd=="/mel"?1:2)); return true; }
     if(cmd=="/stopsong"&&MelodyHandleStopsong())return true; // Zeal desync guard: swallow unless bard singing a song
     if(cmd=="/ctjoin"){

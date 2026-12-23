@@ -17,6 +17,7 @@ bool HudAssistIncoming(unsigned opcode,const char* buffer,unsigned len); // Zeal
 void HudFloatingPacket(unsigned opcode,const char* buffer,unsigned len); // Zeal HPUpdate heals
 void HudLootPacket(unsigned opcode); // Zeal looting packet timer (0x4031)
 void HudMelodyPacket(unsigned opcode,const char* buffer,unsigned len); // Zeal melody item-cast handshake (BeginCast/Action)
+void HudHelmPacketIn(unsigned opcode, char* buffer, unsigned len); // Zeal helm WearChange cache (inbound)
 bool HudTellBind(unsigned cmd,int isdown); // Zeal tell-window reply/chat binds
 void HudCameraZonePacket(); // ZealCam zone reset (RequestClientZoneChange)
 void HudNoteCombatDamage(unsigned otherId); // bracket combat recency
