@@ -8052,10 +8052,10 @@ bool InstallHudHooks(HMODULE module, const ValidatedClient &validation) {
     installRuntime(0x40f56d,7,reinterpret_cast<void*>(&CsSelectCharacterHook),reinterpret_cast<void**>(&originalSelectCharacter)); // Zeal character_select SelectCharacter
     { const BYTE nop2[2]={0x90,0x90}; ZealWriteGameBytes(0x55B4A1,nop2,2); ZealWriteGameBytes(0x525aaa,nop2,2); ZealWriteGameBytes(0x525ab1,nop2,2); } // Zeal character_select explore-mode patches
     IdInstallVtableHooks(); // Zeal item_display alt-click routing + mouseover InvSlot vtable patches
-    installRuntime(0x423640,10,reinterpret_cast<void*>(&IdSetItemHook),reinterpret_cast<void**>(&originalSetItem)); // Zeal item_display SetItem
+    installRuntime(0x423640,5,reinterpret_cast<void*>(&IdSetItemHook),reinterpret_cast<void**>(&originalSetItem)); // Zeal item_display SetItem (len5: stolen mov excludes the rel32 EH call at +5, which CopyEntryInstructions cannot relocate)
     installRuntime(0x425957,9,reinterpret_cast<void*>(&IdSetSpellHook),reinterpret_cast<void**>(&originalSetSpell)); // Zeal item_display SetSpell
     CdInitSnapshots(); // snapshot eqw trampoline bytes behind SetItem/SetSpell originals (stale-guard)
-    installRuntime(0x4e81c6,9,reinterpret_cast<void*>(&IdInspectItemHook),reinterpret_cast<void**>(&originalMsgInspectItem)); // Zeal item_display inspect response
+    installRuntime(0x4e81c6,7,reinterpret_cast<void*>(&IdInspectItemHook),reinterpret_cast<void**>(&originalMsgInspectItem)); // Zeal item_display inspect response (len7: stolen cmp excludes the rel8 je at +7)
     installRuntime(0x4cb510,10,reinterpret_cast<void*>(&MelodyStopCastHook),reinterpret_cast<void**>(&originalStopCast)); // Zeal melody StopCast
     installRuntime(0x53d026,9,reinterpret_cast<void*>(&GetZoneInfoHook),reinterpret_cast<void**>(&originalGetZoneInfo));
     installRuntime(0x528e16,9,reinterpret_cast<void*>(&ProcessDeathHook),reinterpret_cast<void**>(&originalProcessDeath));
