@@ -1646,10 +1646,6 @@ std::vector<HudOccRect> HudNativeOccluderRects() {
   for (const auto& pr : HudNativeOccluderWindows()) out.push_back(pr.second);
   return out;
 }
-void IdDiagLog(const std::string& s) { // TEMP-PROBE2
-  static std::ofstream dlog(SpellGameDirectory() / L"gusto-telllog.txt", std::ios::app);
-  if (dlog) { dlog << s << "\n"; dlog.flush(); }
-}
 bool HudPointInOccluders(float x, float y) {
   for (const auto& o : HudNativeOccluderRects())
     if (x >= o.l && x <= o.r && y >= o.t && y <= o.b) return true;
@@ -2153,18 +2149,10 @@ LRESULT CALLBACK HudWndProc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp) {
       }
       bool inOcc = false;
       if (!inMain && (inChat || g_chatRaised)) inOcc = HudPointInOccluders(x, y);
-      {
-        const bool prevRaised = g_chatRaised;
-        if (inMain || (inChat && (!inOcc || g_chatRaised)))
-          g_chatRaised = true;
-        else if (inOcc)
-          g_chatRaised = false;
-        if (g_chatRaised != prevRaised) {
-          char b[160];
-          std::snprintf(b, sizeof(b), "RAISE now=%d inChat=%d inMain=%d inOcc=%d occludedClick=%d", g_chatRaised ? 1 : 0, inChat ? 1 : 0, inMain ? 1 : 0, inOcc ? 1 : 0, occludedClick ? 1 : 0);
-          IdDiagLog(b); // TEMP-PROBE2
-        }
-      }
+      if (inMain || (inChat && (!inOcc || g_chatRaised)))
+        g_chatRaised = true;
+      else if (inOcc)
+        g_chatRaised = false;
       occludedClick = !g_chatRaised && inChat && inOcc;
     }
     if (message == WM_SETCURSOR && LOWORD(lp)==HTCLIENT && OwnedPoint(x,y) && !ExpandedMapSuppressesCursor()) {
@@ -11025,7 +11013,7 @@ void DrawHudOverlay(IDirect3DDevice8 *device, void *render) {
     return;
   canvas.Begin();
   // Gusto Chat + menu layer (own the buttons reset for this frame):
-  // lowered = dimmed underlay over native windows + full-alpha clipped
+  // lowered = faint underlay (native-window-alpha-like) + full-alpha clipped
   // overdraw where uncovered (no holes through translucent windows);
   // raised = full-alpha over everything.
   buttons.clear();
@@ -11059,7 +11047,7 @@ void DrawHudOverlay(IDirect3DDevice8 *device, void *render) {
       if (fullyVisible) {
         DrawAdvChatWindow(viewport);
       } else {
-        canvas.SetAlphaScale(0.35f);
+        canvas.SetAlphaScale(0.15f);
         DrawAdvChatWindow(viewport);
         canvas.SetAlphaScale(1.f);
         for (const auto& r : vis) {
