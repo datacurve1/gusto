@@ -4,6 +4,7 @@
 // THIRD_PARTY_NOTICES.md.
 #include "gusto/client/rof2/hud_overlay.hpp"
 #include "gusto/client/rof2/spell_categories.h"
+#include "gusto/client/rof2/charselect_zones.hpp"
 #include "gusto/version.hpp"
 #include "gusto/client/rof2/chat_input.hpp"
 #include "gusto/client/rof2/crosstalk.hpp"
@@ -92,6 +93,15 @@ void __fastcall SsFinishMemorizingHook(int, int, int, int);
 void __fastcall SsFinishScribingHook(int, int, int, int);
 int __fastcall SsSpellGemRbuttonHook(void*, int, SsCXPoint, unsigned int);
 int __fastcall SsCastSpellWndNotificationHook(void*, int, void*, unsigned int, void*);
+using CsStartWorldFn = void(__fastcall*)(DWORD, DWORD, DWORD, DWORD);
+using CsSelectCharFn = void(__fastcall*)(void*, int, DWORD, DWORD);
+extern CsStartWorldFn originalStartWorldDisplay;
+extern CsSelectCharFn originalSelectCharacter;
+void __fastcall CsStartWorldDisplayHook(DWORD, DWORD, DWORD, DWORD);
+void __fastcall CsSelectCharacterHook(void*, int, DWORD, DWORD);
+void CsOverlayCharSelect(IDirect3DDevice8* device);
+void CsCycleZone(int dir);
+std::string CsMenuZoneLabel();
 using IdSetItemFn = void(__fastcall*)(void*, int, void*, bool);
 using IdSetSpellFn = void(__fastcall*)(void*, int, int, bool, int);
 using IdInspectFn = void(__cdecl*)(void*);
@@ -115,6 +125,8 @@ SsFinishFn originalFinishMemorizing = nullptr;
 SsFinishFn originalFinishScribing = nullptr;
 SsGemRbuttonFn originalSpellGemRbutton = nullptr;
 SsCastWndFn originalCastSpellWndNotification = nullptr;
+CsStartWorldFn originalStartWorldDisplay = nullptr;
+CsSelectCharFn originalSelectCharacter = nullptr;
 IdSetItemFn originalSetItem = nullptr;
 IdSetSpellFn originalSetSpell = nullptr;
 IdInspectFn originalMsgInspectItem = nullptr;
@@ -244,6 +256,7 @@ struct Settings {
   bool showHelm=true; // Zeal helm_manager ShowHelm toggle
   int lockToggleBagSlot=0; // Zeal utils LockToggleBagSlot
   bool altTransportCats=false; // Zeal spellsets AltTransportCats
+  int charSelectZone=-1; // Zeal character_select ZoneIndex (-1=default)
   bool mouseoverTooltips=false, mouseoverSmartScroll=false, enhancedSpellInfo=true, showSpellId=false; // Zeal mouseover/item_display
   int mouseoverMaxWidth=0, mouseoverMaxHeight=0;
   bool castAutoStand=true,spellBookAutoStand=true,enhancedAutoRun=false,autoFollowEnable=false; float autoFollowDistance=15.f; // Zeal player_movement
@@ -606,7 +619,7 @@ void Save() {
   put(L"Y", cfg.y);
   put(L"Scale", cfg.scale);
   put(L"Smoothing", cfg.smoothing);
-  put(L"Fov", cfg.fov); put(L"SensX",cfg.sensX); put(L"SensY",cfg.sensY); put(L"Sens3X",cfg.sens3X); put(L"Sens3Y",cfg.sens3Y); put(L"OldSens",cfg.useOldSens); put(L"CamLock",cfg.camLock); put(L"SelfClickThru",cfg.selfClickThru); put(L"PlayerClickThru",cfg.playerClickThru); put(L"LeftClickCon",cfg.leftClickCon); put(L"DampenLev",cfg.dampenLev); put(L"ToggleOverheadView",cfg.toggleOverheadView); put(L"ToggleZealView",cfg.toggleZealView); put(L"ToggleFree1View",cfg.toggleFree1View); put(L"ToggleFree2View",cfg.toggleFree2View); put(L"PanDelay",cfg.panDelay); put(L"RecastTimers",cfg.recastTimers); put(L"RecastTimersLeftAlign",cfg.recastLeftAlign); put(L"BuffClickThru",cfg.buffClickThru); put(L"ZealInput",cfg.zealInput); put(L"BrownSkeletons",cfg.brownSkeletons); put(L"LootHideLooted",cfg.lootHideLooted); put(L"LootCtrlRightClick",cfg.lootCtrlRightClick); put(L"LootCompactLinkAll",cfg.lootCompactLinkAll); put(L"LootAltDelimiter",cfg.lootAltDelimiter); put(L"LootLastItem",cfg.lootLastItem); put(L"ProtectEnabled",cfg.protectEnabled); put(L"ProtectValue",cfg.protectValue); put(L"TellWindowsEnabled",cfg.tellWindowsEnabled); put(L"TellWindowsHistory",cfg.tellWindowsHistory); put(L"ShowHelm",cfg.showHelm); put(L"LockToggleBagSlot",cfg.lockToggleBagSlot); put(L"AltTransportCats",cfg.altTransportCats); put(L"MouseoverTooltips",cfg.mouseoverTooltips); put(L"MouseoverMaxWidth",cfg.mouseoverMaxWidth); put(L"MouseoverMaxHeight",cfg.mouseoverMaxHeight); put(L"MouseoverSmartScroll",cfg.mouseoverSmartScroll); put(L"EnhancedSpellInfo",cfg.enhancedSpellInfo); put(L"ShowSpellId",cfg.showSpellId); put(L"CastAutoStand",cfg.castAutoStand); put(L"SpellBookAutoStand",cfg.spellBookAutoStand); put(L"EnhancedAutoRun",cfg.enhancedAutoRun);
+  put(L"Fov", cfg.fov); put(L"SensX",cfg.sensX); put(L"SensY",cfg.sensY); put(L"Sens3X",cfg.sens3X); put(L"Sens3Y",cfg.sens3Y); put(L"OldSens",cfg.useOldSens); put(L"CamLock",cfg.camLock); put(L"SelfClickThru",cfg.selfClickThru); put(L"PlayerClickThru",cfg.playerClickThru); put(L"LeftClickCon",cfg.leftClickCon); put(L"DampenLev",cfg.dampenLev); put(L"ToggleOverheadView",cfg.toggleOverheadView); put(L"ToggleZealView",cfg.toggleZealView); put(L"ToggleFree1View",cfg.toggleFree1View); put(L"ToggleFree2View",cfg.toggleFree2View); put(L"PanDelay",cfg.panDelay); put(L"RecastTimers",cfg.recastTimers); put(L"RecastTimersLeftAlign",cfg.recastLeftAlign); put(L"BuffClickThru",cfg.buffClickThru); put(L"ZealInput",cfg.zealInput); put(L"BrownSkeletons",cfg.brownSkeletons); put(L"LootHideLooted",cfg.lootHideLooted); put(L"LootCtrlRightClick",cfg.lootCtrlRightClick); put(L"LootCompactLinkAll",cfg.lootCompactLinkAll); put(L"LootAltDelimiter",cfg.lootAltDelimiter); put(L"LootLastItem",cfg.lootLastItem); put(L"ProtectEnabled",cfg.protectEnabled); put(L"ProtectValue",cfg.protectValue); put(L"TellWindowsEnabled",cfg.tellWindowsEnabled); put(L"TellWindowsHistory",cfg.tellWindowsHistory); put(L"ShowHelm",cfg.showHelm); put(L"LockToggleBagSlot",cfg.lockToggleBagSlot); put(L"AltTransportCats",cfg.altTransportCats); put(L"CharSelectZone",cfg.charSelectZone); put(L"MouseoverTooltips",cfg.mouseoverTooltips); put(L"MouseoverMaxWidth",cfg.mouseoverMaxWidth); put(L"MouseoverMaxHeight",cfg.mouseoverMaxHeight); put(L"MouseoverSmartScroll",cfg.mouseoverSmartScroll); put(L"EnhancedSpellInfo",cfg.enhancedSpellInfo); put(L"ShowSpellId",cfg.showSpellId); put(L"CastAutoStand",cfg.castAutoStand); put(L"SpellBookAutoStand",cfg.spellBookAutoStand); put(L"EnhancedAutoRun",cfg.enhancedAutoRun);
   put(L"AutoFollowEnable",cfg.autoFollowEnable); put(L"AutoFollowDistance",cfg.autoFollowDistance); put(L"NetstatVisibilityState",cfg.netstatVisible); put(L"AltAllContainers",cfg.tooltipAllContainers); put(L"TooltipTime",cfg.tooltipTimeout); put(L"BuffPanel",cfg.buffPanel);
   put(L"MaxZoom", cfg.maxZoom);
   section.push_back(L'\0');
@@ -865,6 +878,7 @@ void Load() {
   cfg.buffClickThru=get(L"BuffClickThru",0)!=0; cfg.zealInput=get(L"ZealInput",1)!=0; cfg.brownSkeletons=get(L"BrownSkeletons",0)!=0; cfg.lootHideLooted=get(L"LootHideLooted",0)!=0; cfg.lootCtrlRightClick=get(L"LootCtrlRightClick",1)!=0; cfg.lootCompactLinkAll=get(L"LootCompactLinkAll",1)!=0; cfg.lootAltDelimiter=get(L"LootAltDelimiter",0)!=0; cfg.lootLastItem=int(get(L"LootLastItem",0)); cfg.protectEnabled=get(L"ProtectEnabled",0)!=0; cfg.protectValue=int(get(L"ProtectValue",10)); cfg.tellWindowsEnabled=get(L"TellWindowsEnabled",0)!=0; cfg.tellWindowsHistory=get(L"TellWindowsHistory",0)!=0;
   cfg.showHelm=get(L"ShowHelm",1)!=0;
   cfg.lockToggleBagSlot=get(L"LockToggleBagSlot",0); cfg.altTransportCats=get(L"AltTransportCats",0)!=0;
+  cfg.charSelectZone=get(L"CharSelectZone",-1);
   cfg.mouseoverTooltips=get(L"MouseoverTooltips",0)!=0; cfg.mouseoverMaxWidth=get(L"MouseoverMaxWidth",0); cfg.mouseoverMaxHeight=get(L"MouseoverMaxHeight",0); cfg.mouseoverSmartScroll=get(L"MouseoverSmartScroll",0)!=0; cfg.enhancedSpellInfo=get(L"EnhancedSpellInfo",1)!=0; cfg.showSpellId=get(L"ShowSpellId",0)!=0; cfg.castAutoStand=get(L"CastAutoStand",1)!=0; cfg.spellBookAutoStand=get(L"SpellBookAutoStand",1)!=0;
   cfg.enhancedAutoRun=get(L"EnhancedAutoRun",0)!=0; cfg.autoFollowEnable=get(L"AutoFollowEnable",0)!=0;
   cfg.autoFollowDistance=number(L"AutoFollowDistance",15.f,1,50); cfg.netstatVisible=get(L"NetstatVisibilityState",1)!=0; cfg.tooltipAllContainers=get(L"AltAllContainers",0)!=0;
@@ -1979,6 +1993,8 @@ void Action(int a) {
   case 284: AdvCycleSkin(-1); break;
   case 285: AdvCycleSkin(1); break;
   case 286: HelmToggleShow(); break;
+  case 330: CsCycleZone(-1); break;
+  case 331: CsCycleZone(1); break;
   case 287: { bool v=false; {Guard guard; cfg.altTransportCats=!cfg.altTransportCats; v=cfg.altTransportCats;} Save(); SsMarkSpellsDirty(); SsPrint(std::string("Alternate transport spell categories ")+(v?"on.":"off.")); break; }
   case 288: { int v=0; {Guard guard; cfg.lockToggleBagSlot=(cfg.lockToggleBagSlot+1)%9; v=cfg.lockToggleBagSlot;} Save(); SsPrint("locktogglebagslot set to "+std::to_string(v)); break; }
   case 289: { bool v=false; {Guard guard; cfg.mouseoverTooltips=!cfg.mouseoverTooltips; v=cfg.mouseoverTooltips;} Save(); MoSetMouseoverEnabled(v); SsPrint(std::string("Mouseover tooltips: ")+(v?"ON":"OFF")); break; }
@@ -3839,6 +3855,7 @@ void DrawMenu(const D3DVIEWPORT8 &view) {
     row("Expanded map",fullMap,70);
     row("Map windowed",cfg.mapWindowed,178); row("Map window frame",cfg.mapFrame,179);
     adjust("Map window opacity %: "+std::to_string(int(cfg.mapOpacity*100+.5f)),181,182);
+    adjust("Char select backdrop: "+CsMenuZoneLabel(),330,331);
     action("Reload map files",20);
     canvas.Text(x+14*s,y,"Arrow size: "+std::to_string(int(cfg.arrowScale*100))+"%",TextColor,0,s);
     y+=18*s;
@@ -8022,6 +8039,9 @@ bool InstallHudHooks(HMODULE module, const ValidatedClient &validation) {
     installRuntime(0x43501f,9,reinterpret_cast<void*>(&SsFinishScribingHook),reinterpret_cast<void**>(&originalFinishScribing)); // Zeal spellsets FinishScribing
     installRuntime(0x5a67b0,6,reinterpret_cast<void*>(&SsSpellGemRbuttonHook),reinterpret_cast<void**>(&originalSpellGemRbutton)); // Zeal spellsets SpellGem RButtonUp
     installRuntime(0x40a32a,6,reinterpret_cast<void*>(&SsCastSpellWndNotificationHook),reinterpret_cast<void**>(&originalCastSpellWndNotification)); // Zeal spellsets CastSpellWnd notification
+    installRuntime(0x4a849e,11,reinterpret_cast<void*>(&CsStartWorldDisplayHook),reinterpret_cast<void**>(&originalStartWorldDisplay)); // Zeal character_select StartWorldDisplay
+    installRuntime(0x40f56d,7,reinterpret_cast<void*>(&CsSelectCharacterHook),reinterpret_cast<void**>(&originalSelectCharacter)); // Zeal character_select SelectCharacter
+    { const BYTE nop2[2]={0x90,0x90}; ZealWriteGameBytes(0x55B4A1,nop2,2); ZealWriteGameBytes(0x525aaa,nop2,2); ZealWriteGameBytes(0x525ab1,nop2,2); } // Zeal character_select explore-mode patches
     IdInstallVtableHooks(); // Zeal item_display alt-click routing + mouseover InvSlot vtable patches
     installRuntime(0x423640,10,reinterpret_cast<void*>(&IdSetItemHook),reinterpret_cast<void**>(&originalSetItem)); // Zeal item_display SetItem
     installRuntime(0x425957,9,reinterpret_cast<void*>(&IdSetSpellHook),reinterpret_cast<void**>(&originalSetSpell)); // Zeal item_display SetSpell
@@ -8248,7 +8268,8 @@ void DrawHudQuarmOverlayPass(IDirect3DDevice8* device) {
   // After the game's EndScene (from the EndScene hook): own Begin/End
   // bracketing. The closing EndScene re-enters the hook, whose guard
   // passes it straight to the original.
-  if (!device || !InGame()) return;
+  if (!device) return;
+  if (!InGame()) { CsOverlayCharSelect(device); return; } // Zeal character_select explore loc text
   if (FAILED(device->BeginScene())) return;
   DWORD saved = CaptureDeviceStateBlock(device);
   if (!saved) { device->EndScene(); return; }
@@ -15184,6 +15205,186 @@ void MoTick() {
   MoProcessFrame();
 }
 void MoOnZone() { IdDestroyWindows(); }
+
+
+// ---- Zeal character_select.cpp port (fork-adapted) ----
+// Custom character-select backdrop zone: StartWorldDisplay detour swaps the
+// default zone (185) for the configured one; SelectCharacter detour fixes
+// heading/camera/safe-coords/lighting for the backdrop. Explore-mode
+// loc/heading text draws via canvas in the overlay pass. No native
+// zoneselect button (fork adaptation): the backdrop zone is chosen from the
+// Gusto menu (Map page) and persists in hud.ini (CharSelectZone, -1=Default).
+const CsZoneEntry* CsZoneFind(int id) {
+  for (const auto& e : kCsZoneEntries)
+    if (e.id == id) return &e;
+  return nullptr;
+}
+std::string CsZoneName(int id) {
+  void* world = nullptr;
+  { const auto a = VA(0x7f9494, sizeof(void*)); if (a) Read(reinterpret_cast<void*>(a), 0, world); }
+  if (!world) return {};
+  using Fn = bool(__thiscall*)(void*, int, char*);
+  static Fn fn = nullptr;
+  static bool tried = false;
+  if (!tried) { tried = true; fn = reinterpret_cast<Fn>(VA(0x523f73, 5)); }
+  char buf[512] = {};
+  if (!fn || !fn(world, id, buf)) return {};
+  buf[511] = 0;
+  return buf;
+}
+int CsSettingZoneIndex() {
+  int zone = -1;
+  { Guard guard; zone = cfg.charSelectZone; }
+  if (zone > 0 && CsZoneFind(zone) && !CsZoneName(zone).empty()) return zone;
+  return 185;
+}
+std::string CsMenuZoneLabel() {
+  int zone = -1;
+  { Guard guard; zone = cfg.charSelectZone; }
+  if (zone <= 0 || !CsZoneFind(zone)) return "Default";
+  const std::string name = CsZoneName(zone);
+  return name.empty() ? std::to_string(zone) : name;
+}
+void CsCycleZone(int dir) {
+  int zone = -1;
+  { Guard guard; zone = cfg.charSelectZone; }
+  // Cycle list: -1 (Default) followed by sorted ZoneData ids (table is sorted).
+  int idx = -1;
+  for (int i = 0; i < (int)(sizeof(kCsZoneEntries) / sizeof(kCsZoneEntries[0])); ++i)
+    if (kCsZoneEntries[i].id == zone) { idx = i; break; }
+  const int total = (int)(sizeof(kCsZoneEntries) / sizeof(kCsZoneEntries[0])) + 1; // incl. Default at idx -1
+  int next = idx + dir + 1; // shift by Default slot
+  next %= total;
+  if (next < 0) next += total;
+  const int value = (next == 0) ? -1 : kCsZoneEntries[next - 1].id;
+  { Guard guard; cfg.charSelectZone = value; }
+  Save();
+}
+void CsSetSafeCoordsAndMove(const CsZoneEntry& e) {
+  const auto base = VA(0x798784, 4);
+  if (base) {
+    const float sy = e.x, sx = e.y, sz = e.z; // Zeal assignment order (Vec3[0]->SafeCoordsY...)
+    SsWriteMemAt(reinterpret_cast<void*>(base + 0x1e8), &sy, 4);
+    SsWriteMemAt(reinterpret_cast<void*>(base + 0x1ec), &sx, 4);
+    SsWriteMemAt(reinterpret_cast<void*>(base + 0x1f0), &sz, 4);
+  }
+  using Fn = void(__cdecl*)();
+  static Fn fn = nullptr;
+  static bool tried = false;
+  if (!tried) { tried = true; fn = reinterpret_cast<Fn>(VA(0x4b459c, 5)); }
+  if (fn) fn(); // MovePlayerLocalSafeCoords()
+}
+void* CsDisplay() {
+  void* d = nullptr;
+  const auto a = VA(0x7f9510, sizeof(void*));
+  if (a) Read(reinterpret_cast<void*>(a), 0, d);
+  return d;
+}
+void __fastcall CsStartWorldDisplayHook(DWORD t, DWORD unused, DWORD zoneIndex, DWORD uhh) {
+  if (zoneIndex == 185) zoneIndex = (DWORD)CsSettingZoneIndex();
+  if (originalStartWorldDisplay) originalStartWorldDisplay(t, unused, zoneIndex, uhh);
+}
+float g_csLastHeading = -1.f;
+void __fastcall CsSelectCharacterHook(void* t, int unused, DWORD slot, DWORD unk2) {
+  (void)slot; (void)unk2;
+  void* self = Global(addresses::LocalPlayer);
+  int prevCam = 0;
+  { const auto a = VA(0x63be68, 4); if (a) Read(reinterpret_cast<void*>(a), 0, prevCam); }
+  if (originalSelectCharacter) originalSelectCharacter(t, unused, slot, unk2);
+  void* charsel = ZealWindowPtr(0x63d5d8);
+  BYTE explore = 0;
+  if (charsel) Read(charsel, 0x171, explore);
+  unsigned int zoneIndex = 0;
+  { const auto a = VA(0x7b9648, 4); if (a) Read(reinterpret_cast<void*>(a), 0, zoneIndex); }
+  if (zoneIndex == 0) zoneIndex = 185;
+  if (self) {
+    float heading = 0;
+    Read(self, 0x54, heading);
+    if (zoneIndex != 185) {
+      if (const CsZoneEntry* e = CsZoneFind((int)zoneIndex)) heading = e->heading;
+    }
+    if (heading == g_csLastHeading) heading += (heading < 256.f ? 0.01f : -0.01f);
+    SsWriteMemAt(static_cast<BYTE*>(self) + 0x54, &heading, 4);
+  }
+  {
+    const auto a = VA(0x63be68, 4);
+    const int cam = explore ? prevCam : 5; // CameraView::CharacterSelect
+    if (a) SsWriteMemAt(reinterpret_cast<void*>(a), &cam, 4);
+  }
+  if (zoneIndex == 185) return;
+  const CsZoneEntry* ze = CsZoneFind((int)zoneIndex);
+  if (!ze) return;
+  CsSetSafeCoordsAndMove(*ze);
+  { // ZoneInfo far-clip fields (Unknown0184/Unknown0194 floats)
+    const auto base = VA(0x798784, 4);
+    if (base) {
+      const float v184 = 5000.f - 100.f, v194 = 5000.f;
+      SsWriteMemAt(reinterpret_cast<void*>(base + 0x184), &v184, 4);
+      SsWriteMemAt(reinterpret_cast<void*>(base + 0x194), &v194, 4);
+    }
+  }
+  if (void* disp = CsDisplay()) {
+    using SetDayFn = void(__thiscall*)(void*, int);
+    using SetSunFn = void(__thiscall*)(void*);
+    using SetYonFn = void(__thiscall*)(void*, float);
+    using UpdFn = bool(__thiscall*)(void*, void*);
+    static SetDayFn setDay = nullptr;
+    static SetSunFn setSun = nullptr;
+    static SetYonFn setYon = nullptr;
+    static UpdFn updActor = nullptr;
+    static bool tried = false;
+    if (!tried) {
+      tried = true;
+      setDay = reinterpret_cast<SetDayFn>(VA(0x4b177f, 5));
+      setSun = reinterpret_cast<SetSunFn>(VA(0x4b18b1, 5));
+      setYon = reinterpret_cast<SetYonFn>(VA(0x4aca7f, 5));
+      updActor = reinterpret_cast<UpdFn>(VA(0x4af76e, 5));
+    }
+    if (setDay) setDay(disp, 0x10);
+    if (setSun) setSun(disp);
+    if (setYon) setYon(disp, 5000.f + 100.f);
+    if (updActor && self) updActor(disp, self);
+  }
+  if (self) {
+    const float spd = 2.5f;
+    SsWriteMemAt(static_cast<BYTE*>(self) + 0x104, &spd, 4); // MovementForwardSpeedMultiplier
+    SsWriteMemAt(static_cast<BYTE*>(self) + 0x100, &spd, 4); // MovementBackwardSpeedMultiplier
+  }
+}
+void CsOverlayCharSelect(IDirect3DDevice8* device) {
+  void* charsel = ZealWindowPtr(0x63d5d8);
+  if (!charsel) return;
+  void* self = Global(addresses::LocalPlayer);
+  if (self) {
+    float h = 0;
+    Read(self, 0x54, h);
+    g_csLastHeading = h;
+  }
+  BYTE explore = 0;
+  Read(charsel, 0x171, explore);
+  if (!explore || !self) return;
+  float px = 0, py = 0, pz = 0, ph = 0;
+  Read(self, 0x48, px); Read(self, 0x4c, py); Read(self, 0x50, pz); Read(self, 0x54, ph);
+  char buf[128];
+  std::snprintf(buf, sizeof(buf), "[%.0f, %.0f, %.0f] Heading: %.0f", (double)px, (double)py, (double)pz, (double)ph);
+  if (FAILED(device->BeginScene())) return;
+  DWORD saved = CaptureDeviceStateBlock(device);
+  if (!saved) { device->EndScene(); return; }
+  D3DVIEWPORT8 view{};
+  if (FAILED(device->GetViewport(&view)) || !canvas.Init(device)) {
+    device->ApplyStateBlock(saved);
+    device->EndScene();
+    return;
+  }
+  hudViewW = float(view.Width);
+  hudViewH = float(view.Height);
+  canvas.circleSegments = Tuning().circleSegments;
+  canvas.Begin();
+  canvas.Text(10, 50, buf, 0xff00ff00u, 0, 1.f, false);
+  canvas.Flush();
+  device->ApplyStateBlock(saved);
+  device->EndScene();
+}
 
 
 bool HandleHudCommand(std::string_view text, std::string &reply) {
