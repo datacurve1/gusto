@@ -4195,7 +4195,6 @@ void DrawMenu(const D3DVIEWPORT8 &view) {
     row("Enhanced auto-run",cfg.enhancedAutoRun,280);
     row("Auto-follow patches",cfg.autoFollowEnable,281);
     row("Buff window click-through",cfg.buffClickThru,272);
-    row("Brown skeletons",cfg.brownSkeletons,275);
     row("Alt: all container tooltips",cfg.tooltipAllContainers,277);
     header("Helm, bags & spells");
     row("Show helm",cfg.showHelm,286);
@@ -4205,7 +4204,6 @@ void DrawMenu(const D3DVIEWPORT8 &view) {
     row("Enhanced spell info",cfg.enhancedSpellInfo,290);
     row("Show spell ID",cfg.showSpellId,291);
     row("Mouseover smart scroll",cfg.mouseoverSmartScroll,292);
-    row("Autofire (ranged)",AfEnabled(),348);
     adjust("Bandolier preferred bag: "+std::to_string(cfg.bandolierBagSlot),349,350);
     row("Hide empty bag slots",cfg.hideFakeSlots,357);
     row("Cursor while UI hidden (F10)",cfg.showCursorUiHidden,373);
