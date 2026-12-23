@@ -1166,6 +1166,13 @@ void __cdecl QuarmExecuteCmd(unsigned int cmd, int isdown, int unk2) {
   } else if (cmd == 30 && isdown) { // Zeal netstat toggle bind (falls through to original)
     HudToggleNetstat();
   }
+  else if (cmd == 215) { // Zeal "Toggle all containers" bind (OpenCloseContainers)
+    HudToggleContainersBind(isdown);
+    return;
+  } else if (cmd == 223 || cmd == 224) { // Zeal SlowMoveRight/Left binds: convert to turn cmds 5/6
+    if (HudSlowTurnBind(cmd, isdown)) return;
+    cmd = (cmd == 223 ? 5 : 6);
+  }
   if (HudTellBind(cmd, isdown)) return; // Zeal tell-window reply/chat binds
   if (HudMovementBind(cmd, isdown)) return; // Zeal movement/spellcast binds (cmd 1 may consume)
   if (g_origExecuteCmd) g_origExecuteCmd(cmd, isdown, unk2);

@@ -3,6 +3,7 @@
 // layout and Midnight palette. MIT reference attributions in
 // THIRD_PARTY_NOTICES.md.
 #include "gusto/client/rof2/hud_overlay.hpp"
+#include "gusto/client/rof2/spell_categories.h"
 #include "gusto/version.hpp"
 #include "gusto/client/rof2/chat_input.hpp"
 #include "gusto/client/rof2/crosstalk.hpp"
@@ -69,7 +70,34 @@ extern HelmWearArmorFn originalWearChangeArmor;
 int __fastcall HelmSwapHeadHook(void*, int, void*, int, int, unsigned int, int);
 int __fastcall HelmIllusionHook(void*, int, void*);
 void __fastcall HelmWearChangeHook(void*, int, void*, int, unsigned short, unsigned short, unsigned int, int);
+struct SsCXPoint { int x; int y; };
+using SsInitKbdFn = void(__fastcall*)(void*, int);
+using SsFinishFn = void(__fastcall*)(int, int, int, int);
+using SsGemRbuttonFn = int(__fastcall*)(void*, int, SsCXPoint, unsigned int);
+using SsCastWndFn = int(__fastcall*)(void*, int, void*, unsigned int, void*);
+extern SsInitKbdFn originalInitKeyboardAssignments;
+extern SsFinishFn originalFinishMemorizing;
+extern SsFinishFn originalFinishScribing;
+extern SsGemRbuttonFn originalSpellGemRbutton;
+extern SsCastWndFn originalCastSpellWndNotification;
+void SsTick();
+void SsOnZone();
+void SsPrint(const std::string& s);
+void SsMarkSpellsDirty();
+void SsInstallBindsRegistry();
+void SsApplyCtxMenuManagerPatch();
+bool SsPromptTryConsume(const std::string& text);
+void __fastcall SsInitKeyboardAssignmentsHook(void*, int);
+void __fastcall SsFinishMemorizingHook(int, int, int, int);
+void __fastcall SsFinishScribingHook(int, int, int, int);
+int __fastcall SsSpellGemRbuttonHook(void*, int, SsCXPoint, unsigned int);
+int __fastcall SsCastSpellWndNotificationHook(void*, int, void*, unsigned int, void*);
 void AdvCycleSkin(int dir);
+SsInitKbdFn originalInitKeyboardAssignments = nullptr;
+SsFinishFn originalFinishMemorizing = nullptr;
+SsFinishFn originalFinishScribing = nullptr;
+SsGemRbuttonFn originalSpellGemRbutton = nullptr;
+SsCastWndFn originalCastSpellWndNotification = nullptr;
 HelmSwapHeadFn originalSwapHead = nullptr;
 HelmChangeFormFn originalEntityChangeForm = nullptr;
 HelmWearArmorFn originalWearChangeArmor = nullptr;
@@ -194,6 +222,8 @@ struct Settings {
   bool protectEnabled=false;
   bool tellWindowsEnabled=false, tellWindowsHistory=false; // Zeal tellwindows.cpp
   bool showHelm=true; // Zeal helm_manager ShowHelm toggle
+  int lockToggleBagSlot=0; // Zeal utils LockToggleBagSlot
+  bool altTransportCats=false; // Zeal spellsets AltTransportCats
   bool castAutoStand=true,spellBookAutoStand=true,enhancedAutoRun=false,autoFollowEnable=false; float autoFollowDistance=15.f; // Zeal player_movement
   bool netstatVisible=true,tooltipAllContainers=false; int tooltipTimeout=500; // Zeal netstat/tooltip
   bool buffPanel=false; // Gusto custom buff panel (opt-in; native timers default)
@@ -554,7 +584,7 @@ void Save() {
   put(L"Y", cfg.y);
   put(L"Scale", cfg.scale);
   put(L"Smoothing", cfg.smoothing);
-  put(L"Fov", cfg.fov); put(L"SensX",cfg.sensX); put(L"SensY",cfg.sensY); put(L"Sens3X",cfg.sens3X); put(L"Sens3Y",cfg.sens3Y); put(L"OldSens",cfg.useOldSens); put(L"CamLock",cfg.camLock); put(L"SelfClickThru",cfg.selfClickThru); put(L"PlayerClickThru",cfg.playerClickThru); put(L"LeftClickCon",cfg.leftClickCon); put(L"DampenLev",cfg.dampenLev); put(L"ToggleOverheadView",cfg.toggleOverheadView); put(L"ToggleZealView",cfg.toggleZealView); put(L"ToggleFree1View",cfg.toggleFree1View); put(L"ToggleFree2View",cfg.toggleFree2View); put(L"PanDelay",cfg.panDelay); put(L"RecastTimers",cfg.recastTimers); put(L"RecastTimersLeftAlign",cfg.recastLeftAlign); put(L"BuffClickThru",cfg.buffClickThru); put(L"ZealInput",cfg.zealInput); put(L"BrownSkeletons",cfg.brownSkeletons); put(L"LootHideLooted",cfg.lootHideLooted); put(L"LootCtrlRightClick",cfg.lootCtrlRightClick); put(L"LootCompactLinkAll",cfg.lootCompactLinkAll); put(L"LootAltDelimiter",cfg.lootAltDelimiter); put(L"LootLastItem",cfg.lootLastItem); put(L"ProtectEnabled",cfg.protectEnabled); put(L"ProtectValue",cfg.protectValue); put(L"TellWindowsEnabled",cfg.tellWindowsEnabled); put(L"TellWindowsHistory",cfg.tellWindowsHistory); put(L"ShowHelm",cfg.showHelm); put(L"CastAutoStand",cfg.castAutoStand); put(L"SpellBookAutoStand",cfg.spellBookAutoStand); put(L"EnhancedAutoRun",cfg.enhancedAutoRun);
+  put(L"Fov", cfg.fov); put(L"SensX",cfg.sensX); put(L"SensY",cfg.sensY); put(L"Sens3X",cfg.sens3X); put(L"Sens3Y",cfg.sens3Y); put(L"OldSens",cfg.useOldSens); put(L"CamLock",cfg.camLock); put(L"SelfClickThru",cfg.selfClickThru); put(L"PlayerClickThru",cfg.playerClickThru); put(L"LeftClickCon",cfg.leftClickCon); put(L"DampenLev",cfg.dampenLev); put(L"ToggleOverheadView",cfg.toggleOverheadView); put(L"ToggleZealView",cfg.toggleZealView); put(L"ToggleFree1View",cfg.toggleFree1View); put(L"ToggleFree2View",cfg.toggleFree2View); put(L"PanDelay",cfg.panDelay); put(L"RecastTimers",cfg.recastTimers); put(L"RecastTimersLeftAlign",cfg.recastLeftAlign); put(L"BuffClickThru",cfg.buffClickThru); put(L"ZealInput",cfg.zealInput); put(L"BrownSkeletons",cfg.brownSkeletons); put(L"LootHideLooted",cfg.lootHideLooted); put(L"LootCtrlRightClick",cfg.lootCtrlRightClick); put(L"LootCompactLinkAll",cfg.lootCompactLinkAll); put(L"LootAltDelimiter",cfg.lootAltDelimiter); put(L"LootLastItem",cfg.lootLastItem); put(L"ProtectEnabled",cfg.protectEnabled); put(L"ProtectValue",cfg.protectValue); put(L"TellWindowsEnabled",cfg.tellWindowsEnabled); put(L"TellWindowsHistory",cfg.tellWindowsHistory); put(L"ShowHelm",cfg.showHelm); put(L"LockToggleBagSlot",cfg.lockToggleBagSlot); put(L"AltTransportCats",cfg.altTransportCats); put(L"CastAutoStand",cfg.castAutoStand); put(L"SpellBookAutoStand",cfg.spellBookAutoStand); put(L"EnhancedAutoRun",cfg.enhancedAutoRun);
   put(L"AutoFollowEnable",cfg.autoFollowEnable); put(L"AutoFollowDistance",cfg.autoFollowDistance); put(L"NetstatVisibilityState",cfg.netstatVisible); put(L"AltAllContainers",cfg.tooltipAllContainers); put(L"TooltipTime",cfg.tooltipTimeout); put(L"BuffPanel",cfg.buffPanel);
   put(L"MaxZoom", cfg.maxZoom);
   section.push_back(L'\0');
@@ -811,7 +841,8 @@ void Load() {
   cfg.toggleFree1View=get(L"ToggleFree1View",1)!=0; cfg.toggleFree2View=get(L"ToggleFree2View",1)!=0;
   cfg.panDelay=std::clamp(get(L"PanDelay",0),0,5000); cfg.recastTimers=get(L"RecastTimers",0)!=0; cfg.recastLeftAlign=get(L"RecastTimersLeftAlign",0)!=0;
   cfg.buffClickThru=get(L"BuffClickThru",0)!=0; cfg.zealInput=get(L"ZealInput",1)!=0; cfg.brownSkeletons=get(L"BrownSkeletons",0)!=0; cfg.lootHideLooted=get(L"LootHideLooted",0)!=0; cfg.lootCtrlRightClick=get(L"LootCtrlRightClick",1)!=0; cfg.lootCompactLinkAll=get(L"LootCompactLinkAll",1)!=0; cfg.lootAltDelimiter=get(L"LootAltDelimiter",0)!=0; cfg.lootLastItem=int(get(L"LootLastItem",0)); cfg.protectEnabled=get(L"ProtectEnabled",0)!=0; cfg.protectValue=int(get(L"ProtectValue",10)); cfg.tellWindowsEnabled=get(L"TellWindowsEnabled",0)!=0; cfg.tellWindowsHistory=get(L"TellWindowsHistory",0)!=0;
-  cfg.showHelm=get(L"ShowHelm",1)!=0; cfg.castAutoStand=get(L"CastAutoStand",1)!=0; cfg.spellBookAutoStand=get(L"SpellBookAutoStand",1)!=0;
+  cfg.showHelm=get(L"ShowHelm",1)!=0;
+  cfg.lockToggleBagSlot=get(L"LockToggleBagSlot",0); cfg.altTransportCats=get(L"AltTransportCats",0)!=0; cfg.castAutoStand=get(L"CastAutoStand",1)!=0; cfg.spellBookAutoStand=get(L"SpellBookAutoStand",1)!=0;
   cfg.enhancedAutoRun=get(L"EnhancedAutoRun",0)!=0; cfg.autoFollowEnable=get(L"AutoFollowEnable",0)!=0;
   cfg.autoFollowDistance=number(L"AutoFollowDistance",15.f,1,50); cfg.netstatVisible=get(L"NetstatVisibilityState",1)!=0; cfg.tooltipAllContainers=get(L"AltAllContainers",0)!=0;
   cfg.tooltipTimeout=std::clamp(get(L"TooltipTime",500),0,60000); cfg.buffPanel=get(L"BuffPanel",0)!=0;
@@ -1424,6 +1455,7 @@ void AdvSendChatInput() {
   std::string text = advChatInput;
   while (!text.empty() && (text.front() == ' ' || text.front() == '\t')) text.erase(text.begin());
   while (!text.empty() && (text.back() == ' ' || text.back() == '\t')) text.pop_back();
+  if (SsPromptTryConsume(text)) { advChatInput.clear(); advChatCursor = 0; return; }
   if (text.empty()) { advChatInput.clear(); advChatCursor = 0; return; }
   if (advChatHistory.empty() || advChatHistory.back() != text) advChatHistory.push_back(text);
   advChatHistIdx = -1;
@@ -1811,6 +1843,8 @@ void Action(int a) {
   case 284: AdvCycleSkin(-1); break;
   case 285: AdvCycleSkin(1); break;
   case 286: HelmToggleShow(); break;
+  case 287: { bool v=false; {Guard guard; cfg.altTransportCats=!cfg.altTransportCats; v=cfg.altTransportCats;} Save(); SsMarkSpellsDirty(); SsPrint(std::string("Alternate transport spell categories ")+(v?"on.":"off.")); break; }
+  case 288: { int v=0; {Guard guard; cfg.lockToggleBagSlot=(cfg.lockToggleBagSlot+1)%9; v=cfg.lockToggleBagSlot;} Save(); SsPrint("locktogglebagslot set to "+std::to_string(v)); break; }
   case 229: cfg.mainChatFiltersOff=!cfg.mainChatFiltersOff; break; // per-tab suppression in ChatHook
   case 230: cfg.crosstalk=!cfg.crosstalk; if(!cfg.crosstalk){CrosstalkStop();g_xtWorkerActive=false;g_xtWorkerKey.clear();} break;
   case 41: cfg.healing=!cfg.healing; break;
@@ -3694,6 +3728,8 @@ void DrawMenu(const D3DVIEWPORT8 &view) {
     row("Crosstalk relay chat (/ct)",cfg.crosstalk,230);
     row("Zeal native chat input",cfg.zealInput,273);
     row("Show helm",cfg.showHelm,286);
+    row("Alt transport spell categories",cfg.altTransportCats,287);
+    row("Lock toggle bag slot (cycle)",cfg.lockToggleBagSlot>0,288);
     adjust("Adv chat opacity: "+std::to_string(int(cfg.advChatOpacity*100.f))+"%",322,323);
     adjust("Adv chat emoticons: "+std::to_string(int(cfg.advChatEmoticonScale*100.f))+"%",324,325);
     header("Sounds");
@@ -6274,6 +6310,7 @@ int __cdecl ProcessMouseAndGetKeyHook(){
   ZealHandleProcessMouse();
   MelodyTick(); // Zeal melody.cpp generic tick
   HelmTick(); // Zeal helm_manager delayed refresh/zone sync
+  SsTick(); // Zeal spellsets delayed memorize + abort check
   return result;
 }
 using ProcMouseFn=void(__fastcall*)(void*,void*,int);
@@ -7523,8 +7560,24 @@ void HudToggleLastTwo(bool skipInputCheck){
     if(void* e=Spawn(cycleLastTargets.first))ZealSetTargetEnt(e);
   }
 }
+bool g_slowTurnFlagR = false, g_slowTurnFlagL = false; // Zeal player_movement slow_turn_flag
+bool HudToggleContainersBind(int isdown){
+  if(!isdown||ZealChatInputActive())return false;
+  HudToggleAllContainers();
+  return true;
+}
+bool HudSlowTurnBind(unsigned cmd,int isdown){
+  // Zeal handle_slow_turn_right/left: ignored while chat wants input on keydown.
+  if (ZealChatInputActive() && isdown) return true;
+  if (cmd==223) g_slowTurnFlagR = isdown!=0;
+  else if (cmd==224) g_slowTurnFlagL = isdown!=0;
+  else return true;
+  return false;
+}
 bool HudMovementBind(unsigned cmd,int isdown){
   Guard guard;
+  const bool slowFlagR=g_slowTurnFlagR, slowFlagL=g_slowTurnFlagL; // Zeal: cache+reset at entry
+  g_slowTurnFlagR=false; g_slowTurnFlagL=false;
   if(cmd==1){ // EnhancedAutoRun replace (Zeal binds.cpp cmd 1)
     if(!isdown||!cfg.enhancedAutoRun)return false;
     int autoRun=0;
@@ -7541,8 +7594,8 @@ bool HudMovementBind(unsigned cmd,int isdown){
   }
   if(cmd==3||cmd==4||cmd==5||cmd==6){
     if(ZealChatInputActive()||!isdown)return false;
-    if(cmd==5)ZealSetSlowTurnRightMode(false); // no slow-turn binds ported: normal speed
-    if(cmd==6)ZealSetSlowTurnLeftMode(false);
+    if(cmd==5)ZealSetSlowTurnRightMode(slowFlagR); // Zeal player_movement slow-turn flag
+    if(cmd==6)ZealSetSlowTurnLeftMode(slowFlagL);
     if(!ZealKeyMod(0)&&!ZealKeyMod(4)&&!ZealKeyMod(8)){ // no Shift/Ctrl/Alt
       void* loot=ZealWindowPtr(0x63d65c);
       BYTE lootOpen=0,lootVis=0;
@@ -7791,6 +7844,13 @@ bool InstallHudHooks(HMODULE module, const ValidatedClient &validation) {
     installRuntime(0x4a1735,9,reinterpret_cast<void*>(&HelmSwapHeadHook),reinterpret_cast<void**>(&originalSwapHead)); // Zeal helm SwapHead
     installRuntime(0x5074fa,9,reinterpret_cast<void*>(&HelmIllusionHook),reinterpret_cast<void**>(&originalEntityChangeForm)); // Zeal helm EntityChangeForm
     installRuntime(0x4a2a7a,6,reinterpret_cast<void*>(&HelmWearChangeHook),reinterpret_cast<void**>(&originalWearChangeArmor)); // Zeal helm WearChangeArmor
+    SsInstallBindsRegistry(); // Zeal binds.cpp keymap registry (cmds 215/223/224)
+    SsApplyCtxMenuManagerPatch(); // Zeal spellsets context-menu manager null-check patch
+    installRuntime(0x42a9d7,6,reinterpret_cast<void*>(&SsInitKeyboardAssignmentsHook),reinterpret_cast<void**>(&originalInitKeyboardAssignments)); // Zeal binds InitKeyboardAssignments
+    installRuntime(0x434b38,9,reinterpret_cast<void*>(&SsFinishMemorizingHook),reinterpret_cast<void**>(&originalFinishMemorizing)); // Zeal spellsets FinishMemorizing
+    installRuntime(0x43501f,9,reinterpret_cast<void*>(&SsFinishScribingHook),reinterpret_cast<void**>(&originalFinishScribing)); // Zeal spellsets FinishScribing
+    installRuntime(0x5a67b0,6,reinterpret_cast<void*>(&SsSpellGemRbuttonHook),reinterpret_cast<void**>(&originalSpellGemRbutton)); // Zeal spellsets SpellGem RButtonUp
+    installRuntime(0x40a32a,6,reinterpret_cast<void*>(&SsCastSpellWndNotificationHook),reinterpret_cast<void**>(&originalCastSpellWndNotification)); // Zeal spellsets CastSpellWnd notification
     installRuntime(0x4cb510,10,reinterpret_cast<void*>(&MelodyStopCastHook),reinterpret_cast<void**>(&originalStopCast)); // Zeal melody StopCast
     installRuntime(0x53d026,9,reinterpret_cast<void*>(&GetZoneInfoHook),reinterpret_cast<void**>(&originalGetZoneInfo));
     installRuntime(0x528e16,9,reinterpret_cast<void*>(&ProcessDeathHook),reinterpret_cast<void**>(&originalProcessDeath));
@@ -10723,6 +10783,7 @@ void DrawHudOverlay(IDirect3DDevice8 *device, void *render) {
     LoadMap(zone.shortName);
     MelodyOnEnterZone(); // Zeal melody EnterZone callback
     HelmOnZone(); // Zeal helm_manager EnterZone callback
+    SsOnZone(); // Zeal spellsets CleanUI/InitUI menu reset
   }
   if (zone.characterNameValid) {
     hudCharacterName=zone.characterName;
@@ -12516,6 +12577,812 @@ void HelmToggleShow() {
   HelmSetShow(v);
 }
 
+// ---- Zeal binds.cpp registry (cmds 215/223/224), slow-turn, toggle-all-
+// containers (utils.cpp) and SpellSets (spellsets.cpp) ports. Fork
+// adaptations: menus are built lazily instead of InitUI/CleanUI callbacks,
+// and Save/Delete prompts go through the Gusto adv chat input instead of
+// Zeal's InputDialog window. All addresses/offsets verified against the
+// TAKP binary (objdump) and Zeal headers.
+
+// Zeal Binds::execute_cmd gating counterpart is in QuarmExecuteCmd
+// (tag_hooks.cpp); slow-turn flag consumption is in HudMovementBind.
+
+void* SsCharInfo() { return Global(LocalPC); }
+void* SsSelfEnt() { return Global(addresses::LocalPlayer); }
+void SsPrint(const std::string& s) { InjectLocalChatLine(s.c_str(), 273); }
+void SsPrintShout(const std::string& s) { InjectLocalChatLine(s.c_str(), 262); }
+extern bool g_ssSpellsDirty, g_ssSetsDirty;
+int __fastcall SsSpellsMenuNotification(void*, int, void*, unsigned int, void*);
+int __fastcall SsSpellsetMenuNotification(void*, int, void*, unsigned int, void*);
+
+// ---------------- Zeal utils: toggle all containers ----------------
+void HudToggleAllContainers() {
+  void* self = SsSelfEnt();
+  void* ci = SsCharInfo();
+  if (!self || !ci) return;
+  void* mgr = nullptr;
+  const auto ma = VA(0x63d6b8, sizeof(void*)); // ptr_ContainerMgr
+  if (!ma || !Read(reinterpret_cast<void*>(ma), 0, mgr) || !mgr) return;
+  void* pack[8] = {};
+  bool anyOpen = false, anyClosed = false;
+  for (int i = 0; i < 8; ++i) {
+    Read(ci, std::size_t(0xdd0 + i * 4), pack[i]); // InventoryPackItem
+    if (!pack[i]) continue;
+    BYTE type = 255; Read(pack[i], 0xb2, type);
+    if (type != 1) continue;
+    BYTE cap = 0; Read(pack[i], 0x10d, cap);
+    if (!cap) continue;
+    BYTE open = 0; Read(pack[i], 0x10e, open);
+    if (open) anyOpen = true; else anyClosed = true;
+  }
+  using SsOpenContFn = void(__thiscall*)(void*, void*, int);
+  using SsCloseContFn = void(__thiscall*)(void*, void*, bool);
+  using SsCloseAllFn = int(__thiscall*)(void*);
+  static SsOpenContFn openFn = nullptr;
+  static SsCloseContFn closeFn = nullptr;
+  static SsCloseAllFn closeAllFn = nullptr;
+  static bool tried = false;
+  if (!tried) {
+    tried = true;
+    openFn = reinterpret_cast<SsOpenContFn>(VA(0x4168bd, 5));
+    closeFn = reinterpret_cast<SsCloseContFn>(VA(0x4169e5, 5));
+    closeAllFn = reinterpret_cast<SsCloseAllFn>(VA(0x416a43, 5));
+  }
+  if (!openFn || !closeFn || !closeAllFn) return;
+  if (anyOpen && !anyClosed) {
+    int lock = 0;
+    { Guard guard; lock = cfg.lockToggleBagSlot; }
+    if (lock <= 0 || lock > 8) {
+      closeAllFn(mgr);
+    } else {
+      void* locked = pack[lock - 1];
+      for (int i = 0; i < 0x11; ++i) {
+        void* wnd = nullptr;
+        Read(mgr, std::size_t(4 + i * 4), wnd);
+        if (!wnd) continue;
+        void* cont = nullptr;
+        Read(wnd, 0x138, cont); // ContainerWnd::pContainerInfo
+        if (!cont || cont == locked) continue;
+        BYTE type = 255; Read(cont, 0xb2, type);
+        BYTE cap = 0; Read(cont, 0x10d, cap);
+        BYTE open = 0; Read(cont, 0x10e, open);
+        if (type == 1 && cap && open) closeFn(mgr, cont, true);
+      }
+    }
+  } else {
+    for (int i = 0; i < 8; ++i) {
+      void* item = pack[i];
+      if (!item) continue;
+      BYTE type = 255; Read(item, 0xb2, type);
+      BYTE cap = 0; Read(item, 0x10d, cap);
+      BYTE open = 0; Read(item, 0x10e, open);
+      if (type == 1 && cap && !open) openFn(mgr, item, 22 + i);
+    }
+  }
+}
+
+// ---------------- Zeal binds.cpp registry ----------------
+// Only cmds 215/223/224 are registered by this port; the patch set mirrors
+// Zeal Binds::Binds() exactly (operand sites verified by objdump).
+char* g_ssKeyMapNames[256] = {};
+char g_ssKeyMapNamesBuffer[256][64] = {};
+int g_ssKeyMapCategories[256] = {};
+bool g_ssKeyMapRegistered[256] = {};
+char g_ssKeyMapIniSection[40] = "KeyMaps";
+void SsBindsAdd(int cmd, const char* shortName, int category) {
+  if (cmd < 0 || cmd >= 256) return;
+  std::strncpy(g_ssKeyMapNamesBuffer[cmd], shortName, 63);
+  g_ssKeyMapNamesBuffer[cmd][63] = 0;
+  g_ssKeyMapNames[cmd] = g_ssKeyMapNamesBuffer[cmd];
+  g_ssKeyMapCategories[cmd] = category;
+  g_ssKeyMapRegistered[cmd] = true;
+}
+int SsReadKeyMapFromIni(int key, int type) {
+  using Fn = int(__cdecl*)(int, int);
+  static Fn fn = nullptr;
+  static bool tried = false;
+  if (!tried) { tried = true; fn = reinterpret_cast<Fn>(VA(0x525520, 5)); }
+  return fn ? fn(key, type) : -2;
+}
+void SsBindsReadIni() {
+  BYTE invert = 0;
+  DWORD sens = 0;
+  { const auto a = VA(0x7985e8, 1); if (a) Read(reinterpret_cast<void*>(a), 0, invert); }
+  { const auto a = VA(0x79858a, 4); if (a) Read(reinterpret_cast<void*>(a), 0, sens); }
+  {
+    using Fn = void(__cdecl*)();
+    static Fn fn = nullptr;
+    static bool tried = false;
+    if (!tried) { tried = true; fn = reinterpret_cast<Fn>(VA(0x55a83b, 5)); }
+    if (fn) fn(); // default_key_bindings: resets maps (and mouse invert/sens)
+  }
+  ZealWriteGameBytes(0x7985e8, &invert, 1);
+  ZealWriteGameBytes(0x79858a, reinterpret_cast<const BYTE*>(&sens), 4);
+  for (int i = 1; i < 256; ++i) {
+    if (!g_ssKeyMapNames[i]) continue;
+    const int kc = SsReadKeyMapFromIni(i, 0);
+    if (kc != -2) {
+      const auto a = VA(0x7cd84c + i * 4, 4);
+      if (a) { SIZE_T w = 0; WriteProcessMemory(GetCurrentProcess(), reinterpret_cast<void*>(a), &kc, 4, &w); }
+    }
+    const int ka = SsReadKeyMapFromIni(i, 1);
+    if (ka != -2) {
+      const auto a = VA(0x7cdc4c + i * 4, 4);
+      if (a) { SIZE_T w = 0; WriteProcessMemory(GetCurrentProcess(), reinterpret_cast<void*>(a), &ka, 4, &w); }
+    }
+  }
+}
+void SsBindsHandleInit(void* optWnd) {
+  if (!optWnd) return;
+  for (int cmd = 0; cmd < 256; ++cmd) {
+    if (!g_ssKeyMapNames[cmd] || !g_ssKeyMapRegistered[cmd]) continue;
+    ZealCxSet(static_cast<BYTE*>(optWnd) + 0x20c + cmd * 8, g_ssKeyMapNames[cmd]);
+    const int cat = g_ssKeyMapCategories[cmd];
+    SIZE_T w = 0;
+    WriteProcessMemory(GetCurrentProcess(), static_cast<BYTE*>(optWnd) + 0x20c + cmd * 8 + 4, &cat, 4, &w);
+  }
+  SsBindsReadIni();
+}
+void __fastcall SsInitKeyboardAssignmentsHook(void* optWnd, int unused) {
+  SsBindsHandleInit(optWnd);
+  if (originalInitKeyboardAssignments) originalInitKeyboardAssignments(optWnd, unused);
+}
+void SsInstallBindsRegistry() {
+  const auto namesArr = VA(0x611220, sizeof(void*) * 128);
+  for (int i = 0; i < 128; ++i) {
+    char* p = nullptr;
+    if (namesArr) Read(reinterpret_cast<void*>(namesArr + i * 4), 0, p);
+    g_ssKeyMapNames[i] = p;
+  }
+  SsBindsAdd(215, "OpenCloseContainers", 64 | 2); // UI | Commands
+  SsBindsAdd(223, "SlowMoveRight", 1);            // Movement
+  SsBindsAdd(224, "SlowMoveLeft", 1);             // Movement
+  const std::uint32_t namesImm = static_cast<std::uint32_t>(reinterpret_cast<std::uintptr_t>(g_ssKeyMapNames));
+  const std::uint32_t sectionImm = static_cast<std::uint32_t>(reinterpret_cast<std::uintptr_t>(g_ssKeyMapIniSection));
+  ZealWriteGameBytes(0x52507a, reinterpret_cast<const BYTE*>(&namesImm), 4);
+  ZealWriteGameBytes(0x525477, reinterpret_cast<const BYTE*>(&sectionImm), 4);
+  ZealWriteGameBytes(0x5254d9, reinterpret_cast<const BYTE*>(&namesImm), 4);
+  ZealWriteGameBytes(0x525514, reinterpret_cast<const BYTE*>(&sectionImm), 4);
+  ZealWriteGameBytes(0x525544, reinterpret_cast<const BYTE*>(&namesImm), 4);
+  ZealWriteGameBytes(0x525596, reinterpret_cast<const BYTE*>(&sectionImm), 4);
+  const BYTE eb = 0xeb;
+  ZealWriteGameBytes(0x42c52f, &eb, 1);
+  const std::uint32_t numBinds = 256;
+  ZealWriteGameBytes(0x52485a, reinterpret_cast<const BYTE*>(&numBinds), 4);
+  std::uint32_t altEnd = 0x7cdc4c + 256 * 4;
+  { const auto a = VA(0x7cdc4c, 4); if (a) altEnd = static_cast<std::uint32_t>(a + 256 * 4); }
+  ZealWriteGameBytes(0x52591c, reinterpret_cast<const BYTE*>(&altEnd), 4);
+}
+
+// ---------------- Zeal spellsets.cpp core ----------------
+void* SsSpellMgr() {
+  void* m = nullptr;
+  const auto a = VA(0x805cb0, sizeof(void*));
+  if (a) Read(reinterpret_cast<void*>(a), 0, m);
+  return m;
+}
+void* SsSpellById(int id) {
+  void* mgr = SsSpellMgr();
+  if (!mgr || id < 1 || id >= 4000) return nullptr;
+  void* s = nullptr;
+  Read(mgr, std::size_t(id * 4), s);
+  return s;
+}
+std::string SsSpellName(void* spell) {
+  char* p = nullptr;
+  if (spell) Read(spell, 0xd0, p);
+  if (!p) return {};
+  char buf[128] = {};
+  Read(p, 0, buf);
+  buf[127] = 0;
+  return buf;
+}
+bool SsCheckCasterLevel(int spellId) {
+  void* mgr = SsSpellMgr();
+  void* ci = SsCharInfo();
+  if (!mgr || !ci) { SsPrintShout("SpellSet game state error. Aborting."); return false; }
+  void* spell = SsSpellById(spellId);
+  if (!spell) { SsPrintShout("SpellSet game state error. Aborting."); return false; }
+  BYTE cls = 0; Read(ci, 0x8c, cls);
+  BYTE lvl = 0; Read(spell, std::size_t(0x9c + cls), lvl);
+  WORD myLevel = 0; Read(ci, 0x90, myLevel);
+  if ((int)myLevel < (int)lvl) {
+    char buf[256];
+    std::snprintf(buf, sizeof(buf), "Stop dying. You will have to achieve level %i to memorize the spell %s",
+                  (int)lvl, SsSpellName(spell).c_str());
+    SsPrintShout(buf);
+    return false;
+  }
+  return true;
+}
+void* SsSpellBookWnd() { return ZealWindowPtr(0x63d64c); }
+bool SsSpellBookActive() {
+  void* sb = SsSpellBookWnd();
+  BYTE a = 0;
+  return sb && Read(sb, 0x134, a) && a != 0;
+}
+void SsSbActivate() {
+  void* sb = SsSpellBookWnd();
+  if (!sb) return;
+  using Fn = void(__thiscall*)(const void*);
+  static Fn fn = nullptr;
+  static bool tried = false;
+  if (!tried) { tried = true; fn = reinterpret_cast<Fn>(VA(0x43441f, 5)); }
+  if (fn) fn(sb);
+}
+void SsSbDeactivate() {
+  void* sb = SsSpellBookWnd();
+  if (!sb) return;
+  using Fn = void(__thiscall*)(const void*);
+  static Fn fn = nullptr;
+  static bool tried = false;
+  if (!tried) { tried = true; fn = reinterpret_cast<Fn>(VA(0x43450a, 5)); }
+  if (fn) fn(sb);
+}
+void SsSbStopAction() {
+  void* sb = SsSpellBookWnd();
+  if (!sb) return;
+  using Fn = void(__thiscall*)(const void*);
+  static Fn fn = nullptr;
+  static bool tried = false;
+  if (!tried) { tried = true; fn = reinterpret_cast<Fn>(VA(0x435531, 5)); }
+  if (fn) fn(sb);
+}
+void SsSbBeginMemorize(int book, int gem) {
+  void* sb = SsSpellBookWnd();
+  if (!sb) return;
+  using Fn = void(__thiscall*)(const void*, int, int, bool);
+  static Fn fn = nullptr;
+  static bool tried = false;
+  if (!tried) { tried = true; fn = reinterpret_cast<Fn>(VA(0x434a05, 5)); }
+  if (fn) fn(sb, book, gem, false);
+}
+void SsForgetGem(int idx) {
+  void* cw = ZealWindowPtr(0x63d648);
+  if (!cw) return;
+  using Fn = void(__thiscall*)(const void*, int);
+  static Fn fn = nullptr;
+  static bool tried = false;
+  if (!tried) { tried = true; fn = reinterpret_cast<Fn>(VA(0x40a662, 5)); }
+  if (fn) fn(cw, idx);
+}
+struct SsPendingMem { int book; int gem; ULONGLONG due; };
+std::vector<SsPendingMem> g_ssPendingMem;
+std::vector<std::pair<int, int>> g_ssMemBuffer;
+void SsMemorize(int book, int gem) {
+  if (!SsSpellBookWnd()) return;
+  if (!SsSpellBookActive()) SsSbActivate();
+  if (!SsSpellBookActive()) return;
+  g_ssPendingMem.push_back({book, gem, GetTickCount64() + 25});
+}
+bool SsIsMounted() {
+  void* self = SsSelfEnt();
+  void* ai = nullptr;
+  if (!self || !Read(self, 0x84, ai) || !ai) return false;
+  void* m = nullptr;
+  Read(ai, 0x194, m);
+  return m != nullptr;
+}
+bool SsIsSitting() {
+  void* self = SsSelfEnt();
+  BYTE st = 0;
+  return self && Read(self, 0xb1, st) && st == 110;
+}
+void SsTick() {
+  if (!g_ssMemBuffer.empty() && !SsSpellBookActive()) g_ssMemBuffer.clear();
+  const ULONGLONG now = GetTickCount64();
+  for (std::size_t i = 0; i < g_ssPendingMem.size();) {
+    if (g_ssPendingMem[i].due > now) { ++i; continue; }
+    const SsPendingMem pm = g_ssPendingMem[i];
+    g_ssPendingMem.erase(g_ssPendingMem.begin() + std::ptrdiff_t(i));
+    if (SsSpellBookActive() && (SsIsSitting() || SsIsMounted())) SsSbBeginMemorize(pm.book, pm.gem);
+  }
+}
+// --- per-character spellsets.ini storage (Zeal IO_ini adapted to profile APIs)
+std::wstring SsWideStr(const std::string& s) {
+  std::wstring w;
+  for (unsigned char c : s) w += static_cast<wchar_t>(c);
+  return w;
+}
+std::string SsNarrowStr(const std::wstring& w) {
+  std::string s;
+  for (wchar_t c : w) s += (c >= 0 && c < 128) ? static_cast<char>(c) : '?';
+  return s;
+}
+std::wstring SsIniPathW() {
+  std::string name = "unknown";
+  if (void* ci = SsCharInfo()) {
+    char buf[64] = {};
+    Read(ci, 0x02, buf);
+    buf[63] = 0;
+    if (buf[0]) name = buf;
+  }
+  return SpellGameDirectory() / (SsWideStr(name) + L"_spellsets.ini");
+}
+bool SsIniExists(const std::string& sec) {
+  wchar_t buf[64] = {};
+  GetPrivateProfileStringW(SsWideStr(sec).c_str(), L"0", L"__ss_none__", buf, 64, SsIniPathW().c_str());
+  return std::wcscmp(buf, L"__ss_none__") != 0;
+}
+void SsIniKeyStr(int key, wchar_t* out, std::size_t n) { std::swprintf(out, n, L"%d", key); }
+int SsIniGetInt(const std::string& sec, int key, int def) {
+  wchar_t k[8] = {};
+  SsIniKeyStr(key, k, 8);
+  return GetPrivateProfileIntW(SsWideStr(sec).c_str(), k, def, SsIniPathW().c_str());
+}
+void SsIniSetInt(const std::string& sec, int key, int val) {
+  wchar_t k[8] = {};
+  wchar_t v[16] = {};
+  SsIniKeyStr(key, k, 8);
+  std::swprintf(v, 16, L"%d", val);
+  WritePrivateProfileStringW(SsWideStr(sec).c_str(), k, v, SsIniPathW().c_str());
+}
+bool SsIniDeleteSection(const std::string& sec) {
+  return WritePrivateProfileStringW(SsWideStr(sec).c_str(), nullptr, nullptr, SsIniPathW().c_str()) != FALSE;
+}
+std::vector<std::string> SsIniSectionNames() {
+  std::vector<std::string> out;
+  std::vector<wchar_t> buf(65536, 0);
+  const std::wstring path = SsIniPathW();
+  const UINT n = GetPrivateProfileSectionNamesW(buf.data(), static_cast<DWORD>(buf.size()), path.c_str());
+  if (!n) return out;
+  for (UINT i = 0; i < n;) {
+    const std::wstring sec(&buf[i]);
+    if (sec.empty()) break;
+    out.push_back(SsNarrowStr(sec));
+    i += static_cast<UINT>(sec.size()) + 1;
+  }
+  return out;
+}
+bool SsValidName(const std::string& name) {
+  if (name.empty() || name.size() > 32) { SsPrint("Invalid spellset name"); return false; }
+  return true;
+}
+void SsSaveSet(const std::string& name) {
+  if (!SsValidName(name)) return;
+  void* ci = SsCharInfo();
+  if (!ci) return;
+  SsPrint("Saving spellset [" + name + "]");
+  for (int i = 0; i < 8; ++i) {
+    short v = -1;
+    Read(ci, std::size_t(0xb32 + i * 2), v);
+    SsIniSetInt(name, i, (int)v);
+  }
+  g_ssSetsDirty = true;
+}
+void SsRemoveSet(const std::string& name) {
+  SsPrint("Removing spellset [" + name + "]");
+  if (!SsIniDeleteSection(name)) SsPrint("Error removing spellset [" + name + "]");
+  g_ssSetsDirty = true;
+}
+void SsLoadSet(const std::string& name) {
+  g_ssMemBuffer.clear();
+  SsSbStopAction();
+  if (!SsValidName(name)) return;
+  void* ci = SsCharInfo();
+  if (!SsSpellMgr() || !ci) return;
+  if (!SsIniExists(name)) { SsPrint("The spellset [" + name + "] does not exist"); return; }
+  SsPrint("Loading spellset [" + name + "]");
+  for (int gem = 7; gem >= 0; --gem) {
+    const int spellId = SsIniGetInt(name, gem, -1);
+    if (spellId == -1) continue;
+    if (spellId < 1 || spellId >= 4000 || !SsSpellById(spellId)) {
+      char buf[256];
+      std::snprintf(buf, sizeof(buf), "Error loading spellset [%s]: spell id at index [%i] is [%i]",
+                    name.c_str(), gem, spellId);
+      SsPrint(buf);
+      break;
+    }
+    short memmed = -1;
+    Read(ci, std::size_t(0xb32 + gem * 2), memmed);
+    if ((int)memmed != spellId) {
+      if (memmed != -1) SsForgetGem(gem);
+      if (!SsCheckCasterLevel(spellId)) continue;
+      for (int book = 0; book < 512; ++book) {
+        WORD bs = 0;
+        Read(ci, std::size_t(0x732 + book * 2), bs);
+        if ((int)bs == spellId) { g_ssMemBuffer.push_back({book, gem}); break; }
+      }
+    }
+  }
+  if (!g_ssMemBuffer.empty()) SsMemorize(g_ssMemBuffer.back().first, g_ssMemBuffer.back().second);
+}
+void SsMemorizeSingle(int book, int gem) {
+  g_ssMemBuffer.clear();
+  SsSbStopAction();
+  void* ci = SsCharInfo();
+  if (!SsSpellMgr() || !ci) return;
+  WORD sid = 0;
+  Read(ci, std::size_t(0x732 + book * 2), sid);
+  if (!SsCheckCasterLevel((int)sid)) return;
+  g_ssMemBuffer.push_back({book, gem});
+  SsMemorize(book, gem);
+}
+void SsHandleFinishedMemorizing() {
+  if (g_ssMemBuffer.empty()) return;
+  if (!SsSpellBookActive()) { g_ssMemBuffer.clear(); return; }
+  g_ssMemBuffer.pop_back();
+  if (!g_ssMemBuffer.empty())
+    SsMemorize(g_ssMemBuffer.back().first, g_ssMemBuffer.back().second);
+  else
+    SsSbDeactivate();
+}
+void __fastcall SsFinishMemorizingHook(int t, int u, int a1, int a2) {
+  SsHandleFinishedMemorizing();
+  if (originalFinishMemorizing) originalFinishMemorizing(t, u, a1, a2);
+}
+void __fastcall SsFinishScribingHook(int t, int u, int a1, int a2) {
+  if (originalFinishScribing) originalFinishScribing(t, u, a1, a2);
+  g_ssSpellsDirty = true;
+}
+// --- native context menus (Zeal ContextMenu/ContextMenuManager) ---
+struct SsMenuPair { int index; void* menu; };
+std::vector<SsMenuPair> g_ssSpellsMenus, g_ssSetsMenus;
+std::map<int, std::string> g_ssSetsMap;
+void* g_ssLastGem = nullptr;
+bool g_ssSpellsDirty = true, g_ssSetsDirty = true;
+void SsMarkSpellsDirty() { g_ssSpellsDirty = true; }
+void* SsCtxManager() { return ZealWindowPtr(0x63d5cc); }
+void __fastcall SsMenuCustomDestructor(void* menu, int unusedEDX, bool deleteMe) {
+  (void)unusedEDX;
+  void* tbl = nullptr;
+  if (menu) Read(menu, 0, tbl);
+  if (tbl) std::free(tbl);
+  const auto defVa = VA(0x5e4a24, sizeof(void*));
+  if (menu && defVa) {
+    const void* dv = reinterpret_cast<const void*>(defVa);
+    SIZE_T w = 0;
+    WriteProcessMemory(GetCurrentProcess(), menu, &dv, sizeof(void*), &w);
+    void* fn = nullptr;
+    Read(reinterpret_cast<void*>(defVa + 4), 0, fn);
+    if (fn) reinterpret_cast<void(__thiscall*)(void*, bool)>(fn)(menu, deleteMe);
+  }
+}
+struct SsCXRect { int l, t, r, b; };
+void* SsCreateContextMenu(void* notificationFn) {
+  void* heap = nullptr;
+  { const auto a = VA(0x80b420, sizeof(void*)); if (a) Read(reinterpret_cast<void*>(a), 0, heap); }
+  if (!heap) return nullptr;
+  void* menu = HeapAlloc(heap, 0, 0x1f8);
+  if (!menu) return nullptr;
+  std::memset(menu, 0, 0x1f8);
+  {
+    using CtorFn = void(__fastcall*)(void*, int, int, int, SsCXRect);
+    static CtorFn fn = nullptr;
+    static bool tried = false;
+    if (!tried) { tried = true; fn = reinterpret_cast<CtorFn>(VA(0x417785, 5)); }
+    if (fn) fn(menu, 0, 0, 0, SsCXRect{100, 100, 100, 100});
+  }
+  void* oldTbl = nullptr;
+  Read(menu, 0, oldTbl);
+  if (!oldTbl) return menu;
+  void* newTbl = std::malloc(0x120);
+  if (!newTbl) return menu;
+  { SIZE_T got = 0; ReadProcessMemory(GetCurrentProcess(), oldTbl, newTbl, 0x120, &got); }
+  {
+    SIZE_T w = 0;
+    void* dtor = reinterpret_cast<void*>(&SsMenuCustomDestructor);
+    WriteProcessMemory(GetCurrentProcess(), static_cast<BYTE*>(newTbl) + 4, &dtor, sizeof(void*), &w);
+    if (notificationFn)
+      WriteProcessMemory(GetCurrentProcess(), static_cast<BYTE*>(newTbl) + 0x84, &notificationFn, sizeof(void*), &w);
+    WriteProcessMemory(GetCurrentProcess(), menu, &newTbl, sizeof(void*), &w);
+    BYTE one = 1;
+    WriteProcessMemory(GetCurrentProcess(), static_cast<BYTE*>(menu) + 0x28, &one, 1, &w);
+    WriteProcessMemory(GetCurrentProcess(), static_cast<BYTE*>(menu) + 0x29, &one, 1, &w);
+  }
+  return menu;
+}
+int SsMenuAddItem(void* menu, const std::string& text, int index, bool hasChildren) {
+  struct Cx { void* data; };
+  Cx cx{nullptr};
+  {
+    using CxCtorFn = void(__thiscall*)(void*, const char*);
+    static CxCtorFn fn = nullptr;
+    static bool tried = false;
+    if (!tried) { tried = true; fn = reinterpret_cast<CxCtorFn>(VA(0x575f30, 5)); }
+    if (fn) fn(&cx, text.c_str());
+  }
+  using AddFn = int(__thiscall*)(void*, Cx, int, bool);
+  static AddFn fn = nullptr;
+  static bool tried = false;
+  if (!tried) { tried = true; fn = reinterpret_cast<AddFn>(VA(0x417910, 5)); }
+  if (!fn) return -1;
+  return fn(menu, cx, hasChildren ? (index | (int)0x80000000) : index, false);
+}
+int SsMenuAddToManager(std::vector<SsMenuPair>& menus, void* menu) {
+  void* mgr = SsCtxManager();
+  if (!mgr || !menu) return -1;
+  using AddFn = int(__thiscall*)(void*, void*);
+  static AddFn fn = nullptr;
+  static bool tried = false;
+  if (!tried) { tried = true; fn = reinterpret_cast<AddFn>(VA(0x417ed4, 5)); }
+  const int idx = fn ? fn(mgr, menu) : -1;
+  menus.push_back({idx, menu});
+  return idx;
+}
+void SsMenuPopup(int idx, void* menu, SsCXPoint pt) {
+  void* mgr = SsCtxManager();
+  if (!mgr || idx < 0) return;
+  using Fn = int(__thiscall*)(void*, int, SsCXPoint, void*);
+  static Fn fn = nullptr;
+  static bool tried = false;
+  if (!tried) { tried = true; fn = reinterpret_cast<Fn>(VA(0x41822d, 5)); }
+  if (fn) fn(mgr, idx, pt, menu);
+}
+void SsDestroyMenus(std::vector<SsMenuPair>& menus) {
+  if (menus.empty()) return;
+  void* mgr = SsCtxManager();
+  for (const auto& pr : menus) {
+    if (!mgr || !pr.menu || pr.index < 0) continue;
+    void* cur = nullptr;
+    Read(mgr, std::size_t(0x128 + pr.index * 4), cur);
+    if (cur == pr.menu) {
+      using Fn = int(__thiscall*)(void*, int, bool);
+      static Fn fn = nullptr;
+      static bool tried = false;
+      if (!tried) { tried = true; fn = reinterpret_cast<Fn>(VA(0x417e1b, 5)); }
+      if (fn) fn(mgr, pr.index, true);
+    }
+  }
+  menus.clear();
+}
+void SsMenuSeparator(void* menu) {
+  using Fn = void(__thiscall*)(const void*);
+  static Fn fn = nullptr;
+  static bool tried = false;
+  if (!tried) { tried = true; fn = reinterpret_cast<Fn>(VA(0x417a41, 5)); }
+  if (fn) fn(menu);
+}
+void SsMenuEnableLine(void* menu, int idx, bool on) {
+  using Fn = void(__thiscall*)(const void*, int, bool);
+  static Fn fn = nullptr;
+  static bool tried = false;
+  if (!tried) { tried = true; fn = reinterpret_cast<Fn>(VA(0x579f90, 5)); }
+  if (fn) fn(menu, idx, on);
+}
+void SsApplyCtxMenuManagerPatch() {
+  BYTE stub[16] = {0x85, 0xd2, 0x74, 0x04, 0x80, 0x62, 0x29, 0x00,
+                   0x41, 0xba, 0x56, 0x82, 0x41, 0x00, 0xff, 0xe2};
+  const auto targetVa = VA(0x418256, 4);
+  const std::uint32_t imm = static_cast<std::uint32_t>(targetVa ? targetVa : 0x418256);
+  std::memcpy(stub + 10, &imm, 4);
+  void* mem = VirtualAlloc(nullptr, 4096, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE);
+  if (!mem) return;
+  std::memcpy(mem, stub, sizeof(stub));
+  DWORD oldProt = 0;
+  VirtualProtect(mem, sizeof(stub), PAGE_EXECUTE_READ, &oldProt);
+  const auto patchVa = VA(0x418251, 5);
+  if (!patchVa) return;
+  BYTE jmp[5] = {0xe9, 0, 0, 0, 0};
+  const std::int32_t rel = static_cast<std::int32_t>(
+      reinterpret_cast<std::uintptr_t>(mem) - static_cast<std::uintptr_t>(patchVa + 5));
+  std::memcpy(jmp + 1, &rel, 4);
+  ZealWriteGameBytes(0x418251, jmp, 5);
+}
+// --- Gusto adv-input prompts (fork adaptation of Zeal InputDialog) ---
+enum SsPromptMode { SsPromptNone, SsPromptSave, SsPromptDelete };
+SsPromptMode g_ssPrompt = SsPromptNone;
+std::string g_ssPromptTarget;
+void SsCancelPrompt() {
+  g_ssPrompt = SsPromptNone;
+  g_ssPromptTarget.clear();
+}
+void SsBeginPrompt(SsPromptMode m, const std::string& target, const std::string& msg) {
+  g_ssPrompt = m;
+  g_ssPromptTarget = target;
+  SsPrint(msg);
+  AdvSetFocus(true);
+}
+bool SsPromptTryConsume(const std::string& text) {
+  if (g_ssPrompt == SsPromptNone) return false;
+  if (!text.empty() && text[0] == '/') { SsCancelPrompt(); return false; }
+  if (text.empty()) { SsPrint("Spellset prompt cancelled."); SsCancelPrompt(); return true; }
+  if (g_ssPrompt == SsPromptSave) {
+    SsCancelPrompt();
+    SsSaveSet(text);
+    return true;
+  }
+  const std::string target = g_ssPromptTarget;
+  SsCancelPrompt();
+  if (hud::LowerAscii(text) == "yes") SsRemoveSet(target);
+  return true;
+}
+// --- menu data/build/notification handlers ---
+struct SsMenuData {
+  std::string name;
+  std::string category;
+  std::string subcategory;
+  int id = 0;
+  bool operator<(const SsMenuData& o) const { return name < o.name; }
+};
+std::map<std::string, std::map<std::string, std::list<SsMenuData>>> SsSpellCategories() {
+  std::map<std::string, std::map<std::string, std::list<SsMenuData>>> out;
+  void* ci = SsCharInfo();
+  if (!ci) return out;
+  BYTE cls = 0;
+  Read(ci, 0x8c, cls);
+  struct SpellRef { int id; void* spell; BYTE level; std::string name; };
+  std::vector<SpellRef> spells;
+  for (int n = 0; n < 512; ++n) {
+    WORD sid = 0;
+    Read(ci, std::size_t(0x732 + n * 2), sid);
+    if (!sid || sid >= 4000) continue;
+    void* sp = SsSpellById((int)sid);
+    if (!sp) continue;
+    BYTE lv = 0;
+    Read(sp, std::size_t(0x9c + cls), lv);
+    spells.push_back({(int)sid, sp, lv, SsSpellName(sp)});
+  }
+  std::sort(spells.begin(), spells.end(), [](const SpellRef& a, const SpellRef& b) {
+    if (a.level != b.level) return a.level > b.level;
+    return a.name < b.name;
+  });
+  bool alt = false;
+  { Guard guard; alt = cfg.altTransportCats; }
+  for (auto& s : spells) {
+    SpellCat sc = getSpellCategoryAndSubcategory(s.id, alt);
+    const std::string spellName = SsSpellName(s.spell);
+    const char* nm = sc.NewName ? sc.NewName : spellName.c_str();
+    const bool altT = (sc.Category == 123 && alt);
+    char buf[256];
+    if (altT) std::snprintf(buf, sizeof(buf), "%s - %d", nm, (int)s.level);
+    else std::snprintf(buf, sizeof(buf), "%d - %s", (int)s.level, nm);
+    SsMenuData md;
+    md.name = buf;
+    md.id = s.id;
+    out[GetSpellCategoryName(static_cast<DWORD>(sc.Category))][GetSpellSubCategoryName(static_cast<DWORD>(sc.SubCategory))].push_back(md);
+  }
+  if (alt) {
+    auto it = out.find("Transport");
+    if (it != out.end()) for (auto& sub : it->second) sub.second.sort();
+  }
+  return out;
+}
+void SsEnsureSpellsMenus() {
+  if (!g_ssSpellsDirty && !g_ssSpellsMenus.empty()) return;
+  if (!SsCtxManager()) return;
+  SsDestroyMenus(g_ssSpellsMenus);
+  g_ssSpellsDirty = false;
+  if (!SsSelfEnt() || !SsCharInfo()) return;
+  void* root = SsCreateContextMenu(reinterpret_cast<void*>(&SsSpellsMenuNotification));
+  if (!root) return;
+  const auto cats = SsSpellCategories();
+  for (const auto& catPair : cats) {
+    void* sub = SsCreateContextMenu(nullptr);
+    for (const auto& subPair : catPair.second) {
+      void* subMenu = SsCreateContextMenu(nullptr);
+      for (const auto& sp : subPair.second) SsMenuAddItem(subMenu, sp.name, 0x10000 + sp.id, false);
+      SsMenuAddItem(sub, subPair.first, SsMenuAddToManager(g_ssSpellsMenus, subMenu), true);
+    }
+    SsMenuAddItem(root, catPair.first, SsMenuAddToManager(g_ssSpellsMenus, sub), true);
+  }
+  SsMenuAddToManager(g_ssSpellsMenus, root);
+}
+void SsEnsureSetsMenus() {
+  if (!g_ssSetsDirty && !g_ssSetsMenus.empty()) return;
+  if (!SsCtxManager()) return;
+  SsDestroyMenus(g_ssSetsMenus);
+  g_ssSetsDirty = false;
+  if (!SsSelfEnt() || !SsCharInfo()) return;
+  g_ssSetsMap.clear();
+  std::vector<std::string> sets = SsIniSectionNames();
+  std::sort(sets.begin(), sets.end());
+  void* root = SsCreateContextMenu(reinterpret_cast<void*>(&SsSpellsetMenuNotification));
+  if (!root) return;
+  const int headerIdx = SsMenuAddItem(root, "Spell Sets", 0x30000, false);
+  if (headerIdx >= 0) SsMenuEnableLine(root, headerIdx, false);
+  for (std::size_t i = 0; i < sets.size(); ++i) {
+    SsMenuAddItem(root, sets[i], 0x20000 + (int)i, false);
+    g_ssSetsMap[0x20000 + (int)i] = sets[i];
+  }
+  SsMenuSeparator(root);
+  void* delMenu = SsCreateContextMenu(nullptr);
+  for (std::size_t i = 0; i < sets.size(); ++i) SsMenuAddItem(delMenu, sets[i], 0x22000 + (int)i, false);
+  SsMenuAddItem(root, "Delete", SsMenuAddToManager(g_ssSetsMenus, delMenu), true);
+  SsMenuSeparator(root);
+  SsMenuAddItem(root, "Save New", 0x21000, false);
+  SsMenuAddToManager(g_ssSetsMenus, root);
+}
+void SsHandleGemMenuNotification(int msgData) {
+  if (g_ssSpellsMenus.empty() || !g_ssLastGem) return;
+  void* cw = ZealWindowPtr(0x63d648);
+  if (!cw) return;
+  int index = -1;
+  for (int i = 0; i < 8; ++i) {
+    void* g = nullptr;
+    Read(cw, std::size_t(0x13c + i * 4), g);
+    if (g && g == g_ssLastGem) { index = i; break; }
+  }
+  if (index == -1) { SsPrint("Could not find gem index to update"); return; }
+  void* ci = SsCharInfo();
+  if (!ci) return;
+  const int spellId = msgData - 0x10000;
+  int book = -1;
+  for (int i = 0; i < 512; ++i) {
+    WORD bs = 0;
+    Read(ci, std::size_t(0x732 + i * 2), bs);
+    if ((int)bs == spellId) { book = i; break; }
+  }
+  if (book != -1) SsMemorizeSingle(book, index);
+  else {
+    char buf[128];
+    std::snprintf(buf, sizeof(buf), "Could not find spell [%i] in your spellbook.", spellId);
+    SsPrint(buf);
+  }
+}
+void SsHandleSetsMenuNotification(int msgData) {
+  if (g_ssSetsMenus.empty()) return;
+  if (msgData == 0x21000) {
+    SsBeginPrompt(SsPromptSave, "", "Enter a name for this spellset in Gusto Chat input and press Enter.");
+    return;
+  }
+  if (msgData >= 0x22000) {
+    const int off = 0x22000 - 0x20000;
+    auto it = g_ssSetsMap.find(msgData - off);
+    if (it == g_ssSetsMap.end()) return;
+    SsBeginPrompt(SsPromptDelete, it->second, "Delete " + it->second + "? Type yes in Gusto Chat input to confirm.");
+    return;
+  }
+  auto it = g_ssSetsMap.find(msgData);
+  if (it != g_ssSetsMap.end()) SsLoadSet(it->second);
+}
+int __fastcall SsSpellsMenuNotification(void* menuThis, int unused, void* pWnd, unsigned int msg, void* data) {
+  (void)menuThis; (void)unused; (void)pWnd; (void)msg;
+  SsHandleGemMenuNotification((int)reinterpret_cast<std::intptr_t>(data));
+  return 1;
+}
+int __fastcall SsSpellsetMenuNotification(void* menuThis, int unused, void* pWnd, unsigned int msg, void* data) {
+  (void)menuThis; (void)unused; (void)pWnd; (void)msg;
+  SsHandleSetsMenuNotification((int)reinterpret_cast<std::intptr_t>(data));
+  return 1;
+}
+int __fastcall SsSpellGemRbuttonHook(void* gem, int unused, SsCXPoint pt, unsigned int flag) {
+  if (gem) {
+    std::int32_t icon = -2;
+    Read(gem, 0x168, icon);
+    if (icon == -1) {
+      SsEnsureSpellsMenus();
+      if (!g_ssSpellsMenus.empty()) {
+        g_ssLastGem = gem;
+        const auto& pr = g_ssSpellsMenus.back();
+        SsMenuPopup(pr.index, pr.menu, pt);
+      }
+    }
+  }
+  if (originalSpellGemRbutton) return originalSpellGemRbutton(gem, unused, pt, flag);
+  return 0;
+}
+int __fastcall SsCastSpellWndNotificationHook(void* wnd, int unused, void* src, unsigned int flag, void* unk3) {
+  if (src && wnd && flag == 3) {
+    void* sb = nullptr;
+    Read(wnd, 0x15c, sb);
+    if (sb && src == sb) {
+      SsEnsureSetsMenus();
+      if (!g_ssSetsMenus.empty()) {
+        std::int16_t mx = 0, my = 0;
+        if (const auto a = VA(0x798580, 2)) Read(reinterpret_cast<void*>(a), 0, mx);
+        if (const auto a = VA(0x798582, 2)) Read(reinterpret_cast<void*>(a), 0, my);
+        const auto& pr = g_ssSetsMenus.back();
+        SsMenuPopup(pr.index, pr.menu, SsCXPoint{(int)mx, (int)my});
+      }
+    }
+  }
+  if (originalCastSpellWndNotification) return originalCastSpellWndNotification(wnd, unused, src, flag, unk3);
+  return 0;
+}
+void SsOnZone() {
+  g_ssSpellsMenus.clear();
+  g_ssSetsMenus.clear();
+  g_ssSetsMap.clear();
+  g_ssMemBuffer.clear();
+  g_ssPendingMem.clear();
+  g_ssLastGem = nullptr;
+  SsCancelPrompt();
+  g_ssSpellsDirty = true;
+  g_ssSetsDirty = true;
+}
+
+
 bool HandleHudCommand(std::string_view text, std::string &reply) {
   { // Arm the invalid-command filter for tell-shaped submissions (xtell or native tell errors).
     std::string_view sv=text;
@@ -12665,6 +13532,37 @@ bool HandleHudCommand(std::string_view text, std::string &reply) {
     if(cmd=="/rt"&&TellHandleRt())return true;
     if(cmd=="/tell"||cmd=="/t"){ std::string rep; if(CrosstalkTryServerTell(std::string(text).c_str(),rep)){reply=rep;return true;} }
     if(cmd=="/showhelm"||cmd=="/helm"){ HelmHandleShowhelm(rest(1)); return true; }
+    if(cmd=="/spellset"||cmd=="/ss"){
+      const auto args=rest(1);
+      const std::string low1=args.size()>=1?hud::LowerAscii(args[0]):"";
+      if(args.size()==1&&low1=="list"){
+        auto sets=SsIniSectionNames();
+        char buf[128]; std::snprintf(buf,sizeof(buf),"--- spell sets (%d) ---",(int)sets.size()); SsPrint(buf);
+        for(auto& s:sets) SsPrint(s);
+        SsPrint("--- end of spell sets ---");
+        return true;
+      }
+      if(args.size()==2&&SsSelfEnt()&&SsCharInfo()){
+        if(low1=="test"){ g_ssSpellsDirty=true; g_ssSetsDirty=true; SsEnsureSpellsMenus(); SsEnsureSetsMenus(); return true; }
+        if(low1=="save"){ SsSaveSet(args[1]); return true; }
+        if(low1=="delete"||low1=="remove"){ SsRemoveSet(args[1]); return true; }
+        if(low1=="load"){ SsLoadSet(args[1]); return true; }
+      }
+      SsPrint("usage: /spellset save/load/delete [name], /spellset list");
+      return true;
+    }
+    if(cmd=="/locktogglebagslot"){
+      const auto args=rest(1);
+      int slot=-1;
+      if(args.size()==1&&ParseIntArg(args[0],slot)&&slot>=0&&slot<=8){
+        { Guard guard; cfg.lockToggleBagSlot=slot; }
+        Save();
+      } else {
+        SsPrint("Usage: /locktogglebagslot # (slot 1 to 8, 0 = off)");
+      }
+      { Guard guard; char buf[96]; std::snprintf(buf,sizeof(buf),"locktogglebagslot set to %d",cfg.lockToggleBagSlot); SsPrint(buf); }
+      return true;
+    }
     if(cmd=="/melody"||cmd=="/mel"||(root&&sub=="melody")){ MelodyHandleCommand(rest(cmd=="/melody"||cmd=="/mel"?1:2)); return true; }
     if(cmd=="/stopsong"&&MelodyHandleStopsong())return true; // Zeal desync guard: swallow unless bard singing a song
     if(cmd=="/ctjoin"){

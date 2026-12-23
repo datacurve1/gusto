@@ -28,6 +28,9 @@ void HudCycleNext(int type); // Zeal cycle-target (0=PC,1=NPC,3=PC corpse)
 void HudCycleNearest(int type);
 void HudToggleLastTwo(bool skipInputCheck);
 bool HudMovementBind(unsigned cmd,int isdown); // Zeal player_movement; true=consumed
+void HudToggleAllContainers(); // Zeal utils toggle-all-containers (bind cmd 215)
+bool HudSlowTurnBind(unsigned cmd,int isdown); // Zeal slow-turn binds 223/224; true=swallowed
+bool HudToggleContainersBind(int isdown); // Zeal toggle-containers bind gate (cmd 215)
 bool HudAssistOutgoing(unsigned opcode,const char* buffer,unsigned len);
 // Quarm frame entries: world pass inside the game's scene (BeginScene
 // hook), overlay pass in its own Begin/EndScene (EndScene hook).
