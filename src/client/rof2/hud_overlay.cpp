@@ -972,10 +972,19 @@ class Canvas {
   bool spellIconsLoaded = false;
   float vertexDepth=0;bool depthEnabled=false;float alphaScale=1.f;
   IDirect3DTexture8* boundRing=nullptr;bool useRing=false;
+  IDirect3DVertexBuffer8* vb=nullptr;
+  IDirect3DIndexBuffer8* ib=nullptr;
+  std::size_t vbCap=0;
+  bool useVbFlush=false;
 
 public:
   ~Canvas() { Release(); }
   void Release() {
+    if (vb) vb->Release();
+    vb = nullptr;
+    if (ib) ib->Release();
+    ib = nullptr;
+    vbCap = 0;
     if (atlas)
       atlas->Release();
     atlas = nullptr;
@@ -988,6 +997,7 @@ public:
     spellIconsLoaded = false;
   }
   void DropTextures() { // device is gone: forget refs without COM calls into it
+    vb = nullptr; ib = nullptr; vbCap = 0;
     atlas = nullptr;
     boundRing = nullptr; useRing = false;
     device = nullptr;
@@ -1165,6 +1175,48 @@ public:
     if (vertices.empty())
       return;
     ++flushCount;
+    if (useVbFlush && device) {
+      bool drew = false;
+      if (vbCap < vertices.size()) {
+        if (vb) { vb->Release(); vb = nullptr; }
+        if (ib) { ib->Release(); ib = nullptr; }
+        vbCap = 0;
+        std::size_t cap = 4096;
+        while (cap < vertices.size()) cap *= 2;
+        if (SUCCEEDED(device->CreateVertexBuffer(UINT(cap * sizeof(Vertex)), D3DUSAGE_WRITEONLY,
+                                                  D3DFVF_XYZRHW | D3DFVF_DIFFUSE | D3DFVF_TEX1,
+                                                  D3DPOOL_MANAGED, &vb)) && vb) {
+          vbCap = cap;
+          if (SUCCEEDED(device->CreateIndexBuffer(120000 * sizeof(WORD), D3DUSAGE_WRITEONLY,
+                                                   D3DFMT_INDEX16, D3DPOOL_MANAGED, &ib)) && ib) {
+            WORD* idx = nullptr;
+            if (SUCCEEDED(ib->Lock(0, 120000 * sizeof(WORD), (BYTE**)&idx, 0)) && idx) {
+              for (WORD i = 0; i < 120000; ++i) idx[i] = i;
+              ib->Unlock();
+            }
+          }
+        }
+      }
+      if (vb && ib) {
+        void* buf = nullptr;
+        if (SUCCEEDED(vb->Lock(0, UINT(vertices.size() * sizeof(Vertex)), (BYTE**)&buf, 0)) && buf) {
+          std::memcpy(buf, vertices.data(), vertices.size() * sizeof(Vertex));
+          vb->Unlock();
+          IDirect3DVertexBuffer8* prevVb = nullptr;
+          UINT prevStride = 0;
+          device->GetStreamSource(0, &prevVb, &prevStride);
+          device->SetStreamSource(0, vb, sizeof(Vertex));
+          device->SetIndices(ib, 0);
+          const HRESULT hr = device->DrawIndexedPrimitive(D3DPT_TRIANGLELIST, 0, 0, 0, UINT(vertices.size() / 3));
+          device->SetStreamSource(0, prevVb, prevStride);
+          device->SetIndices(nullptr, 0);
+          if (prevVb) prevVb->Release();
+          if (FAILED(hr)) lastError = "HUD VB draw failed";
+          drew = true;
+        }
+      }
+      if (drew) { vertices.clear(); return; }
+    }
     auto hr =
         device->DrawPrimitiveUP(D3DPT_TRIANGLELIST, UINT(vertices.size() / 3),
                                 vertices.data(), sizeof(Vertex));
@@ -1219,6 +1271,7 @@ public:
   bool clipEnabled=false;
   float clipL=0, clipT=0, clipR=0, clipB=0;
   void SetAlphaScale(float a){ alphaScale=a; }
+  void SetVbFlush(bool v){ useVbFlush=v; }
   void SetClipRect(bool en,float l,float tt,float r,float b){
     clipEnabled=en; clipL=l-.5f; clipT=tt-.5f; clipR=r-.5f; clipB=b-.5f; // V() stores at -0.5
   }
@@ -15172,10 +15225,13 @@ int __fastcall IdDrawWindowsHook(int t, int u) {
         hudViewW = float(view.Width);
         hudViewH = float(view.Height);
         canvas.circleSegments = Tuning().circleSegments;
+        canvas.SetVbFlush(true); // TEMP-PROBE4
         canvas.Begin();
         buttons.clear();
         DrawAdvChatWindow(view);
+        canvas.Rect(100, 100, 200, 80, 0xffff00ffu); // TEMP-PROBE4
         canvas.Flush();
+        canvas.SetVbFlush(false); // TEMP-PROBE4
         g_chatLayerFresh = true;
       }
       dev->ApplyStateBlock(saved);
