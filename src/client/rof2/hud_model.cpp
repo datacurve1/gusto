@@ -653,7 +653,7 @@ std::vector<ChatBubbleSegment> ParseBubbleSegments(std::string_view message) {
     }
     if (message[i] == ':') {
       std::size_t j = i + 1;
-      while (j < message.size() && j - i <= 25) {
+      while (j < message.size() && j - i <= 49) { // emoticon tokens up to 48 chars (long Twemoji shortcodes)
         const char c = message[j];
         if (c == ':') break;
         if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
