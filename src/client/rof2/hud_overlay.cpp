@@ -1793,7 +1793,7 @@ void Action(int a) {
   case 229: cfg.mainChatFiltersOff=!cfg.mainChatFiltersOff; break; // per-tab suppression in ChatHook
   case 230: cfg.crosstalk=!cfg.crosstalk; if(!cfg.crosstalk){CrosstalkStop();g_xtWorkerActive=false;g_xtWorkerKey.clear();} break;
   case 41: cfg.healing=!cfg.healing; break;
-  case 42: cfg.players=!cfg.players; break;
+
   case 43: cfg.pets=!cfg.pets; break;
   case 44: cfg.hpBars=!cfg.hpBars; break;
   case 45: cfg.manaBars=!cfg.manaBars; break;
@@ -3189,12 +3189,23 @@ void PublishExternalMap(const PlayerSnapshot& player,bool force) {
   out.autoZ=cfg.autoZ;out.above=float(cfg.above);out.below=float(cfg.below);
   const auto& group=GroupPlayerIds();
   const auto& raidNames=RaidPlayerNames();
+  std::unordered_map<std::uint32_t,std::string> spawnNames;
+  if (cfg.raid) for (const auto& s:hudSpawns) spawnNames.emplace(s.id,s.name);
   for (const auto& e:hudSpawns) {
     if (e.id==localId) continue;
     const bool pet=e.owner!=0;
-    if (pet ? (!cfg.pets || !e.ownerIsPlayer)
-            : (e.type!=0 || (!cfg.players && !(cfg.group && group.contains(e.id)) &&
-                              !(cfg.raid && raidNames.contains(e.name))))) continue;
+    if (pet) {
+      if (!cfg.pets || !e.ownerIsPlayer) continue;
+      bool ownerOk = e.owner==localId || (cfg.group && group.contains(e.owner));
+      if (!ownerOk && cfg.raid) {
+        const auto oit = spawnNames.find(e.owner);
+        ownerOk = oit != spawnNames.end() && raidNames.contains(oit->second);
+      }
+      if (!ownerOk) continue;
+    } else {
+      if (e.type!=0) continue;
+      if (!((cfg.group && group.contains(e.id)) || (cfg.raid && raidNames.contains(e.name)))) continue;
+    }
     const auto sm=SmoothSpawn(e,now);
     out.markers.push_back({{-sm.x,-sm.y,e.position.z},sm.heading,
       pet?0xffc9a477u:hud::PlayerArrowColor(e.id)});
@@ -3339,6 +3350,8 @@ void DrawZone(float cx, float cy, float radius, float range,
   }
   const auto& groupIds=GroupPlayerIds();
   const auto& raidNames=RaidPlayerNames();
+  std::unordered_map<std::uint32_t,std::string> spawnNames;
+  if (cfg.raid) for (const auto& s:hudSpawns) spawnNames.emplace(s.id,s.name);
   auto arrow=[&](Point p,float heading,std::uint32_t color,float size) {
     auto v=hud::HeadingArrow({cx+p.x,cy+p.y},heading-(rotating?player.heading:0),size);
     canvas.Tri(canvas.V(v[0].x,v[0].y,color),canvas.V(v[1].x,v[1].y,color),canvas.V(v[2].x,v[2].y,color));
@@ -3347,9 +3360,18 @@ void DrawZone(float cx, float cy, float radius, float range,
   for (const auto &e:hudSpawns) {
     if (e.id==localId) continue;
     const bool pet=e.owner!=0;
-    if (pet ? (!cfg.pets || !e.ownerIsPlayer)
-            : (e.type!=0 || (!cfg.players && !(cfg.group && groupIds.contains(e.id)) &&
-                              !(cfg.raid && raidNames.contains(e.name))))) continue;
+    if (pet) {
+      if (!cfg.pets || !e.ownerIsPlayer) continue;
+      bool ownerOk = e.owner==localId || (cfg.group && groupIds.contains(e.owner));
+      if (!ownerOk && cfg.raid) {
+        const auto oit = spawnNames.find(e.owner);
+        ownerOk = oit != spawnNames.end() && raidNames.contains(oit->second);
+      }
+      if (!ownerOk) continue;
+    } else {
+      if (e.type!=0) continue;
+      if (!((cfg.group && groupIds.contains(e.id)) || (cfg.raid && raidNames.contains(e.name)))) continue;
+    }
     const auto sm=SmoothSpawn(e,motionNow);
     auto p=project({-sm.x,-sm.y,e.position.z});
     if (!pointInside(p)) continue;
@@ -3570,7 +3592,7 @@ void DrawMenu(const D3DVIEWPORT8 &view) {
   };
   if (menuPage==0) {
     row("Show minimap",cfg.minimap,4); row("Rotate with player",cfg.rotate,5);
-    row("Auto Z fade",cfg.autoZ,6); row("All player arrows",cfg.players,42);
+    row("Auto Z fade",cfg.autoZ,6);
     row("Friendly pet arrows",cfg.pets,43); row("Show group player arrows",cfg.group,7);
     row("Show raid player arrows",cfg.raid,37);
     row("Map labels (expanded map)",cfg.labels,21);
