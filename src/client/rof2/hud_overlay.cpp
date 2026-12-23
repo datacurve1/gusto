@@ -102,11 +102,6 @@ extern std::vector<void*> g_idPoolWindows;
 extern void* g_idMouseoverWindow;
 BYTE IdByteAt(const void* p, std::size_t off); // fwd: defined with item-display block
 int IdIntAt(const void* p, std::size_t off);
-using IdDrawWindowsFn = int(__fastcall*)(int, int);
-extern IdDrawWindowsFn originalDrawWindows;
-extern bool g_chatLayerFresh;
-extern void* g_hudDevice; // set in overlay pass, used by DrawWindows hook
-int __fastcall IdDrawWindowsHook(int, int);
 void MoTick();
 void MoOnZone();
 void MoSetMouseoverEnabled(bool);
@@ -120,7 +115,6 @@ SsFinishFn originalFinishMemorizing = nullptr;
 SsFinishFn originalFinishScribing = nullptr;
 SsGemRbuttonFn originalSpellGemRbutton = nullptr;
 SsCastWndFn originalCastSpellWndNotification = nullptr;
-IdDrawWindowsFn originalDrawWindows = nullptr;
 IdSetItemFn originalSetItem = nullptr;
 IdSetSpellFn originalSetSpell = nullptr;
 IdInspectFn originalMsgInspectItem = nullptr;
@@ -972,19 +966,10 @@ class Canvas {
   bool spellIconsLoaded = false;
   float vertexDepth=0;bool depthEnabled=false;float alphaScale=1.f;
   IDirect3DTexture8* boundRing=nullptr;bool useRing=false;
-  IDirect3DVertexBuffer8* vb=nullptr;
-  IDirect3DIndexBuffer8* ib=nullptr;
-  std::size_t vbCap=0;
-  bool useVbFlush=false;
 
 public:
   ~Canvas() { Release(); }
   void Release() {
-    if (vb) vb->Release();
-    vb = nullptr;
-    if (ib) ib->Release();
-    ib = nullptr;
-    vbCap = 0;
     if (atlas)
       atlas->Release();
     atlas = nullptr;
@@ -997,7 +982,6 @@ public:
     spellIconsLoaded = false;
   }
   void DropTextures() { // device is gone: forget refs without COM calls into it
-    vb = nullptr; ib = nullptr; vbCap = 0;
     atlas = nullptr;
     boundRing = nullptr; useRing = false;
     device = nullptr;
@@ -1175,48 +1159,6 @@ public:
     if (vertices.empty())
       return;
     ++flushCount;
-    if (useVbFlush && device) {
-      bool drew = false;
-      if (vbCap < vertices.size()) {
-        if (vb) { vb->Release(); vb = nullptr; }
-        if (ib) { ib->Release(); ib = nullptr; }
-        vbCap = 0;
-        std::size_t cap = 4096;
-        while (cap < vertices.size()) cap *= 2;
-        if (SUCCEEDED(device->CreateVertexBuffer(UINT(cap * sizeof(Vertex)), D3DUSAGE_WRITEONLY,
-                                                  D3DFVF_XYZRHW | D3DFVF_DIFFUSE | D3DFVF_TEX1,
-                                                  D3DPOOL_MANAGED, &vb)) && vb) {
-          vbCap = cap;
-          if (SUCCEEDED(device->CreateIndexBuffer(120000 * sizeof(WORD), D3DUSAGE_WRITEONLY,
-                                                   D3DFMT_INDEX16, D3DPOOL_MANAGED, &ib)) && ib) {
-            WORD* idx = nullptr;
-            if (SUCCEEDED(ib->Lock(0, 120000 * sizeof(WORD), (BYTE**)&idx, 0)) && idx) {
-              for (WORD i = 0; i < 120000; ++i) idx[i] = i;
-              ib->Unlock();
-            }
-          }
-        }
-      }
-      if (vb && ib) {
-        void* buf = nullptr;
-        if (SUCCEEDED(vb->Lock(0, UINT(vertices.size() * sizeof(Vertex)), (BYTE**)&buf, 0)) && buf) {
-          std::memcpy(buf, vertices.data(), vertices.size() * sizeof(Vertex));
-          vb->Unlock();
-          IDirect3DVertexBuffer8* prevVb = nullptr;
-          UINT prevStride = 0;
-          device->GetStreamSource(0, &prevVb, &prevStride);
-          device->SetStreamSource(0, vb, sizeof(Vertex));
-          device->SetIndices(ib, 0);
-          const HRESULT hr = device->DrawIndexedPrimitive(D3DPT_TRIANGLELIST, 0, 0, 0, UINT(vertices.size() / 3));
-          device->SetStreamSource(0, prevVb, prevStride);
-          device->SetIndices(nullptr, 0);
-          if (prevVb) prevVb->Release();
-          if (FAILED(hr)) lastError = "HUD VB draw failed";
-          drew = true;
-        }
-      }
-      if (drew) { vertices.clear(); return; }
-    }
     auto hr =
         device->DrawPrimitiveUP(D3DPT_TRIANGLELIST, UINT(vertices.size() / 3),
                                 vertices.data(), sizeof(Vertex));
@@ -1271,7 +1213,6 @@ public:
   bool clipEnabled=false;
   float clipL=0, clipT=0, clipR=0, clipB=0;
   void SetAlphaScale(float a){ alphaScale=a; }
-  void SetVbFlush(bool v){ useVbFlush=v; }
   void SetClipRect(bool en,float l,float tt,float r,float b){
     clipEnabled=en; clipL=l-.5f; clipT=tt-.5f; clipR=r-.5f; clipB=b-.5f; // V() stores at -0.5
   }
@@ -8081,7 +8022,6 @@ bool InstallHudHooks(HMODULE module, const ValidatedClient &validation) {
     installRuntime(0x43501f,9,reinterpret_cast<void*>(&SsFinishScribingHook),reinterpret_cast<void**>(&originalFinishScribing)); // Zeal spellsets FinishScribing
     installRuntime(0x5a67b0,6,reinterpret_cast<void*>(&SsSpellGemRbuttonHook),reinterpret_cast<void**>(&originalSpellGemRbutton)); // Zeal spellsets SpellGem RButtonUp
     installRuntime(0x40a32a,6,reinterpret_cast<void*>(&SsCastSpellWndNotificationHook),reinterpret_cast<void**>(&originalCastSpellWndNotification)); // Zeal spellsets CastSpellWnd notification
-    installRuntime(0x59e000,10,reinterpret_cast<void*>(&IdDrawWindowsHook),reinterpret_cast<void**>(&originalDrawWindows)); // Zeal callbacks DrawWindows: chat layer under native windows
     IdInstallVtableHooks(); // Zeal item_display alt-click routing + mouseover InvSlot vtable patches
     installRuntime(0x423640,10,reinterpret_cast<void*>(&IdSetItemHook),reinterpret_cast<void**>(&originalSetItem)); // Zeal item_display SetItem
     installRuntime(0x425957,9,reinterpret_cast<void*>(&IdSetSpellHook),reinterpret_cast<void**>(&originalSetSpell)); // Zeal item_display SetSpell
@@ -8305,7 +8245,6 @@ void DrawHudQuarmWorldPass(IDirect3DDevice8* device) {
 
 }
 void DrawHudQuarmOverlayPass(IDirect3DDevice8* device) {
-  g_hudDevice = device;
   // After the game's EndScene (from the EndScene hook): own Begin/End
   // bracketing. The closing EndScene re-enters the hook, whose guard
   // passes it straight to the original.
@@ -11073,14 +11012,52 @@ void DrawHudOverlay(IDirect3DDevice8 *device, void *render) {
   if (FAILED(device->GetViewport(&viewport)))
     return;
   canvas.Begin();
-  // Gusto Chat layer: lowered normally draws in the DrawWindows hook (under
-  // native windows, true alpha compositing); raised (click-to-front) and the
-  // no-DrawWindows fallback draw here in the overlay pass instead.
-  if (g_chatRaised || !g_chatLayerFresh) {
-    buttons.clear();
-    if (cfg.advChat) DrawAdvChatWindow(viewport);
+  // Gusto Chat + menu layer (own the buttons reset for this frame):
+  // lowered = faint underlay (native-window-alpha-like) + full-alpha clipped
+  // overdraw where uncovered (no holes through translucent windows);
+  // raised = full-alpha over everything.
+  buttons.clear();
+  if (cfg.advChat) {
+    if (g_chatRaised) {
+      DrawAdvChatWindow(viewport);
+    } else {
+      struct OccRect { float l, t, r, b; };
+      OccRect chatR;
+      if (advChatBounds.w > 0)
+        chatR = {advChatBounds.x, advChatBounds.y, advChatBounds.x + advChatBounds.w, advChatBounds.y + advChatBounds.h};
+      else
+        chatR = {cfg.advChatX, cfg.advChatY, cfg.advChatX + cfg.advChatW, cfg.advChatY + cfg.advChatH};
+      std::vector<OccRect> vis{chatR};
+      for (const auto& o : HudNativeOccluderRects()) {
+        if (vis.empty()) break;
+        std::vector<OccRect> next;
+        for (const auto& r : vis) {
+          const float il = std::max(r.l, o.l), it = std::max(r.t, o.t);
+          const float ir = std::min(r.r, o.r), ib = std::min(r.b, o.b);
+          if (il >= ir || it >= ib) { next.push_back(r); continue; }
+          if (r.t < it) next.push_back({r.l, r.t, r.r, it});
+          if (ib < r.b) next.push_back({r.l, ib, r.r, r.b});
+          if (r.l < il) next.push_back({r.l, it, il, ib});
+          if (ir < r.r) next.push_back({ir, it, r.r, ib});
+        }
+        vis = std::move(next);
+      }
+      const bool fullyVisible = vis.size() == 1 && vis[0].l == chatR.l && vis[0].t == chatR.t &&
+                                vis[0].r == chatR.r && vis[0].b == chatR.b;
+      if (fullyVisible) {
+        DrawAdvChatWindow(viewport);
+      } else {
+        canvas.SetAlphaScale(0.6f);
+        DrawAdvChatWindow(viewport);
+        canvas.SetAlphaScale(1.f);
+        for (const auto& r : vis) {
+          canvas.SetClipRect(true, r.l, r.t, r.r, r.b);
+          DrawAdvChatWindow(viewport);
+        }
+        canvas.SetClipRect(false, 0, 0, 0, 0);
+      }
+    }
   }
-  g_chatLayerFresh = false;
   if (menu) DrawMenu(viewport);
   DrawOverheadBars(render,viewport,player,2);
   if (fullMap || mapGesture.preview)
@@ -15208,37 +15185,6 @@ void MoTick() {
 }
 void MoOnZone() { IdDestroyWindows(); }
 
-
-// ---- Gusto Chat at the native window layer via DrawWindows (Zeal callbacks.cpp:303) ----
-// Zeal renders floating damage from this hook precisely because draws here
-// survive and land behind the UI. The lowered chat layer draws here (before
-// the original loop), so native windows alpha-blend over it naturally.
-void* g_hudDevice = nullptr;
-bool g_chatLayerFresh = false;
-int __fastcall IdDrawWindowsHook(int t, int u) {
-  if (!g_chatRaised && g_hudDevice && InGame() && cfg.advChat) {
-    auto* dev = static_cast<IDirect3DDevice8*>(g_hudDevice);
-    DWORD saved = CaptureDeviceStateBlock(dev);
-    if (saved) {
-      D3DVIEWPORT8 view{};
-      if (SUCCEEDED(dev->GetViewport(&view)) && canvas.Init(dev)) {
-        hudViewW = float(view.Width);
-        hudViewH = float(view.Height);
-        canvas.circleSegments = Tuning().circleSegments;
-        canvas.SetVbFlush(true); // TEMP-PROBE4
-        canvas.Begin();
-        buttons.clear();
-        DrawAdvChatWindow(view);
-        canvas.Rect(100, 100, 200, 80, 0xffff00ffu); // TEMP-PROBE4
-        canvas.Flush();
-        canvas.SetVbFlush(false); // TEMP-PROBE4
-        g_chatLayerFresh = true;
-      }
-      dev->ApplyStateBlock(saved);
-    }
-  }
-  return originalDrawWindows ? originalDrawWindows(t, u) : 0;
-}
 
 bool HandleHudCommand(std::string_view text, std::string &reply) {
   { // Arm the invalid-command filter for tell-shaped submissions (xtell or native tell errors).
