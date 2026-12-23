@@ -1893,6 +1893,7 @@ void Action(int a) {
   if(a==140){menuPage=8;return;}
   if(a==141){menuPage=9;return;}
   if(a==142){menuPage=10;return;}
+  if(a==143){menuPage=11;return;}
   if (a>=100 && a<108) { menuPage=a-100; return; }
   if(a==500||a==501){colorGroup=(colorGroup+(a==500?2:1))%3;return;}
   if(a==595){SetNameplatePalettes(hud::DefaultNameplatePalettes());Save();return;}
@@ -3958,7 +3959,7 @@ void DrawFullMap(const PlayerSnapshot &player, const D3DVIEWPORT8 &view) {
 }
 void DrawMenu(const D3DVIEWPORT8 &view) {
   const float s=std::min(cfg.scale,std::max(.5f,(float(view.Height)-20)/700.f));
-  menuW=380*s; menuH=700*s;
+  menuW=380*s; menuH=720*s;
   menuX=std::clamp(cfg.x-menuW-10*s,10.f,std::max(10.f,float(view.Width)-menuW-10));
   menuY=std::clamp(cfg.y,10.f,std::max(10.f,float(view.Height)-menuH-10));
   const float x=menuX; float y=menuY;
@@ -3969,12 +3970,12 @@ void DrawMenu(const D3DVIEWPORT8 &view) {
   canvas.Text(x+menuW-24*s,y+10*s,"X",Danger,1,s);
   buttons.push_back({x+menuW-36*s,y,36*s,36*s,3});
   y+=40*s;
-  const char* pages[]={"Map","Combat","Bars","Nameplates","Camera","Tags","Death / FD","Pipes","Chat","Colors","Misc."};
-  for (int i=0;i<11;++i) {
+  const char* pages[]={"Map","Combat","Bars","Nameplates","Camera","Tags","Death / FD","Pipes","Chat","Colors","Misc.","Misc.2"};
+  for (int i=0;i<12;++i) {
     float bx=x+10*s+(i%4)*90*s,by=y+(i/4)*29*s;
     canvas.Rect(bx,by,86*s,25*s,menuPage==i?0xff2b4059:0xff202936);
     canvas.Text(bx+6*s,by+5*s,pages[i],menuPage==i?Accent:TextColor,0,s);
-    buttons.push_back({bx,by,86*s,25*s,i==8?140:i==9?141:i==10?142:100+i});
+    buttons.push_back({bx,by,86*s,25*s,i==8?140:i==9?141:i==10?142:i==11?143:100+i});
   }
   y+=100*s;
   auto row=[&](const char* label,bool on,int action) {
@@ -4199,31 +4200,34 @@ void DrawMenu(const D3DVIEWPORT8 &view) {
     row("Enhanced spell info",cfg.enhancedSpellInfo,290);
     row("Show spell ID",cfg.showSpellId,291);
     row("Mouseover smart scroll",cfg.mouseoverSmartScroll,292);
+    row("Autofire (ranged)",AfEnabled(),348);
+    adjust("Bandolier preferred bag: "+std::to_string(cfg.bandolierBagSlot),349,350);
+    row("Hide empty bag slots",cfg.hideFakeSlots,357);
+  } else if (menuPage==11) {
     header("Spell effects");
     adjust("Bard song effects (0-3): "+std::to_string(cfg.spellFxBardEffects),340,341);
     row("Classic spell effects (global)",cfg.spellFxClassic,342);
     adjust(std::string("Buff spell effects: ")+(cfg.spellFxBuffEffects==1?"classic":cfg.spellFxBuffEffects==0?"default":"global"),343,344);
     adjust(std::string("Heal spell effects: ")+(cfg.spellFxHealingEffects==1?"classic":cfg.spellFxHealingEffects==0?"default":"global"),345,346);
     row("Disable sprite effects (crash patch)",cfg.spellFxDisableSprites,347);
-    row("Autofire (ranged)",AfEnabled(),348);
-    adjust("Bandolier preferred bag: "+std::to_string(cfg.bandolierBagSlot),349,350);
     row("Single-click give (Shift/Ctrl)",cfg.singleClickGive,351);
     row("Log trade additions",cfg.singleClickLogTrade,352);
     row("Right-click bag item to equip",cfg.rightClickEquip,353);
     row("Right-click clicky from inventory",cfg.clickFromInventory,354);
     row("Alt+right-click for clickies",cfg.useAltForClicky,355);
+    header("Chat & windows");
     row("Group window class colors",cfg.addGroupColors,356);
-    row("Hide empty bag slots",cfg.hideFakeSlots,357);
     row("Classic combat music",cfg.classicMusic,358);
     row("Classic class names (50+ titles)",cfg.classicClasses,359);
-    row("Export files on camp",cfg.exportOnCamp,360);
-    row("Hide #popflags reply",cfg.popFlagsHide,361);
-    row("Include popflags on camp",cfg.popFlagsOnCamp,362);
-    adjust("Output file format: "+std::to_string(cfg.exportFormat),364,365);
     row("Suppress others' missed notes",cfg.suppressMissedNotes,366);
     row("Suppress non-group fizzles",cfg.suppressOtherFizzles,367);
     row("Suppress other pets' messages",cfg.suppressOtherPets,368);
     row("Suppress lifetap feelings",cfg.suppressLifeTapFeeling,369);
+    header("Export & camp");
+    row("Export files on camp",cfg.exportOnCamp,360);
+    row("Hide #popflags reply",cfg.popFlagsHide,361);
+    row("Include popflags on camp",cfg.popFlagsOnCamp,362);
+    adjust("Output file format: "+std::to_string(cfg.exportFormat),364,365);
     row("Extended nameplates (/shownames raid)",cfg.nameplateExtended,370);
     adjust("Raid shownames (0=normal): "+std::to_string(cfg.raidShownames),371,372);
   }
