@@ -15058,13 +15058,6 @@ bool MoRouteWheel(void* wnd, int mouseX, int mouseY, int wheelDelta, int unknown
 }
 using MoOrigMouseMoveFn = int(__thiscall*)(void*, int, int, unsigned int);
 using MoOrigWheelFn = int(__thiscall*)(void*, int, int, int, int);
-bool MoIsLootSlot(void* wnd) { // Loot slots crash the mouseover show path (verified); exclude them permanently
-  void* loot = ZealWindowPtr(0x63d65c);
-  if (!loot) return false;
-  for (void* p = wnd ? SsReadPtrAt(wnd, 0x1c) : nullptr; p; p = SsReadPtrAt(p, 0x1c))
-    if (p == loot) return true;
-  return false;
-}
 int __fastcall MoInvSlotMouseMoveHook(void* wnd, int unused, int mouseX, int mouseY, unsigned int flags) {
   (void)unused;
   const bool enabled = MoEnabled() && !MoIsInspectSlot(wnd);
@@ -15073,7 +15066,6 @@ int __fastcall MoInvSlotMouseMoveHook(void* wnd, int unused, int mouseX, int mou
   if (g_moOrigInvSlotMouseMove)
     result = reinterpret_cast<MoOrigMouseMoveFn>(g_moOrigInvSlotMouseMove)(wnd, mouseX, mouseY, flags);
   if (!enabled) return result;
-  if (MoIsLootSlot(wnd)) { MoHideWindow(); return result; }
   void* invSlot = SsReadPtrAt(wnd, 0x118);
   void* item = invSlot ? SsReadPtrAt(invSlot, 0x10) : nullptr;
   if (item) {
@@ -15202,7 +15194,7 @@ void MoProcessFrame() {
   }
   void* hovVtbl = SsReadPtrAt(hovered, 0);
   void* hovMouseMove = hovVtbl ? SsReadPtrAt(hovVtbl, 0x5c) : nullptr;
-  const bool isInvSlot = hovMouseMove == reinterpret_cast<void*>(&MoInvSlotMouseMoveHook) && !MoIsInspectSlot(hovered) && !MoIsLootSlot(hovered);
+  const bool isInvSlot = hovMouseMove == reinterpret_cast<void*>(&MoInvSlotMouseMoveHook) && !MoIsInspectSlot(hovered);
   const bool isSpellGem = g_moOrigGemMouseMove != nullptr &&
                           hovMouseMove == reinterpret_cast<void*>(&MoGemMouseMoveHook);
   void* parent = SsReadPtrAt(hovered, 0x1c);
