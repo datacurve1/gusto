@@ -17896,6 +17896,91 @@ void QeTick() {
   QePollUpload();
 }
 
+
+void HudPrintCommandHelp() {
+  SsPrint("- - - Gusto commands (most also work as /gusto <cmd>) - - -");
+  SsPrint("/gusto [menu|options] .... toggle the Gusto menu");
+  SsPrint("/gusto status ............. dump settings/status");
+  SsPrint("/gusto version ............ print version");
+  SsPrint("/gusto cycle <what> ....... cycle targets: npc|pc|corpse|nearestnpc|nearestpc");
+  SsPrint("/gusto exp ................ exp/hour tracker status");
+  SsPrint("/gusto chatwindow ......... chat window options");
+  SsPrint("/gusto sounds|tellsound|invitesound ... notification sound options");
+  SsPrint("/gusto emoti|emoticon|emoticons|emotes ... emote/sound insert options");
+  SsPrint("Chat and windows:");
+  SsPrint("/timestamp <0-3> .......... chat timestamps: 0 off, 1 long, 2 short, 3 short+secs");
+  SsPrint("/abbreviatedchat (/abc) ... <0|1|2> 0 off, 1 chat only, 2 chat+log");
+  SsPrint("/classchatcolors (/clc) ... [on|off|toggle|status] class tags in chat");
+  SsPrint("/classicclasses (/cc) ..... toggle classic class titles (50+ threshold)");
+  SsPrint("/zealinput (/zinput) ...... toggle Zeal native chat-input enhancements");
+  SsPrint("/tellwindows .............. toggle tell windows");
+  SsPrint("/rt ....................... reply to the last teller (focused tell window)");
+  SsPrint("/tellconsent /replyconsent . consent reply helpers");
+  SsPrint("/consentclerics|monks|rogues  consent-triggers for those classes");
+  SsPrint("/autoconsent [on|off|toggle|all|group|status]  auto-grant consent");
+  SsPrint("/autoraidinvite (/ari) <pw|off>  raid-invite tells matching the password");
+  SsPrint("/optchat <rs|gs|rsgs> <msg>  send to raid/group whichever you are in");
+  SsPrint("/alarm set #m#s | halt .... countdown alarm");
+  SsPrint("/timer <deciseconds> ...... hold the last hotbutton visually pressed (10 = 1s)");
+  SsPrint("/tooltipall ............... alt shows tooltips for all containers");
+  SsPrint("/ttimer (/tooltiptimer) ... <ms> native tooltip hover delay");
+  SsPrint("/mouseover ................ on|off|width|height [px]|shiftscroll always|smart");
+  SsPrint("/spellid [on|off] ......... show spell ID in spell info");
+  SsPrint("Crosstalk (cross-server chat/tells):");
+  SsPrint("/ct <message> ............. send to Crosstalk (also /gusto ct, /xt)");
+  SsPrint("/gusto ct on|off|toggle|status|relay <host:port>|server <short|auto>");
+  SsPrint("/ctjoin <host> <port> ..... set/persist the Crosstalk relay");
+  SsPrint("/tell <server>:<name> <msg>  cross-server tell (reply works too)");
+  SsPrint("/ct @<server>:<name> <msg> . cross-server tell via Crosstalk");
+  SsPrint("Combat, movement, targeting:");
+  SsPrint("/melody (/mel) <gems...> .. bard twist: gem/item steps, optional delay");
+  SsPrint("/stopsong ................. stop current song (desync guard)");
+  SsPrint("/autofire (/af) [on|off] .. ranged auto-fire toggle");
+  SsPrint("/follow [zeal on|off|distance <n>]  auto-follow patches");
+  SsPrint("/autostand [spellbook] .... auto-stand on cast / spellbook open");
+  SsPrint("/drag, /sit ............... corpse drag / sit stand (native + Gusto handling)");
+  SsPrint("/autoaaswitch <low> <high>|off  AA exp share switch thresholds");
+  SsPrint("/targetprevious ........... target the previous target");
+  SsPrint("/assistbar, /raidbars ..... assist bar / raid bars [on|off|status...]");
+  SsPrint("/targetring ............... target ring options");
+  SsPrint("/buffpos <x> <y> .......... buff panel position");
+  SsPrint("/resetexp ................. reset exp/hour tracker");
+  SsPrint("Spells, gear, bags:");
+  SsPrint("/spelleffects (/spellfx) .. nosprites|list|bard <0-3>|classic|default|buff|heal <mode>|lookup <name>|override ...");
+  SsPrint("/spellset (/ss) ........... save|load|delete <name>|list|test");
+  SsPrint("/showhelm (/helm) [on|off]  show/hide helm");
+  SsPrint("/locktogglebagslot <0-8> .. lock toggle-containers to a bag slot (0 = off)");
+  SsPrint("/bandolier (/band,/bd) .... save|load|delete <name>|list|bag <1-8>");
+  SsPrint("/singleclick [bag #] ...... Shift/Ctrl single-click move to give/trade/craft windows");
+  SsPrint("/sortgroup (/sg) [n1 n2] .. sort group alpha, or swap members n1/n2");
+  SsPrint("/tooltipall ............... (see Chat) all-container tooltips");
+  SsPrint("Raid:");
+  SsPrint("/raidmove (/rm) [group] ... move current target to raid group");
+  SsPrint("/raidmoves <name> <group|lead> [...] | stop   queued raid moves 1/s");
+  SsPrint("/raidpromote (/rp) ........ promote current target to raid leader");
+  SsPrint("Loot:");
+  SsPrint("/lootall [count] .......... loot all (or up to count) from target corpse");
+  SsPrint("/linkall, /lootlast, /lootctrl  loot link/last-item/ctrl-right-click options");
+  SsPrint("/hidecorpse (/hc) ......... hide looted corpses");
+  SsPrint("/protect .................. protected-items list/value options");
+  SsPrint("Files and export:");
+  SsPrint("/outputfile (/output,/out)  inventory|spellbook|quarmy|popflags|raidlist [filename]");
+  SsPrint("/outputfile format <0|1> .. export format (0 classic labels, 1 new labels)");
+  SsPrint("/outputfile hidepopflags|popflagsoncamp  toggles");
+  SsPrint("#export (/export) ......... full Quarm->Vanguard export: [account] upload, [local [name]] file only");
+  SsPrint("Misc:");
+  SsPrint("/loc [noprint] ............ your location (noprint logs it only)");
+  SsPrint("/log [on|off|<text>] ...... toggle file log or write text to it");
+  SsPrint("/shownames [raid] <off|1-7>  name display level; raid = separate raid level");
+  SsPrint("/map, /minimap, /camera, /fcd  map/camera/float-damage toggles");
+  SsPrint("/triggers ................. chat trigger lines options");
+  SsPrint("/tag, /pipe ............... shared tags / named-pipe data (see /gusto pipes status)");
+  SsPrint("/pipedelay|pipeverbose|pipespells|pipeconsider  pipe options");
+  SsPrint("Keybinds: Options > Keyboard — Zeal binds live there too: Toggle all containers,");
+  SsPrint("  SlowMoveRight/Left, cycle targets, pet commands, AutoFire, map/nameplate toggles,");
+  SsPrint("  Buy/Sell stack, tell-window closes, loot target, assist, range attack, auto-inventory.");
+}
+
 void HfsTick() {
   static void* lastSelf = nullptr;
   void* self = SsSelfEnt();
@@ -19801,6 +19886,12 @@ bool HandleHudCommand(std::string_view text, std::string &reply) {
       return toks.size()>skip?std::vector<std::string>(toks.begin()+std::ptrdiff_t(skip),toks.end())
                              :std::vector<std::string>{};
     };
+    if(cmd=="/help"){
+      const auto hargs=rest(1);
+      if(!hargs.empty()&&hud::LowerAscii(hargs[0])=="gusto"){ HudPrintCommandHelp(); return true; }
+      return false; // native /help otherwise
+    }
+    if(root&&sub=="help"){ HudPrintCommandHelp(); return true; }
     if(cmd=="/autoaaswitch"||(root&&sub=="autoaaswitch")){
       Guard guard;
       const auto args=cmd=="/autoaaswitch"?rest(1):rest(2);
