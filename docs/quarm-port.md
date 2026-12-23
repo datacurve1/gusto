@@ -115,8 +115,10 @@ AutoInventory; 211/212/229/237-241 registered as no-op stubs like
 Zeal's), physics rate limits (`physics.cpp`: ProcessPhysics capped at
 60fps for self with frametime fixup at 0x7D01DC, per-spawn
 MovePlayer 60fps gate, levitation fall multiplier operand;
-`patches.cpp` was already fully ported in ZealApplyClientPatches).
-Rendering
+`patches.cpp` was already fully ported in ZealApplyClientPatches),
+page-10 binds (`page10_binds.cpp`: hotbar page-10 press via temporary
+page swap around ExecuteCmd, social page-10 lines from the char ini
+with /pause delays). Rendering
 layers:
 Gusto Chat/menu draw in the BeginScene world pass clipped (CPU
 triangle clip) by visible native window rects so native windows

@@ -177,6 +177,8 @@ int __fastcall PhysMovePlayerHook(void*, int, void*); // Zeal physics MovePlayer
 extern void(__cdecl* originalProcessPhysics)(void*, int, int);
 extern int(__fastcall* originalMovePlayer)(void*, int, void*);
 void PhysInstall(); void PhysTick();
+void P10Tick(); // Zeal page10_binds social queue tick
+void P10PressHotbutton(int slot); void P10ExecuteSocial(int button);
 void __fastcall IdSetItemHook(void*, int, void*, bool);
 void __fastcall IdSetSpellHook(void*, int, int, bool, int);
 void __cdecl IdInspectItemHook(void*);
@@ -6616,6 +6618,7 @@ int __cdecl ProcessMouseAndGetKeyHook(){
   HfsTick(); // Zeal ui_hide_fake_slots delayed visibility check
   RdTick(); // Zeal raid.cpp queued raidmove sender
   PhysTick(); // Zeal physics.cpp move-timer reset on zone
+  P10Tick(); // Zeal page10_binds social queue
   return result;
 }
 using ProcMouseFn=void(__fastcall*)(void*,void*,int);
@@ -13161,6 +13164,10 @@ void SsInstallBindsRegistry() {
   SsBindsAdd(251, "RangeAttack", 2);
   SsBindsAdd(252, "AssistRefresh", 8);
   SsBindsAdd(255, "AutoInventory", 2 | 128);
+  for (int slot = 0; slot < 10; ++slot)
+    SsBindsAdd(131 + slot, ("HotbarPage10Slot" + std::to_string(slot + 1)).c_str(), 128); // Macros
+  for (int button = 0; button < 12; ++button)
+    SsBindsAdd(141 + button, ("SocialPage10Slot" + std::to_string(button + 1)).c_str(), 128); // Macros
   const std::uint32_t namesImm = static_cast<std::uint32_t>(reinterpret_cast<std::uintptr_t>(g_ssKeyMapNames));
   const std::uint32_t sectionImm = static_cast<std::uint32_t>(reinterpret_cast<std::uintptr_t>(g_ssKeyMapIniSection));
   ZealWriteGameBytes(0x52507a, reinterpret_cast<const BYTE*>(&namesImm), 4);
@@ -14633,7 +14640,7 @@ std::string BdIniPath() {
   std::string who = "unknown";
   if (void* ci = SsCharInfo()) {
     char buf[64] = {};
-    Read(ci, 0, buf);
+    Read(ci, 0x02, buf); // GAMECHARINFO::Name
     buf[63] = 0;
     who = buf;
   }
@@ -16089,6 +16096,8 @@ bool HudZealBind(unsigned cmd, int isdown) {
       break;
   }
   if (!isdown || ZealChatInputActive()) return true;
+  if (cmd >= 131 && cmd <= 140) { P10PressHotbutton((int)cmd - 131); return true; }
+  if (cmd >= 141 && cmd <= 152) { P10ExecuteSocial((int)cmd - 140); return true; }
   switch (cmd) {
     case 213: HudCycleNext(1); return true;
     case 214: HudCycleNext(0); return true;
@@ -16254,6 +16263,99 @@ void PhysTick() {
   if (self != lastSelf) { // Zeal clears timers on EnterZone/CharacterSelect
     lastSelf = self;
     std::fill(g_physMoveTimers.begin(), g_physMoveTimers.end(), 0);
+  }
+}
+
+
+// ---- Zeal page10_binds.cpp port (hotbar/social page-10 binds 131-152) ----
+std::deque<std::pair<std::string, ULONGLONG>> g_p10Queue;
+std::string P10HostTag() {
+  const auto a = VA(0x437481, 5); // GetUIIniFilename
+  if (!a) return {};
+  using Fn = const char*(__cdecl*)();
+  const char* file = reinterpret_cast<Fn>(a)();
+  if (!file || !file[0]) return {};
+  std::string s = file;
+  const std::string ext = ".ini";
+  if (s.size() <= ext.size() || s.compare(s.size() - ext.size(), ext.size(), ext) != 0) return {};
+  const auto us = s.rfind('_', s.size() - ext.size() - 1);
+  if (us == std::string::npos) return {};
+  return s.substr(us, s.size() - ext.size() - us);
+}
+std::string P10ParseSocialLine(std::string line, int& pauseTicks) {
+  pauseTicks = 0;
+  if (line.size() >= 6 && hud::LowerAscii(line.substr(0, 6)) == "/pause" &&
+      (line.size() == 6 || !std::isalpha((unsigned char)line[6]))) {
+    pauseTicks = std::clamp(std::atoi(line.c_str() + 6), 0, 600);
+    const auto comma = line.find(',');
+    line = (comma == std::string::npos) ? std::string() : line.substr(comma + 1);
+  }
+  const auto first = line.find_first_not_of(" \t");
+  if (first == std::string::npos) return {};
+  return line.substr(first);
+}
+void P10PressHotbutton(int slot) {
+  void* hb = ZealWindowPtr(0x63d628); // Windows->HotButton
+  if (!hb) return;
+  const int saved = HbGetPage();
+  const auto pageVa = VA(0x7f69f6, 4);
+  auto setPage = [&](int p) {
+    if (pageVa) {
+      SIZE_T w = 0;
+      WriteProcessMemory(GetCurrentProcess(), reinterpret_cast<void*>(pageVa), &p, 4, &w);
+    }
+  };
+  const auto execVa = VA(0x54050c, 5); // ExecuteCmd entry (our dispatch chain)
+  if (!execVa) return;
+  using Fn = void(__cdecl*)(unsigned int, int, int);
+  setPage(9); // page 10 (zero-based)
+  reinterpret_cast<Fn>(execVa)(31 + (unsigned)slot, 1, 0); // CMD_HOT1 + slot, key down
+  reinterpret_cast<Fn>(execVa)(31 + (unsigned)slot, 0, 0); // key up
+  setPage(saved);
+}
+void P10ExecuteSocial(int button) {
+  void* ci = SsCharInfo();
+  if (!ci) return;
+  char nameBuf[64] = {};
+  Read(ci, 0x02, nameBuf);
+  nameBuf[63] = 0;
+  if (!nameBuf[0]) return;
+  const std::string fileName = std::string(nameBuf) + P10HostTag() + ".ini";
+  const auto path = (SpellGameDirectory() / std::filesystem::path(fileName)).string();
+  g_p10Queue.clear();
+  ULONGLONG executeTime = GetTickCount64();
+  for (int line = 1; line <= 5; ++line) {
+    char key[32];
+    std::snprintf(key, sizeof(key), "Page10Button%dLine%d", button, line);
+    char buf[1024] = {};
+    GetPrivateProfileStringA("Socials", key, "", buf, sizeof(buf), path.c_str());
+    int pauseTicks = 0;
+    std::string command = P10ParseSocialLine(buf, pauseTicks);
+    if (!command.empty()) g_p10Queue.emplace_back(std::move(command), executeTime);
+    executeTime += (ULONGLONG)pauseTicks * 100; // /pause is in tenths of a second
+  }
+}
+void P10Tick() {
+  static void* lastSelf = nullptr;
+  void* self = SsSelfEnt();
+  if (self != lastSelf) {
+    lastSelf = self;
+    g_p10Queue.clear();
+  }
+  if (g_p10Queue.empty()) return;
+  if (!InGame() || !SsSelfEnt()) {
+    g_p10Queue.clear();
+    return;
+  }
+  const ULONGLONG now = GetTickCount64();
+  while (!g_p10Queue.empty() && g_p10Queue.front().second <= now) {
+    if (!InGame() || !SsSelfEnt()) {
+      g_p10Queue.clear();
+      return;
+    }
+    std::string command = std::move(g_p10Queue.front().first);
+    g_p10Queue.pop_front();
+    SubmitHudCommand(command.c_str());
   }
 }
 
