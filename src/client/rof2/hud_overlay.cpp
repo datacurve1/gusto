@@ -55,6 +55,8 @@ using MelodyStopCastFn = void(__fastcall*)(int,int,BYTE,unsigned short);
 inline MelodyStopCastFn originalStopCast = nullptr;
 void __fastcall MelodyStopCastHook(int,int,BYTE,unsigned short);
 void AdvCycleSkin(int dir);
+const std::vector<std::string>& AdvSkinFolders();
+std::string AdvActiveSkinName();
 
 void EnsureAdvSoundsLoaded(); // defined after AdvEndsWithSoundExt below
 void EnsureAdvEmoteNames(); // defined after AdvEndsWithSoundExt below
@@ -483,6 +485,7 @@ void Save() {
     section.push_back(L'\0');
   };
   putText(L"RaidClassPriority",hud::JoinClassIds(std::vector<int>(cfg.raidOptions.classPriority.begin(),cfg.raidOptions.classPriority.end())));
+  putText(L"AdvChatSkinFolder", cfg.advChatSkinMode >= 3 && cfg.advChatSkinMode - 3 < int(AdvSkinFolders().size()) ? AdvSkinFolders()[cfg.advChatSkinMode - 3] : std::string());
   putText(L"RaidClassFilter",hud::JoinClassFlags(cfg.raidOptions.classFilter));
   putText(L"RaidClassAlways",hud::JoinClassFlags(cfg.raidOptions.classAlways));
   putText(L"RaidClassNever",hud::JoinClassFlags(cfg.raidOptions.classNever));
@@ -675,6 +678,15 @@ void Load() {
     };
     loadXtText(L"CrosstalkRelay", cfg.crosstalkRelay);
     loadXtText(L"CrosstalkServer", cfg.crosstalkServer);
+    if (cfg.advChatSkinMode >= 3) {
+      std::string fname; loadXtText(L"AdvChatSkinFolder", fname);
+      const auto& fl = AdvSkinFolders();
+      int found = -1;
+      for (int i = 0; i < int(fl.size()); ++i)
+        if (hud::LowerAscii(fl[i]) == hud::LowerAscii(fname)) found = i;
+      cfg.advChatSkinMode = found >= 0 ? 3 + found : 0;
+      cfg.advChatCharcoal = cfg.advChatSkinMode == 2;
+    }
     if (cfg.crosstalkRelay.empty()) {
       // First run (or relay never configured): autoconnect to the default
       // relay. Save() then persists the filled-in relay, so turning
@@ -3618,7 +3630,7 @@ void DrawMenu(const D3DVIEWPORT8 &view) {
     row("Chat triggers",cfg.triggers,159);
     row("Auto-consent tells",cfg.autoConsent,176);
     row("Advanced chat window",cfg.advChat,300);
-    adjust(std::string("Chat window skin: ")+(cfg.advChatSkinMode==0?"Active skin":cfg.advChatSkinMode==1?"Default skin":"None (dark flat)"),284,285);
+    adjust(std::string("Chat window skin: ")+(cfg.advChatSkinMode==0?"Active skin":cfg.advChatSkinMode==1?"Default skin":cfg.advChatSkinMode==2?"None (dark flat)":AdvSkinFolders()[cfg.advChatSkinMode-3]),284,285);
     row("Gusto Chat filters native Main Chat",cfg.mainChatFiltersOff,229);
     row("Crosstalk relay chat (/ct)",cfg.crosstalk,230);
     row("Zeal native chat input",cfg.zealInput,273);
@@ -8715,8 +8727,9 @@ AdvBorderNames AdvParseBorder(const std::string& tpl) {
   return b;
 }
 void AdvCycleSkin(int dir) {
+  const int total = 3 + int(AdvSkinFolders().size());
   int m = cfg.advChatSkinMode + (dir > 0 ? 1 : -1);
-  m = ((m % 3) + 3) % 3;
+  m = ((m % total) + total) % total;
   cfg.advChatSkinMode = m;
   cfg.advChatCharcoal = m == 2;
   for (auto& kv : advUiTexCache) if (kv.second.tex) kv.second.tex->Release();
@@ -8726,6 +8739,42 @@ void AdvCycleSkin(int dir) {
   advUiReady = false;
   Save();
 }
+std::string AdvActiveSkinName() {
+  static std::string cached;
+  static bool done = false;
+  if (!done) {
+    done = true;
+    wchar_t buf[128]{};
+    const auto iniPath = SpellGameDirectory() / L"eqclient.ini";
+    if (GetPrivateProfileStringW(L"Defaults", L"UISkin", L"", buf, 128, iniPath.c_str()) && buf[0]) {
+      for (wchar_t c : buf) { if (!c) break; cached.push_back(c < 128 ? char(c) : ' '); }
+    }
+  }
+  return cached;
+}
+const std::vector<std::string>& AdvSkinFolders() {
+  static std::vector<std::string> folders;
+  static bool built = false;
+  if (!built) {
+    built = true;
+    const std::string activeLow = hud::LowerAscii(AdvActiveSkinName());
+    std::error_code ec;
+    const auto base = SpellGameDirectory() / L"uifiles";
+    for (const auto& e : std::filesystem::directory_iterator(base, ec)) {
+      if (ec) break;
+      if (!e.is_directory(ec)) continue;
+      const std::string nm = e.path().filename().string();
+      const std::string low = hud::LowerAscii(nm);
+      if (low == "default" || low == activeLow) continue; // covered by modes 1 and 0
+      bool hasTpl = std::filesystem::is_regular_file(e.path() / L"EQUI_Templates.xml", ec);
+      bool hasAnim = std::filesystem::is_regular_file(e.path() / L"EQUI_Animations.xml", ec);
+      if (hasTpl || hasAnim) folders.push_back(nm);
+    }
+    std::sort(folders.begin(), folders.end(),
+              [](const std::string& a, const std::string& b) { return hud::LowerAscii(a) < hud::LowerAscii(b); });
+  }
+  return folders;
+}
 void AdvLoadUiSkin() {
   if (advUiTried) return;
   advUiTried = true;
@@ -8733,13 +8782,11 @@ void AdvLoadUiSkin() {
   // Mode 1: stock default UI only. Mode 2: no skin (flat draw ignores pieces).
   advSkinFolder.clear();
   if (cfg.advChatSkinMode == 0) {
-    wchar_t buf[128]{};
-    const auto iniPath = SpellGameDirectory() / L"eqclient.ini";
-    if (GetPrivateProfileStringW(L"Defaults", L"UISkin", L"", buf, 128, iniPath.c_str()) && buf[0]) {
-      std::string v;
-      for (wchar_t c : buf) { if (!c) break; v.push_back(c < 128 ? char(c) : ' '); }
-      if (v != "default") advSkinFolder = v;
-    }
+    advSkinFolder = AdvActiveSkinName();
+    if (advSkinFolder == "default") advSkinFolder.clear();
+  } else if (cfg.advChatSkinMode >= 3) {
+    const auto& fl = AdvSkinFolders();
+    if (cfg.advChatSkinMode - 3 < int(fl.size())) advSkinFolder = fl[cfg.advChatSkinMode - 3];
   }
   const std::string tpl = AdvReadSkinFile(L"EQUI_Templates.xml");
   const std::string anim = AdvReadSkinFile(L"EQUI_Animations.xml");
