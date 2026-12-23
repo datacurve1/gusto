@@ -17001,7 +17001,8 @@ void OfSit() {
   void* self = SsSelfEnt();
   void* ci = SsCharInfo();
   if (!self || !ci) return;
-  if (MelodyTotalSpellAffects(ci, 31, 1) != 0) return; // SE_Mez
+  const short mez = MelodyTotalSpellAffects(ci, 31, 1);
+  if (mez != 0) return; // SE_Mez
   BYTE est = 0;
   Read(self, 0xb1, est);
   if (est == 0x66) return; // Stance::NotInControl
@@ -17144,6 +17145,24 @@ bool CfIsOtherPetSay(std::string_view line) {
 }
 bool CfShouldSuppressText(const char* text, int chatColor) {
   if (!text) return false;
+  { // Body-less lines (e.g. autofire fault strings blanked by the GameStr
+    // suppression hook) are dropped everywhere instead of flooding chat
+    // with empty lines. A lone [hh:mm:ss] timestamp prefix counts as empty.
+    std::string_view body(text);
+    if (!body.empty() && body[0] == '[') {
+      const auto close = body.find(']');
+      if (close != std::string_view::npos && close <= 12) {
+        bool ts = true;
+        for (std::size_t i = 1; i < close; ++i)
+          if (!std::isdigit((unsigned char)body[i]) && body[i] != ':') ts = false;
+        if (ts) body = body.substr(close + 1);
+      }
+    }
+    bool any = false;
+    for (char ch : body)
+      if (ch != ' ' && ch != '\t' && ch != '\r' && ch != '\n') { any = true; break; }
+    if (!any) return true;
+  }
   bool missedNotes = false, otherFizzles = false, otherPets = false;
   { Guard guard; missedNotes = cfg.suppressMissedNotes; otherFizzles = cfg.suppressOtherFizzles; otherPets = cfg.suppressOtherPets; }
   if (!missedNotes && !otherFizzles && !otherPets) return false;
