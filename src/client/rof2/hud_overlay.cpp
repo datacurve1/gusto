@@ -92,9 +92,6 @@ void __fastcall SsFinishMemorizingHook(int, int, int, int);
 void __fastcall SsFinishScribingHook(int, int, int, int);
 int __fastcall SsSpellGemRbuttonHook(void*, int, SsCXPoint, unsigned int);
 int __fastcall SsCastSpellWndNotificationHook(void*, int, void*, unsigned int, void*);
-extern bool g_chatDrawnThisFrame;
-extern void* g_hudDevice;
-void IdEnsureMainChatDrawHook();
 using IdSetItemFn = void(__fastcall*)(void*, int, void*, bool);
 using IdSetSpellFn = void(__fastcall*)(void*, int, int, bool, int);
 using IdInspectFn = void(__cdecl*)(void*);
@@ -8077,11 +8074,11 @@ void DrawHudWorldBars(IDirect3DDevice8* device,DWORD saved=0){
 // passes; tag 3D models draw in the world pass with this saved token.
 void DrawHudWorldBars(IDirect3DDevice8* device);
 void DrawHudOverlay(IDirect3DDevice8 *device, void *render);
+void DrawAdvChatWindow(const D3DVIEWPORT8& view); // fwd for world-pass chat layer
 void DrawHudQuarmWorldPass(IDirect3DDevice8* device) {
   // Inside the game's scene (from the BeginScene hook): depth-tested
   // world elements draw against the scene depth buffer.
   if (!device || !InGame()) return;
-  g_hudDevice = device;
   DWORD saved = CaptureDeviceStateBlock(device);
   if (!saved) return;
   D3DVIEWPORT8 view{};
@@ -8102,6 +8099,15 @@ void DrawHudQuarmWorldPass(IDirect3DDevice8* device) {
   }
   DrawHudWorldBars(device,saved);
   DrawChatBubbles(device, view);
+  { // Gusto Chat + menu at the native-window layer: drawn inside the game's
+    // scene before its UI pass, so native windows (spellbook, inventory,
+    // tooltips, options) occlude them just like Main Chat. Owns the
+    // per-frame buttons reset.
+    canvas.Depth(false);
+    buttons.clear();
+    if (cfg.advChat) DrawAdvChatWindow(view);
+    if (menu) DrawMenu(view);
+  }
   canvas.Flush();
   device->ApplyStateBlock(saved);
 
@@ -8110,9 +8116,7 @@ void DrawHudQuarmOverlayPass(IDirect3DDevice8* device) {
   // After the game's EndScene (from the EndScene hook): own Begin/End
   // bracketing. The closing EndScene re-enters the hook, whose guard
   // passes it straight to the original.
-  g_hudDevice = device;
-  if (!device || !InGame()) { g_chatDrawnThisFrame = false; return; }
-  IdEnsureMainChatDrawHook();
+  if (!device || !InGame()) return;
   if (FAILED(device->BeginScene())) return;
   DWORD saved = CaptureDeviceStateBlock(device);
   if (!saved) { device->EndScene(); return; }
@@ -10876,18 +10880,8 @@ void DrawHudOverlay(IDirect3DDevice8 *device, void *render) {
   if (FAILED(device->GetViewport(&viewport)))
     return;
   canvas.Begin();
-  {
-    // Gusto Chat + menu normally draw from the native Main Chat window's Draw
-    // (same z-layer as Main Chat). If that didn't happen this frame (Main Chat
-    // hidden/closed), draw them here as fallback and own the buttons reset.
-    const bool chatDrew = g_chatDrawnThisFrame;
-    g_chatDrawnThisFrame = false;
-    if (!chatDrew) {
-      buttons.clear();
-      if (cfg.advChat) DrawAdvChatWindow(viewport);
-      if (menu) DrawMenu(viewport);
-    }
-  }
+  // Gusto Chat + menu draw in the world pass (native-window layer); overlay
+  // buttons append after them (buttons reset lives in the world pass).
   DrawOverheadBars(render,viewport,player,2);
   if (fullMap || mapGesture.preview)
     DrawFullMap(player, viewport);
@@ -10903,7 +10897,7 @@ void DrawHudOverlay(IDirect3DDevice8 *device, void *render) {
   if (cfg.minimap)
     DrawMinimap(player, viewport);
   DrawExpBar(viewport);
-  // Gusto Chat + menu drawn above (main-chat layer hook / fallback).
+  // (Gusto Chat + menu drawn in the world pass.)
   // Desktop cursor forward over Gusto elements (menu/fullmap/owned points):
   // re-assert the OS arrow each frame (EQ/DXVK hide it in fullscreen) and hide
   // EQ's own sprite while we do, avoiding a double cursor. Bare expanded map
@@ -15044,56 +15038,6 @@ void MoTick() {
 }
 void MoOnZone() { IdDestroyWindows(); }
 
-
-// ---- Gusto Chat/menu at the native Main Chat rendering layer ----
-// The Main Chat window's Draw runs inside the game's UI pass; drawing the
-// Gusto chat layer there puts it at exactly Main Chat's z-order (under
-// windows opened later, over the world). If Main Chat is hidden/closed and
-// never draws, DrawHudOverlay falls back to drawing the layer itself.
-void* g_mainChatDrawOrig = nullptr;
-void* g_hudDevice = nullptr;
-bool g_chatDrawnThisFrame = false;
-bool g_mainChatHookInstalled = false;
-void* IdMainChatWindow() {
-  void* mgr = ZealWindowPtr(0x63d5d0); // CChatManager
-  return mgr ? SsReadPtrAt(mgr, 0) : nullptr; // ChatWindows[0] = Main Chat
-}
-void __fastcall IdMainChatDrawHook(void* wnd, int unused) {
-  (void)unused;
-  if (wnd && wnd == IdMainChatWindow() && g_hudDevice && InGame()) {
-    auto* dev = static_cast<IDirect3DDevice8*>(g_hudDevice);
-    DWORD saved = CaptureDeviceStateBlock(dev);
-    if (saved) {
-      D3DVIEWPORT8 view{};
-      if (SUCCEEDED(dev->GetViewport(&view)) && canvas.Init(dev)) {
-        hudViewW = float(view.Width);
-        hudViewH = float(view.Height);
-        canvas.circleSegments = Tuning().circleSegments;
-        canvas.Begin();
-        buttons.clear();
-        if (cfg.advChat) DrawAdvChatWindow(view);
-        if (menu) DrawMenu(view);
-        canvas.Flush();
-        g_chatDrawnThisFrame = true;
-      }
-      dev->ApplyStateBlock(saved);
-    }
-  }
-  if (g_mainChatDrawOrig) reinterpret_cast<void(__thiscall*)(void*)>(g_mainChatDrawOrig)(wnd);
-}
-void IdEnsureMainChatDrawHook() {
-  if (g_mainChatHookInstalled) return;
-  void* mc = IdMainChatWindow();
-  if (!mc) return;
-  void* vtbl = SsReadPtrAt(mc, 0);
-  if (!vtbl) return;
-  void* cur = SsReadPtrAt(vtbl, 0xc); // BaseVTable::Draw
-  if (!cur) return;
-  if (cur == reinterpret_cast<void*>(&IdMainChatDrawHook)) { g_mainChatHookInstalled = true; return; }
-  g_mainChatDrawOrig = cur;
-  SsWriteVTableSlot(vtbl, 0xc, reinterpret_cast<void*>(&IdMainChatDrawHook));
-  if (SsReadPtrAt(vtbl, 0xc) == reinterpret_cast<void*>(&IdMainChatDrawHook)) g_mainChatHookInstalled = true;
-}
 
 bool HandleHudCommand(std::string_view text, std::string &reply) {
   { // Arm the invalid-command filter for tell-shaped submissions (xtell or native tell errors).
