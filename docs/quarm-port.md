@@ -55,7 +55,18 @@ envelope retained), native buff-window timers/recast tooltips and
 buff click-through (`ui_buff.cpp`), melody (`melody.cpp`), and the
 helm manager (`helm_manager.cpp`: `/showhelm` toggle, WearChange
 packet gating/canonicalization, Velious racial helm materials,
-`/showhelm` zone sync).
+`/showhelm` zone sync), spellsets (`spellsets.cpp`: `/spellset`
+save/load/delete/list against per-character `<Name>_spellsets.ini`
+(Zeal-file compatible), delayed memorize queue via FinishMemorizing/
+FinishScribing detours, native context-menu spell picker on empty-gem
+right-click and spellset menu on spellbook-button right-click with
+the ContextMenuManager null-check patch; Save/Delete prompts use the
+Gusto adv input instead of Zeal's InputDialog window), the Zeal bind
+registry (`binds.cpp` operand patches + InitKeyboardAssignments
+detour) registering Toggle-all-containers (cmd 215, `utils.cpp` with
+`/locktogglebagslot`) and SlowMoveRight/Left (cmds 223/224,
+`player_movement.cpp` slow-turn clamps consumed in the movement-bind
+handler).
 
 Not yet Zeal-aligned (backlog, in rough priority order):
 
