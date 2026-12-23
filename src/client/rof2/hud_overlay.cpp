@@ -9146,6 +9146,7 @@ void DrawAdvChatWindow(const D3DVIEWPORT8& view) {
   const float outW = std::max(40.f, w - float(advOutLeft) - float(advOutRight) - 4);
   const float outBottom = inputY - 6 * s;
   const float outH = std::max(20.f, outBottom - outY);
+  if (advUiReady && !cfg.advChatCharcoal) canvas.Rect(outX, outY, outW, outH, applyOp(0xff000000u)); // native STML interior is smooth black
   if (advUiReady && !cfg.advChatCharcoal) AdvDrawBorder(advBorderInner, outX, outY, outW, outH, applyOp(0xffffffffu));
   else {
     canvas.Rect(outX, outY, outW, 1, applyOp(0xff3d4a59u));
@@ -9443,6 +9444,7 @@ void DrawAdvChatWindow(const D3DVIEWPORT8& view) {
   advInputRect = {inX, inputY, inW, inH, 0};
   // Input box fill stays transparent like CW_ChatInput (Style_Transparent).
   // Input fill transparent (CW_ChatInput Style_Transparent).
+  if (advUiReady && !cfg.advChatCharcoal) canvas.Rect(inX, inputY, inW, inH, applyOp(0xff000000u));
   if (advUiReady && !cfg.advChatCharcoal) AdvDrawBorder(advBorderInner, inX, inputY, inW, inH, applyOp(0xffffffffu));
   else {
     canvas.Rect(inX, inputY, inW, 1, applyOp(0xff3d4a59u));
