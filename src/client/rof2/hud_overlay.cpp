@@ -112,6 +112,7 @@ extern std::vector<void*> g_idPoolWindows;
 extern void* g_idMouseoverWindow;
 BYTE IdByteAt(const void* p, std::size_t off); // fwd: defined with item-display block
 int IdIntAt(const void* p, std::size_t off);
+void IdInstallCrashFilter();
 void MoTick();
 void MoOnZone();
 void MoSetMouseoverEnabled(bool);
@@ -8037,6 +8038,7 @@ bool InstallHudHooks(HMODULE module, const ValidatedClient &validation) {
     installRuntime(0x4a1735,9,reinterpret_cast<void*>(&HelmSwapHeadHook),reinterpret_cast<void**>(&originalSwapHead)); // Zeal helm SwapHead
     installRuntime(0x5074fa,9,reinterpret_cast<void*>(&HelmIllusionHook),reinterpret_cast<void**>(&originalEntityChangeForm)); // Zeal helm EntityChangeForm
     installRuntime(0x4a2a7a,6,reinterpret_cast<void*>(&HelmWearChangeHook),reinterpret_cast<void**>(&originalWearChangeArmor)); // Zeal helm WearChangeArmor
+    IdInstallCrashFilter();
     SsInstallBindsRegistry(); // Zeal binds.cpp keymap registry (cmds 215/223/224)
     SsApplyCtxMenuManagerPatch(); // Zeal spellsets context-menu manager null-check patch
     installRuntime(0x42a9d7,6,reinterpret_cast<void*>(&SsInitKeyboardAssignmentsHook),reinterpret_cast<void**>(&originalInitKeyboardAssignments)); // Zeal binds InitKeyboardAssignments
@@ -15413,6 +15415,59 @@ void CsOverlayCharSelect(IDirect3DDevice8* device) {
   device->EndScene();
 }
 
+
+// ---- Crash filter: log fault module+RVA and a stack walk to gusto-telllog.txt ----
+LONG WINAPI IdCrashFilter(EXCEPTION_POINTERS* ep) {
+  struct FrameInfo { void* addr; wchar_t mod[MAX_PATH]; DWORD rva; };
+  auto describe = [&](void* addr, FrameInfo& fi) {
+    fi.addr = addr; fi.mod[0] = 0; fi.rva = 0;
+    if (!addr) return;
+    HMODULE m = nullptr;
+    if (GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                           reinterpret_cast<LPCWSTR>(addr), &m) && m) {
+      GetModuleFileNameW(m, fi.mod, MAX_PATH);
+      fi.rva = (DWORD)((std::uintptr_t)addr - (std::uintptr_t)m);
+    }
+  };
+  auto* rec = ep && ep->ExceptionRecord ? ep->ExceptionRecord : nullptr;
+  if (!rec || rec->ExceptionCode != 0xC0000005) return EXCEPTION_CONTINUE_SEARCH;
+  void* faultAddr = rec->ExceptionAddress;
+  FrameInfo ff{};
+  describe(faultAddr, ff);
+  CONTEXT* ctx = ep->ContextRecord;
+  char head[384];
+  std::snprintf(head, sizeof(head), "CRASHFILTER code=0x%08x fault=%p mod=%ls rva=0x%x eip=%08x esp=%08x ebp=%08x",
+                (unsigned)rec->ExceptionCode, faultAddr, ff.mod, (unsigned)ff.rva,
+                ctx ? (unsigned)ctx->Eip : 0, ctx ? (unsigned)ctx->Esp : 0, ctx ? (unsigned)ctx->Ebp : 0);
+  {
+    std::ofstream dlog(SpellGameDirectory() / L"gusto-telllog.txt", std::ios::app);
+    if (dlog) dlog << head << "\n";
+  }
+  // Walk the frame-pointer chain from the fault context (safe reads only).
+  void* ebp = ctx ? reinterpret_cast<void*>(ctx->Ebp) : nullptr;
+  for (int i = 0; i < 16 && ebp; ++i) {
+    void* prev = nullptr;
+    void* ret = nullptr;
+    SIZE_T got = 0;
+    if (!ReadProcessMemory(GetCurrentProcess(), ebp, &prev, sizeof(void*), &got) || got != sizeof(void*)) break;
+    if (!ReadProcessMemory(GetCurrentProcess(), static_cast<BYTE*>(ebp) + sizeof(void*), &ret, sizeof(void*), &got) || got != sizeof(void*)) break;
+    FrameInfo fi{};
+    describe(ret, fi);
+    char line[384];
+    std::snprintf(line, sizeof(line), "  #%d ret=%p %ls+0x%x", i, ret, fi.mod, (unsigned)fi.rva);
+    std::ofstream dlog(SpellGameDirectory() / L"gusto-telllog.txt", std::ios::app);
+    if (dlog) dlog << line << "\n";
+    if (prev == ebp) break;
+    ebp = prev;
+  }
+  return EXCEPTION_CONTINUE_SEARCH;
+}
+void IdInstallCrashFilter() {
+  static bool done = false;
+  if (done) return;
+  done = true;
+  AddVectoredExceptionHandler(1, IdCrashFilter); // fires before the game SEH handler
+}
 
 bool HandleHudCommand(std::string_view text, std::string &reply) {
   { // Arm the invalid-command filter for tell-shaped submissions (xtell or native tell errors).
