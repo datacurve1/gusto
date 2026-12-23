@@ -147,6 +147,13 @@ void __fastcall GrpSetClassColorHook(void*, int, int, DWORD); // Zeal ui_group C
 extern void(__fastcall* originalRaidSetClassColor)(void*, int, int, DWORD);
 void GrpTick(); // Zeal ui_group InitUI defaults cache
 void GrpHandleColors(bool logError);
+void BkTick(); // Zeal ui_bank money display polling
+void HbTick(); // Zeal ui_hotbutton render tick
+void __fastcall HbDoHotButtonHook(void*, int, int, int);
+void __fastcall HbSetCheckHook(void*, int, int);
+extern void(__fastcall* originalDoHotButton)(void*, int, int, int);
+extern void(__fastcall* originalSetCheck)(void*, int, int);
+bool HbHandleTimerCommand(const std::vector<std::string>& args);
 void __fastcall IdSetItemHook(void*, int, void*, bool);
 void __fastcall IdSetSpellHook(void*, int, int, bool, int);
 void __cdecl IdInspectItemHook(void*);
@@ -6571,6 +6578,8 @@ int __cdecl ProcessMouseAndGetKeyHook(){
   BdTick(); // Zeal bandolier.cpp swap-step tick
   GvTick(); // Zeal npc_give.cpp tick
   GrpTick(); // Zeal ui_group InitUI defaults cache (zone change)
+  BkTick(); // Zeal ui_bank money display fix
+  HbTick(); // Zeal ui_hotbutton /timer render
   return result;
 }
 using ProcMouseFn=void(__fastcall*)(void*,void*,int);
@@ -7026,7 +7035,7 @@ std::vector<std::string> ZealCommandMatches(const std::string& prefix){
       if(!name.empty()&&ZealStartsWithCi(name,prefix)&&(localized.empty()||name!=localized))result.push_back(name);
     }
   }
-  static const char* kGustoCommands[]={"/gusto","/assistbar","/raidbars","/targetring","/timestamp","/triggers","/abbreviatedchat","/classchatcolors","/ct","/tag","/pipe","/pipedelay","/pipeverbose","/pipespells","/pipeconsider","/camera","/map","/minimap","/fcd","/drag","/sit","/autoaaswitch","/buffpos","/helptarget","/resetexp","/targetprevious","/tellconsent","/replyconsent","/consentclerics","/consentmonks","/consentrogues","/melody","/mel","/stopsong","/ctjoin","/spelleffects","/spellfx","/autofire","/af","/bandolier","/band","/bd","/singleclick","/sortgroup","/sg"};
+  static const char* kGustoCommands[]={"/gusto","/assistbar","/raidbars","/targetring","/timestamp","/triggers","/abbreviatedchat","/classchatcolors","/ct","/tag","/pipe","/pipedelay","/pipeverbose","/pipespells","/pipeconsider","/camera","/map","/minimap","/fcd","/drag","/sit","/autoaaswitch","/buffpos","/helptarget","/resetexp","/targetprevious","/tellconsent","/replyconsent","/consentclerics","/consentmonks","/consentrogues","/melody","/mel","/stopsong","/ctjoin","/spelleffects","/spellfx","/autofire","/af","/bandolier","/band","/bd","/singleclick","/sortgroup","/sg","/timer"};
   for(const char* c:kGustoCommands)
     if(ZealStartsWithCi(c,prefix)&&std::find(result.begin(),result.end(),c)==result.end())result.push_back(c);
   return result;
@@ -8127,6 +8136,8 @@ bool InstallHudHooks(HMODULE module, const ValidatedClient &validation) {
     installRuntime(0x422b1c,16,reinterpret_cast<void*>(&GvMoveItemHook),reinterpret_cast<void**>(&originalInvSlotMoveItem)); // Zeal npc_give CInvSlotMgrMoveItem (len16)
     installRuntime(0x422804,12,reinterpret_cast<void*>(&EqRButtonUpHook),reinterpret_cast<void**>(&originalInvSlotRButtonUp)); // Zeal equip_item CInvSlot_HandleRButtonUp (len12 excludes rel32 jne)
     installRuntime(0x431af5,7,reinterpret_cast<void*>(&GrpSetClassColorHook),reinterpret_cast<void**>(&originalRaidSetClassColor)); // Zeal ui_group CRaidWnd_SetClassColor (len7 excludes rel8 je)
+    installRuntime(0x4209bd,13,reinterpret_cast<void*>(&HbDoHotButtonHook),reinterpret_cast<void**>(&originalDoHotButton)); // Zeal ui_hotbutton DoHotButton (len13 excludes rel8 je)
+    installRuntime(0x595790,12,reinterpret_cast<void*>(&HbSetCheckHook),reinterpret_cast<void**>(&originalSetCheck)); // Zeal ui_hotbutton SetCheck (len12 excludes rel8 je)
     installRuntime(0x53d026,9,reinterpret_cast<void*>(&GetZoneInfoHook),reinterpret_cast<void**>(&originalGetZoneInfo));
     installRuntime(0x528e16,9,reinterpret_cast<void*>(&ProcessDeathHook),reinterpret_cast<void**>(&originalProcessDeath));
     installRuntime(0x4c0dab,9,reinterpret_cast<void*>(&CanIBreatheHook),reinterpret_cast<void**>(&originalCanIBreathe));
@@ -15289,6 +15300,184 @@ bool GrpHandleCommand(const std::vector<std::string>& args) {
   return true;
 }
 
+// ---- Zeal ui_bank.cpp port (bank window money display fix) ----
+// Zeal hooks the ChangeButton's LButtonDown via a custom vtable clone;
+// Gusto instead polls the money tuple while the bank is visible and
+// reapplies the same label updates when it changes (same end result).
+void BkSetMoney(void* wnd, int which, int amount) {
+  if (!wnd) return;
+  const auto a = VA(0x404aec, 5);
+  if (!a) return;
+  using Fn = void(__thiscall*)(void*, int, int);
+  reinterpret_cast<Fn>(a)(wnd, which, amount);
+}
+void BkSetInvMoney(void* wnd, int which, int amount) {
+  if (!wnd) return;
+  const auto a = VA(0x421876, 5);
+  if (!a) return;
+  using Fn = void(__thiscall*)(void*, int, int);
+  reinterpret_cast<Fn>(a)(wnd, which, amount);
+}
+void BkChange() {
+  void* bank = ZealWindowPtr(0x63d654); // Windows->Bank
+  void* ci = SsCharInfo();
+  if (!bank || !ci || !IdByteAt(bank, 0x50)) return;
+  const int bankGold = (int)IdDwordAt(ci, 0xb7c);
+  const int bankSilver = (int)IdDwordAt(ci, 0xb80);
+  const int bankCopper = (int)IdDwordAt(ci, 0xb84);
+  if (bankGold > 0) {
+    BkSetMoney(bank, 1, bankGold);
+    BkSetMoney(bank, 2, -1);
+  }
+  if (bankSilver > 0) {
+    BkSetMoney(bank, 2, bankSilver);
+    BkSetMoney(bank, 3, -1);
+  }
+  if (bankCopper > 0) {
+    BkSetMoney(bank, 3, bankCopper);
+    BkSetMoney(bank, 0, -1);
+    BkSetMoney(bank, 1, -1);
+    BkSetMoney(bank, 2, -1);
+    BkSetMoney(bank, 3, -1);
+  }
+  void* inv = ZealWindowPtr(0x63d650); // Windows->Inventory
+  const int gold = (int)IdDwordAt(ci, 0xb6c);
+  const int silver = (int)IdDwordAt(ci, 0xb70);
+  const int copper = (int)IdDwordAt(ci, 0xb74);
+  if (gold > 0) {
+    BkSetInvMoney(inv, 1, gold);
+    BkSetInvMoney(inv, 2, -1);
+  }
+  if (silver > 0) {
+    BkSetInvMoney(inv, 2, silver);
+    BkSetInvMoney(inv, 3, -1);
+  }
+  if (copper > 0) {
+    BkSetInvMoney(inv, 3, copper);
+    BkSetInvMoney(inv, 0, -1);
+    BkSetInvMoney(inv, 1, -1);
+    BkSetInvMoney(inv, 2, -1);
+    BkSetInvMoney(inv, 3, -1);
+  }
+}
+void BkTick() {
+  static bool valid = false;
+  static DWORD last[6] = {};
+  void* bank = ZealWindowPtr(0x63d654);
+  void* ci = SsCharInfo();
+  if (!bank || !ci || !IdByteAt(bank, 0x50)) {
+    valid = false;
+    return;
+  }
+  const DWORD cur[6] = {IdDwordAt(ci, 0xb7c), IdDwordAt(ci, 0xb80), IdDwordAt(ci, 0xb84),
+                        IdDwordAt(ci, 0xb6c), IdDwordAt(ci, 0xb70), IdDwordAt(ci, 0xb74)};
+  bool changed = !valid;
+  for (int i = 0; i < 6; ++i) changed = changed || cur[i] != last[i];
+  if (!changed) return;
+  for (int i = 0; i < 6; ++i) last[i] = cur[i];
+  valid = true;
+  BkChange();
+}
+
+// ---- Zeal ui_hotbutton.cpp port (/timer visual press hold) ----
+// Detours: DoHotButton 0x4209BD (len-13 steal), SetCheck 0x595790 (len-12).
+void(__fastcall* originalDoHotButton)(void*, int, int, int) = nullptr;
+void(__fastcall* originalSetCheck)(void*, int, int) = nullptr;
+struct HbState {
+  void* wnd = nullptr;
+  ULONGLONG start = 0;
+  int duration = 0;
+  bool active() const { return GetTickCount64() < start + (ULONGLONG)duration; }
+  void set(int ms) {
+    duration = ms;
+    start = GetTickCount64();
+  }
+  void tick() {
+    if (!wnd) return;
+    const BYTE v = active() ? 1 : 0; // CXWnd::Checked (+0x108)
+    SsWriteMemAt(static_cast<BYTE*>(wnd) + 0x108, &v, 1);
+  }
+};
+std::map<int, void*> g_hbButtons;
+std::map<int, std::map<int, HbState>> g_hbStates;
+int g_hbLastButton = 0;
+int g_hbLastPage = 0;
+bool g_hbInitialized = false;
+int HbGetPage() {
+  int p = 0;
+  const auto a = VA(0x7f69f6, 4);
+  if (a) Read(reinterpret_cast<void*>(a), 0, p);
+  return p;
+}
+void HbEnsureInit() {
+  if (g_hbInitialized) return;
+  void* hb = ZealWindowPtr(0x63d628); // Windows->HotButton
+  if (!hb) return;
+  g_hbButtons.clear();
+  g_hbStates.clear();
+  for (int i = 0; i < 10; ++i) {
+    void* btn = SsGetChildItem(hb, "HB_Button" + std::to_string(i + 1));
+    if (btn) g_hbButtons[i] = btn;
+  }
+  for (int page = 0; page < 10; ++page)
+    for (int slot = 0; slot < 10; ++slot) {
+      HbState st;
+      const auto it = g_hbButtons.find(slot);
+      if (it != g_hbButtons.end()) st.wnd = it->second;
+      g_hbStates[page][slot] = st;
+    }
+  g_hbInitialized = true;
+}
+bool HbIsBtnActive(void* btn) {
+  const int page = HbGetPage();
+  const auto pit = g_hbStates.find(page);
+  if (pit == g_hbStates.end()) return false;
+  for (const auto& kv : pit->second)
+    if (kv.second.wnd == btn) return kv.second.active();
+  return false;
+}
+void __fastcall HbDoHotButtonHook(void* wnd, int unused, int p1, int p2) {
+  g_hbLastButton = p1;
+  g_hbLastPage = HbGetPage();
+  if (originalDoHotButton) originalDoHotButton(wnd, unused, p1, p2);
+}
+void __fastcall HbSetCheckHook(void* wnd, int unused, int checked) {
+  if (HbIsBtnActive(wnd)) return;
+  if (originalSetCheck) originalSetCheck(wnd, unused, checked);
+}
+void HbTick() {
+  static void* lastSelf = nullptr;
+  void* self = SsSelfEnt();
+  if (self != lastSelf) { // Zeal CleanUI on zone
+    lastSelf = self;
+    g_hbButtons.clear();
+    g_hbStates.clear();
+    g_hbInitialized = false;
+    g_hbLastButton = 0;
+    g_hbLastPage = 0;
+  }
+  if (!InGame()) return;
+  HbEnsureInit();
+  if (g_hbStates.empty()) return;
+  const auto pit = g_hbStates.find(HbGetPage());
+  if (pit == g_hbStates.end()) return;
+  for (auto& kv : pit->second)
+    if (kv.second.active()) kv.second.tick();
+}
+bool HbHandleTimerCommand(const std::vector<std::string>& args) {
+  // args = tokens after /timer; duration in deciseconds (10 = 1 second)
+  if (!args.empty()) {
+    int dur = 10;
+    ParseIntArg(args[0], dur);
+    HbEnsureInit();
+    g_hbStates[g_hbLastPage][g_hbLastButton].set(dur * 100);
+  } else {
+    InjectLocalChatLine("an argument is required for duration", 273);
+  }
+  return true;
+}
+
+
 
 
 
@@ -17395,6 +17584,10 @@ bool HandleHudCommand(std::string_view text, std::string &reply) {
       auto args=rest(cmd=="/spelleffects"||cmd=="/spellfx"?1:2);
       for(auto& a:args)a=hud::LowerAscii(a);
       SeHandleCommand(args);
+      return true;
+    }
+    if(cmd=="/timer"){
+      HbHandleTimerCommand(rest(1));
       return true;
     }
     if(cmd=="/sortgroup"||cmd=="/sg"||(root&&(sub=="sortgroup"||sub=="sg"))){

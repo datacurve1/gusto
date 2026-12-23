@@ -90,7 +90,11 @@ RightClickToEquip bag-swap with Shift/Ctrl destination selection,
 ClickFromInventory + UseAltForClicky via the melody clicky path).
 group window (`ui_group.cpp`: `/sortgroup`/`/sg` alpha sort + member
 swap, optional raid-class gauge colors via GroupUpdate/PlayerProfile/
-ZoneSpawns packets and the CRaidWnd_SetClassColor detour). Rendering
+ZoneSpawns packets and the CRaidWnd_SetClassColor detour), bank money
+labels (`ui_bank.cpp` change logic polled on money-tuple change while
+the bank is visible), hotbutton `/timer` (`ui_hotbutton.cpp`:
+DoHotButton/SetCheck detours hold a button visually pressed for a
+decisecond duration). Rendering
 layers:
 Gusto Chat/menu draw in the BeginScene world pass clipped (CPU
 triangle clip) by visible native window rects so native windows
