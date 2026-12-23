@@ -348,7 +348,6 @@ std::vector<BuffTimerInfo> localBuffs;
 bool expResetPending = false;
 std::string pendingConsentName;
 std::string lastChatDiag="not tried";
-std::string lastBubbleDiag="not tried";
 int lastSayChatColor = 0;
 std::string lastRingDiag="not tried";
 // Commands queued from the command hook and flushed at frame time:
@@ -2285,7 +2284,6 @@ LRESULT CALLBACK HudWndProc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp) {
           const std::string snd = (SpellGameDirectory() / L"gusto-sounds" /
                                    std::wstring(hit.file.begin(), hit.file.end())).string();
           PlayAdvSound(snd);
-          lastBubbleDiag = "bub:sound " + hit.file;
           button = true;
           break;
         }
@@ -2294,16 +2292,13 @@ LRESULT CALLBACK HudWndProc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp) {
         if (Inside(x, y, hit.rect)) {
           if (hit.url) {
             OpenAdvUrl(hit.body);
-            lastBubbleDiag = "bub:url " + hit.body;
           } else if (hit.dialog) {
             SubmitHudCommand(("/say " + hit.body).c_str());
-            lastBubbleDiag = "bub:dialog " + hit.body;
           } else {
             std::string linkLine;
             if (hit.stml) linkLine = "<a href=\"" + hit.body + "\">" + hit.display + "</a>";
             else linkLine = std::string(1, '\x12') + hit.body + hit.display + '\x12';
             InjectLocalChatLine(linkLine.c_str(), lastSayChatColor ? lastSayChatColor : 258);
-            lastBubbleDiag = "bub:linkclick " + hit.display;
           }
           button = true;
           break;
@@ -2320,7 +2315,6 @@ LRESULT CALLBACK HudWndProc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp) {
           if (bb) for (const auto& sg : bb->segs) if (sg.dialog) { firstDialog = &sg; break; }
           if (bb && !bb->cloud && firstDialog) {
             SubmitHudCommand(("/say " + firstDialog->body).c_str());
-            lastBubbleDiag = "bub:dialogfirst " + firstDialog->body;
             button = true;
             break;
           }
@@ -2329,7 +2323,6 @@ LRESULT CALLBACK HudWndProc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp) {
               if (e.id != bb->targetId || e.type == 0) continue;
               SubmitHudCommand(("/target " + std::string(e.name)).c_str());
               SubmitHudCommand("/hail");
-              lastBubbleDiag = "bub:hail " + std::string(e.name);
               button = true;
               break;
             }
@@ -11313,7 +11306,6 @@ void HudChatText(const char* text, int chatColor) {
       const HudSpawn* local=nullptr;
       for(const auto& e:hudSpawns)if(e.id==localId){local=&e;break;}
       if(!local){
-        lastBubbleDiag="bub:nolocal";
       } else {
         if(hud::LowerAscii(saySpeaker)=="you")saySpeaker=local->name;
         auto bubbleKey=[](std::string_view n){
@@ -11335,7 +11327,6 @@ void HudChatText(const char* text, int chatColor) {
           if(chatBubbles.size()>=32)chatBubbles.erase(chatBubbles.begin());
           chatBubbles.push_back({best->id,reinterpret_cast<std::uintptr_t>(best->object),want,sayMessage,hud::ParseBubbleSegments(sayMessage),0.f,0});
           lastSayChatColor = chatColor;
-          lastBubbleDiag="bub:ok "+saySpeaker+" id="+std::to_string(best->id)+" d2="+std::to_string(int(bestD2))+" color="+std::to_string(chatColor);
           {
             std::string rawHex;
             std::string_view rawView = line;
@@ -11348,14 +11339,10 @@ void HudChatText(const char* text, int chatColor) {
                 rawHex += "\\x"; rawHex += hexd[uc >> 4]; rawHex += hexd[uc & 15];
               }
             }
-            lastBubbleDiag += " raw=" + rawHex;
           }
         } else if(best){
-          lastBubbleDiag="bub:typeoff "+saySpeaker+" type="+std::to_string(int(best->type));
         } else if(nearest){
-          lastBubbleDiag="bub:far "+saySpeaker+" d2="+std::to_string(int(nearestD2));
         } else {
-          lastBubbleDiag="bub:nomatch "+saySpeaker;
         }
       }
     } else {
@@ -11401,15 +11388,11 @@ void HudChatText(const char* text, int chatColor) {
             std::erase_if(chatBubbles, [&](const ChatBubble& b) { return b.targetId == esp->id || b.speakerKey == ekey; });
             if (chatBubbles.size() >= 32) chatBubbles.erase(chatBubbles.begin());
             chatBubbles.push_back({esp->id, reinterpret_cast<std::uintptr_t>(esp->object), ekey, std::string(emsg), hud::ParseBubbleSegments(emsg), 0.f, 0, true});
-            lastBubbleDiag = "bub:emote " + espChatName + " color=" + std::to_string(chatColor) + " id=" + std::to_string(esp->id);
             emoteDone = true;
           } else if (combat) {
-            lastBubbleDiag = "bub:combatskip color=" + std::to_string(chatColor);
           }
         }
       }
-      if (!emoteDone && line.find(" says") != std::string_view::npos)
-        lastBubbleDiag = "bub:parsefail color=" + std::to_string(chatColor);
     }
   }
   if(!cfg.triggers||triggerRules.empty())return;
@@ -16133,7 +16116,6 @@ bool HandleHudCommand(std::string_view text, std::string &reply) {
             ", " + ExpStatusText() +
             ", buffs=" + std::to_string(localBuffs.size()) +
             ", chatDiag=" + lastChatDiag +
-            ", bubbleDiag=" + lastBubbleDiag +
             ", emoticons=" + std::to_string(bubbleEmoticons.size()) +
             ", ringDiag=" + lastRingDiag +
             ", local mana=" + std::to_string(localManaCurrent) + "/" + std::to_string(localManaMaximum) +
