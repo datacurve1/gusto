@@ -52,7 +52,10 @@ exp/tick gauge overrides; death/spell/consider packet writers and
 auto-consider via the HandleWorldMessage hook; Tick chat messages;
 item writes from Gusto's item tip; Gusto transport with identical
 envelope retained), native buff-window timers/recast tooltips and
-buff click-through (`ui_buff.cpp`).
+buff click-through (`ui_buff.cpp`), melody (`melody.cpp`), and the
+helm manager (`helm_manager.cpp`: `/showhelm` toggle, WearChange
+packet gating/canonicalization, Velious racial helm materials,
+`/showhelm` zone sync).
 
 Not yet Zeal-aligned (backlog, in rough priority order):
 
