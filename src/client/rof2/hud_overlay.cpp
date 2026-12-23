@@ -183,6 +183,9 @@ void OfTick(); // Zeal outputfile popflags capture scheduler
 bool OfCapturePopflags(const char* text, int chatColor); // Zeal outputfile popflags capture
 void __fastcall OfGameCampHook(void*, int); // Zeal outputfile GameCamp detour
 void CfApplyLifetapFilter(); // Zeal chatfilter lifetap level byte
+int IdAltDown(); // fwd (defined with item-display block)
+void SsWriteVTableSlot(void* vtbl, std::size_t off, void* fn); // fwd
+void UiInspectInstallVtablePatch(); // Zeal ui_inspect shared-vtable alt-click hook
 extern void(__fastcall* originalGameCamp)(void*, int);
 void __fastcall IdSetItemHook(void*, int, void*, bool);
 void __fastcall IdSetSpellHook(void*, int, int, bool, int);
@@ -8191,6 +8194,7 @@ bool InstallHudHooks(HMODULE module, const ValidatedClient &validation) {
     installRuntime(0x40f56d,7,reinterpret_cast<void*>(&CsSelectCharacterHook),reinterpret_cast<void**>(&originalSelectCharacter)); // Zeal character_select SelectCharacter
     { const BYTE nop2[2]={0x90,0x90}; ZealWriteGameBytes(0x55B4A1,nop2,2); ZealWriteGameBytes(0x525aaa,nop2,2); ZealWriteGameBytes(0x525ab1,nop2,2); } // Zeal character_select explore-mode patches
     IdInstallVtableHooks(); // Zeal item_display alt-click routing + mouseover InvSlot vtable patches
+    UiInspectInstallVtablePatch(); // Zeal ui_inspect alt-click item view on inspect slots
     installRuntime(0x423640,5,reinterpret_cast<void*>(&IdSetItemHook),reinterpret_cast<void**>(&originalSetItem)); // Zeal item_display SetItem (len5: stolen mov excludes the rel32 EH call at +5, which CopyEntryInstructions cannot relocate)
     installRuntime(0x425957,9,reinterpret_cast<void*>(&IdSetSpellHook),reinterpret_cast<void**>(&originalSetSpell)); // Zeal item_display SetSpell
     CdInitSnapshots(); // snapshot eqw trampoline bytes behind SetItem/SetSpell originals (stale-guard)
@@ -16906,6 +16910,102 @@ void CfApplyLifetapFilter() {
   { Guard guard; v = cfg.suppressLifeTapFeeling; }
   const BYTE b = v ? 1 : 35;
   ZealWriteGameBytes(0x52a07e, &b, 1);
+}
+
+
+// ---- Zeal ui_inspect.cpp port (alt-click inspect slot item view) ----
+// Zeal clones each inspect slot's vtable; Gusto patches the shared
+// InvSlotWnd default vtable HandleLButtonDown slot (+0x34) and passes
+// through for non-inspect windows, which composes with the existing
+// mouseover slot patches and survives UI rebuilds automatically.
+// Item name->id table embedded as RCDATA id 2 (generated from Zeal items.cpp).
+using UiInspectDownFn = int(__fastcall*)(void*, int, int, int, unsigned int);
+UiInspectDownFn g_uiOrigInvSlotDown = nullptr;
+const std::unordered_map<std::string, short>& UiItemDb() {
+  static std::unordered_map<std::string, short> db;
+  static bool loaded = false;
+  if (loaded) return db;
+  loaded = true;
+  HMODULE ownMod = nullptr;
+  GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                     reinterpret_cast<LPCWSTR>(&UiItemDb), &ownMod);
+  HRSRC r = ownMod ? FindResourceW(ownMod, MAKEINTRESOURCEW(2), MAKEINTRESOURCEW(10)) : nullptr;
+  if (r) {
+    HGLOBAL h = LoadResource(ownMod, r);
+    const void* data = h ? LockResource(h) : nullptr;
+    const DWORD sz = data ? SizeofResource(ownMod, r) : 0;
+    if (data && sz) {
+      std::string blob(static_cast<const char*>(data), sz);
+      std::size_t start = 0;
+      while (start < blob.size()) {
+        const std::size_t nl = blob.find('\n', start);
+        std::string line = blob.substr(start, (nl == std::string::npos ? blob.size() : nl) - start);
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        const auto tab = line.rfind('\t');
+        if (tab != std::string::npos && tab + 1 < line.size()) {
+          int id = 0;
+          if (ParseIntArg(line.substr(tab + 1), id)) db.emplace(line.substr(0, tab), (short)id);
+        }
+        if (nl == std::string::npos) break;
+        start = nl + 1;
+      }
+    }
+  }
+  return db;
+}
+short UiLookupItemId(const std::string& key) {
+  std::string mod = key;
+  mod.erase(std::remove(mod.begin(), mod.end(), ','), mod.end()); // keys exported comma-stripped
+  const auto& db = UiItemDb();
+  const auto it = db.find(mod);
+  return it != db.end() ? it->second : -1;
+}
+int __fastcall UiInspectLButtonDownHook(void* wnd, int unused, int x, int y, unsigned int flags) {
+  void* inspect = ZealWindowPtr(0x63d680); // Windows->Inspect
+  bool isInspect = false;
+  if (inspect && wnd) {
+    void* cur = wnd;
+    for (int guard = 0; guard < 32 && cur; ++guard) {
+      if (cur == inspect) { isInspect = true; break; }
+      void* parent = nullptr;
+      if (!Read(cur, 0x1c, parent)) break; // ParentWnd
+      cur = parent;
+    }
+  }
+  if (!isInspect)
+    return g_uiOrigInvSlotDown ? g_uiOrigInvSlotDown(wnd, unused, x, y, flags) : 0;
+  void* invSlot = nullptr;
+  if (wnd) Read(wnd, 0x118, invSlot);
+  void* item = nullptr;
+  if (invSlot) Read(invSlot, 0x10, item);
+  if (item && IdAltDown()) {
+    const std::string itemName = BdItemName(item);
+    const short id = UiLookupItemId(itemName);
+    if (id > 0) {
+      struct ItemViewRequest { short itemId; char itemName[64]; };
+      ItemViewRequest req{};
+      req.itemId = id;
+      const auto a = VA(0x54e51a, 5); // Game::send_message
+      const auto conn = VA(0x7952fc, 4);
+      if (a && conn) {
+        using Fn = void(__cdecl*)(int*, unsigned int, char*, unsigned int, int);
+        reinterpret_cast<Fn>(a)(reinterpret_cast<int*>(conn), 0x4264, reinterpret_cast<char*>(&req),
+                                sizeof(req), 0); // OP_ItemLinkResponse (view request)
+      }
+    } else {
+      SsPrint("Unable to find id for item: " + itemName);
+    }
+  }
+  return 0;
+}
+void UiInspectInstallVtablePatch() {
+  const auto va = VA(0x5eb774, 0x38); // InvSlotWnd default vtable
+  if (!va) return;
+  void* cur = nullptr;
+  Read(reinterpret_cast<void*>(va + 0x34), 0, cur); // HandleLButtonDown slot
+  g_uiOrigInvSlotDown = reinterpret_cast<UiInspectDownFn>(cur);
+  SsWriteVTableSlot(reinterpret_cast<void*>(va), 0x34,
+                    reinterpret_cast<void*>(&UiInspectLButtonDownHook));
 }
 
 void HfsTick() {

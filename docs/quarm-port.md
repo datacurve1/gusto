@@ -124,7 +124,10 @@ raidlist exports, #popflags capture with optional chat hiding, camp
 export via GameCamp detour with auto-sit/dismount), chatfilter suppressions (`chatfilter.cpp` subset:
 missed-note, non-group fizzle and other-pet message suppression at
 Gusto's three chat suppression sites, lifetap-feeling level byte;
-extended channel-map routing not ported). Rendering
+extended channel-map routing not ported), inspect alt-click
+(`ui_inspect.cpp`: shared InvSlotWnd LButtonDown hook scoped to
+inspect-window children, item name->id lookup in an embedded copy of
+Zeal's item table, view request via OP_ItemLinkResponse). Rendering
 layers:
 Gusto Chat/menu draw in the BeginScene world pass clipped (CPU
 triangle clip) by visible native window rects so native windows
