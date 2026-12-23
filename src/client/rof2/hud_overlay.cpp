@@ -16246,7 +16246,18 @@ bool HudZealBind(unsigned cmd, int isdown) {
     default:
       break;
   }
-  if (!isdown || ZealChatInputActive()) return true;
+  // Only consume our own bind numbers: returning true for other cmds (the
+  // previous behaviour) swallowed native keyup events and left movement
+  // keys stuck down in game.
+  const bool handled = (cmd >= 131 && cmd <= 152) || cmd == 213 || cmd == 214 ||
+                       cmd == 216 || cmd == 217 || cmd == 218 || cmd == 219 || cmd == 220 ||
+                       cmd == 221 || cmd == 222 || cmd == 225 || cmd == 226 || cmd == 227 ||
+                       cmd == 228 || cmd == 230 || cmd == 231 || cmd == 232 || cmd == 233 ||
+                       cmd == 234 || cmd == 235 || cmd == 236 || cmd == 242 || cmd == 243 ||
+                       cmd == 244 || cmd == 245 || cmd == 246 || cmd == 247 || cmd == 248 ||
+                       cmd == 249 || cmd == 250 || cmd == 251 || cmd == 252 || cmd == 255;
+  if (!handled) return false;
+  if (!isdown || ZealChatInputActive()) return true; // our binds: swallow keyups/chat-time keydowns, fire only on clean keydown
   if (cmd >= 131 && cmd <= 140) { P10PressHotbutton((int)cmd - 131); return true; }
   if (cmd >= 141 && cmd <= 152) { P10ExecuteSocial((int)cmd - 140); return true; }
   switch (cmd) {
