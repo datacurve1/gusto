@@ -54,6 +54,7 @@ void MelodyOnEnterZone();
 using MelodyStopCastFn = void(__fastcall*)(int,int,BYTE,unsigned short);
 inline MelodyStopCastFn originalStopCast = nullptr;
 void __fastcall MelodyStopCastHook(int,int,BYTE,unsigned short);
+void AdvCycleSkin(int dir);
 
 void EnsureAdvSoundsLoaded(); // defined after AdvEndsWithSoundExt below
 void EnsureAdvEmoteNames(); // defined after AdvEndsWithSoundExt below
@@ -137,6 +138,7 @@ struct Settings {
   float advChatOpacity=1.f; // adv window background/frame opacity (text stays opaque)
   float advChatEmoticonScale=6.f; // adv-window emoticon size (600% default; chat bubbles use emoticonScale)
   bool advChatCharcoal=false; // dark adv-chat window, UI skin dropped (off by default)
+  int advChatSkinMode=0; // 0=active UISkin folder, 1=default skin, 2=no skin (dark flat); advChatCharcoal mirrors mode==2
   bool mainChatFiltersOff=true; // per-tab: lines in enabled Gusto tabs are suppressed from native Main Chat
   std::array<int,57> mainChatOrig{}; bool mainChatOrigValid=false; // saved ChannelMap to restore
   bool crosstalk=false; // cross-server relay chat enabled (off by default)
@@ -459,7 +461,7 @@ void Save() {
   put(L"AdvChat",cfg.advChat); put(L"AdvChatX",int(cfg.advChatX)); put(L"AdvChatY",int(cfg.advChatY));
   put(L"AdvChatW",int(cfg.advChatW)); put(L"AdvChatH",int(cfg.advChatH)); put(L"AdvChatFilters",int(cfg.advChatFilters)); put(L"AdvChannelMask",int(cfg.advChannelMask));
   put(L"AdvChatOpacity",cfg.advChatOpacity); put(L"AdvChatEmoticonScale",cfg.advChatEmoticonScale);
-  put(L"AdvChatCharcoal",cfg.advChatCharcoal);
+  put(L"AdvChatCharcoal",cfg.advChatCharcoal); put(L"AdvChatSkin",cfg.advChatSkinMode);
   put(L"MainChatTabFilter",cfg.mainChatFiltersOff); // new key: legacy MainChatFiltersOff=0 saves must not disable per-tab filtering
   put(L"MainChatOrigValid",cfg.mainChatOrigValid);
   for (int i = 0; i < 57; ++i) {
@@ -654,6 +656,8 @@ void Load() {
   cfg.advChatOpacity=number(L"AdvChatOpacity",1.f,.2f,1.f);
   cfg.advChatEmoticonScale=number(L"AdvChatEmoticonScale",6.f,.25f,10.f);
   cfg.advChatCharcoal=get(L"AdvChatCharcoal",0)!=0;
+  cfg.advChatSkinMode=std::clamp(get(L"AdvChatSkin",cfg.advChatCharcoal?2:0),0,2);
+  cfg.advChatCharcoal=cfg.advChatSkinMode==2;
   cfg.mainChatFiltersOff=get(L"MainChatTabFilter",1)!=0; // default on (per-tab filtering)
   cfg.mainChatOrigValid=get(L"MainChatOrigValid",0)!=0;
   for (int i = 0; i < 57; ++i) {
@@ -1771,7 +1775,8 @@ void Action(int a) {
   case 227: cfg.emoticonScale=std::clamp(cfg.emoticonScale+.25f,.25f,4.f); break;
   case 218: cfg.bubbleDistance=std::clamp(cfg.bubbleDistance-10.f,20.f,300.f); break;
   case 219: cfg.bubbleDistance=std::clamp(cfg.bubbleDistance+10.f,20.f,300.f); break;
-  case 228: cfg.advChatCharcoal=!cfg.advChatCharcoal; break;
+  case 284: AdvCycleSkin(-1); break;
+  case 285: AdvCycleSkin(1); break;
   case 229: cfg.mainChatFiltersOff=!cfg.mainChatFiltersOff; break; // per-tab suppression in ChatHook
   case 230: cfg.crosstalk=!cfg.crosstalk; if(!cfg.crosstalk){CrosstalkStop();g_xtWorkerActive=false;g_xtWorkerKey.clear();} break;
   case 41: cfg.healing=!cfg.healing; break;
@@ -3613,7 +3618,7 @@ void DrawMenu(const D3DVIEWPORT8 &view) {
     row("Chat triggers",cfg.triggers,159);
     row("Auto-consent tells",cfg.autoConsent,176);
     row("Advanced chat window",cfg.advChat,300);
-    row("Dark chat window (no UI skin)",cfg.advChatCharcoal,228);
+    adjust(std::string("Chat window skin: ")+(cfg.advChatSkinMode==0?"Active skin":cfg.advChatSkinMode==1?"Default skin":"None (dark flat)"),284,285);
     row("Gusto Chat filters native Main Chat",cfg.mainChatFiltersOff,229);
     row("Crosstalk relay chat (/ct)",cfg.crosstalk,230);
     row("Zeal native chat input",cfg.zealInput,273);
@@ -8709,11 +8714,33 @@ AdvBorderNames AdvParseBorder(const std::string& tpl) {
   b.lt = AdvXmlTag(sec, "LeftTop"); b.l = AdvXmlTag(sec, "Left"); b.lb = AdvXmlTag(sec, "LeftBottom");
   return b;
 }
+void AdvCycleSkin(int dir) {
+  int m = cfg.advChatSkinMode + (dir > 0 ? 1 : -1);
+  m = ((m % 3) + 3) % 3;
+  cfg.advChatSkinMode = m;
+  cfg.advChatCharcoal = m == 2;
+  for (auto& kv : advUiTexCache) if (kv.second.tex) kv.second.tex->Release();
+  advUiTexCache.clear();
+  advAnimMap.clear();
+  advUiTried = false;
+  advUiReady = false;
+  Save();
+}
 void AdvLoadUiSkin() {
   if (advUiTried) return;
   advUiTried = true;
-  // Target look is the stock TAKP/Quarm default UI (not the active custom
-  // UISkin folder), so pieces always load from uifiles/default.
+  // Mode 0: active UISkin folder (eqclient.ini) with default fallback.
+  // Mode 1: stock default UI only. Mode 2: no skin (flat draw ignores pieces).
+  advSkinFolder.clear();
+  if (cfg.advChatSkinMode == 0) {
+    wchar_t buf[128]{};
+    const auto iniPath = SpellGameDirectory() / L"eqclient.ini";
+    if (GetPrivateProfileStringW(L"Defaults", L"UISkin", L"", buf, 128, iniPath.c_str()) && buf[0]) {
+      std::string v;
+      for (wchar_t c : buf) { if (!c) break; v.push_back(c < 128 ? char(c) : ' '); }
+      if (v != "default") advSkinFolder = v;
+    }
+  }
   const std::string tpl = AdvReadSkinFile(L"EQUI_Templates.xml");
   const std::string anim = AdvReadSkinFile(L"EQUI_Animations.xml");
   const std::string chat = AdvReadSkinFile(L"EQUI_ChatWindow.xml");
