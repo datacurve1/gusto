@@ -13837,9 +13837,10 @@ bool SeSyncBardEffects() {
   }
   return noErrors;
 }
-void SeCacheOriginalEffects() {
+int SeCacheOriginalEffects() {
   g_seOriginal.fill(std::nullopt);
-  if (!SsSpellMgr()) return;
+  int cached = 0;
+  if (!SsSpellMgr()) return 0;
   for (int id = 0; id < 4000; ++id) {
     void* spell = SsSpellById(id);
     if (!spell) continue;
@@ -13849,7 +13850,9 @@ void SeCacheOriginalEffects() {
     o.newFx = IdDwordAt(spell, 0xf8);
     o.anim = IdIntAt(spell, 0xfc);
     g_seOriginal[id] = o;
+    ++cached;
   }
+  return cached;
 }
 void SeSyncSpellEffect(int spellId) {
   void* spell = SsSpellById(spellId);
@@ -13957,8 +13960,11 @@ void SeInitialize() {
   if (!g_seSpritesSynced) SeSyncDisableSprites();
   if (g_seInitialized) return;
   if (!SsSpellMgr()) return; // retry next tick; caching now would cache nothing
+  // The spell manager object can exist before its Spells[] entries are
+  // populated (character select); only latch once the DB actually loaded,
+  // otherwise every sync would no-op against an empty cache forever.
+  if (SeCacheOriginalEffects() < 1000) return;
   g_seInitialized = true;
-  SeCacheOriginalEffects();
   SeLoadOverrides();
   SeSyncSpellEffects();
 }
@@ -14006,6 +14012,9 @@ void SeHandleList() {
   SsPrint(std::string("No sprites: ") + (noSprites ? "True (crash source disabled)" : "False (may crash with /showspelleffects"));
   SsPrint("Bard spells: " + std::to_string(bard) + " (0 = default invisible, 1-3 = visible)");
   SsPrint(std::string("Global spells: ") + (classic ? "Use classic" : "Use default"));
+  int cachedCount = 0;
+  for (const auto& o : g_seOriginal) if (o) ++cachedCount;
+  SsPrint("Cached spell effects: " + std::to_string(cachedCount) + " (needs /showspelleffects on to see particles)");
   auto modeName = [](int v) { return v == 1 ? "Use classic" : v == 0 ? "Use default" : "Use global"; };
   SsPrint(std::string("Buff spells: ") + modeName(buff));
   SsPrint(std::string("Heal spells: ") + modeName(heal));
