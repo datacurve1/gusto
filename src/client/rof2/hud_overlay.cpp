@@ -9053,7 +9053,7 @@ void DrawAdvChatWindow(const D3DVIEWPORT8& view) {
   const float capRX = x + w - 2 - capRw;
   advCloseRect = {capRX - btnS - 2, btnY, btnS, btnS, 301};
   advMinRect = {capLX + capLw + 2, btnY, btnS, btnS, 303};
-  advClearRect = {}; // assigned after the chip row below
+  advClearRect = {advCloseRect.x - 24 * s, btnY + 12 * s, 20 * s, btnS, 302};
   if (advUiReady && !cfg.advChatCharcoal) { // dark mode: no gold banner/UI buttons, flat fallback below
     // Gold title banner: points at the extreme ends, buttons just inside them (like Main Chat).
     // Caps drawn as full cells (default half-texel inset only): their sprite alpha
@@ -9080,8 +9080,10 @@ void DrawAdvChatWindow(const D3DVIEWPORT8& view) {
     canvas.Text(freeL + std::max(0.f, (freeR - freeL - labelW) * 0.5f), labelY, advTitle,
                 (advUiReady && !cfg.advChatCharcoal) ? 0xffffffffu : 0xffc7d3e0u, 0, s, false, false);
   }
+  canvas.Text(advClearRect.x + 2 * s, advClearRect.y + 2 * s, "Clr", 0xff8a94a6u, 0, s, false, false);
   buttons.push_back(advCloseRect);
   buttons.push_back(advMinRect);
+  buttons.push_back(advClearRect);
   if (advChatCollapsed) {
     advInputRect = {}; advResizeRect = {};
     return;
@@ -9134,9 +9136,6 @@ void DrawAdvChatWindow(const D3DVIEWPORT8& view) {
     canvas.Rect(ex, chipY + chipH - 1, cw3, 1, 0xff3d4a59u);
     canvas.Text(ex + 6 * s, chipRowY + 3 * s, "Emotes", advEmoteOpen ? 0xffffffffu : 0xff8a94a6u, 0, s, false, false);
     buttons.push_back({ex, chipRowY, cw3, chipH, 327});
-    advClearRect = {chipX + cw3 + 6 * s, chipRowY, 20 * s, btnS, 302};
-    canvas.Text(advClearRect.x + 2 * s, advClearRect.y + 3 * s, "Clr", 0xff8a94a6u, 0, s, false, false);
-    buttons.push_back(advClearRect);
   }
   // Inner output/input boxes from EQUI_ChatWindow offsets (chips row sits
   // between output and input in this adaptation).
