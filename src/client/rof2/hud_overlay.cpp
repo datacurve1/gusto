@@ -92,6 +92,9 @@ void __fastcall SsFinishMemorizingHook(int, int, int, int);
 void __fastcall SsFinishScribingHook(int, int, int, int);
 int __fastcall SsSpellGemRbuttonHook(void*, int, SsCXPoint, unsigned int);
 int __fastcall SsCastSpellWndNotificationHook(void*, int, void*, unsigned int, void*);
+extern bool g_chatDrawnThisFrame;
+extern void* g_hudDevice;
+void IdEnsureMainChatDrawHook();
 using IdSetItemFn = void(__fastcall*)(void*, int, void*, bool);
 using IdSetSpellFn = void(__fastcall*)(void*, int, int, bool, int);
 using IdInspectFn = void(__cdecl*)(void*);
@@ -3122,7 +3125,7 @@ void DrawOverheadBars(void *render,const D3DVIEWPORT8& view,const PlayerSnapshot
     if(e.type!=0 && !NpcModelVisible(e,actorFields,visibility))return;
     float x=0,y=0,depth=0;
     if(!ScreenHeadPoint(actorFields.position,e.height,vp,view,x,y,&depth))return;
-    canvas.Depth(e.type!=0,depth);
+    canvas.Depth(true,depth); // all overhead bars depth-tested (player bars included)
     const bool allowMana=cfg.manaBars && hud::ShowManaBar(e.type==0,e.id==localId,grouped.contains(e.id));
     const bool allowStamina=cfg.staminaBars && hud::ShowStaminaBar(e.type==0);
     float stack=0;int rows=0;float gap=cfg.barRpg?7.f:3.f;
@@ -5245,8 +5248,8 @@ void DrawEffects(void *render, const D3DVIEWPORT8 &viewport, ULONGLONG now) {
          found!=byId.end()&&reinterpret_cast<std::uintptr_t>(found->second->object)==e.identity)
         target=found->second->object;
     }
-    float x=0,y=0;
-    if (!target || !ScreenHead(target,vp,viewport,x,y)) continue;
+    float x=0,y=0,fxDepth=0;
+    if (!target || !ScreenHead(target,vp,viewport,x,y,&fxDepth)) continue;
     x+=e.x; y+=e.y-e.Rise(now);
     auto color = e.healing ? 0xff35ef69 : e.target == localId ? 0xffff5757
                  : e.critical        ? 0xffffcc5c
@@ -5260,12 +5263,14 @@ void DrawEffects(void *render, const D3DVIEWPORT8 &viewport, ULONGLONG now) {
         hud::FloatTextScales[std::clamp(cfg.floatSizeIdx, 0, 4)];
     const float size = (e.critical ? 24.f : 18.f) * effScale;
     const float gap = 4.f * effScale;
+    canvas.Depth(true,fxDepth); // occluded by meshes like bars/bubbles
     const float textWidth = canvas.Width(text, font, effScale);
     if (e.spell > 0 && canvas.SpellIcon(e.spell, x - (textWidth + size + gap) / 2,
                                       y, size, Alpha(0xffffffff, alpha)))
       x += (size + gap) / 2;
     canvas.Text(x, y, text, Alpha(color, alpha), font, effScale, true);
   }
+  canvas.Depth(false);
 }
 // Zeal ReportSuccessfulHit (0x5297D2) floating damage source: Damage_Struct
 // target@0 source@2 type@4 spellid@6 damage@8 (Zeal add_damage rules mapped
@@ -8076,6 +8081,7 @@ void DrawHudQuarmWorldPass(IDirect3DDevice8* device) {
   // Inside the game's scene (from the BeginScene hook): depth-tested
   // world elements draw against the scene depth buffer.
   if (!device || !InGame()) return;
+  g_hudDevice = device;
   DWORD saved = CaptureDeviceStateBlock(device);
   if (!saved) return;
   D3DVIEWPORT8 view{};
@@ -8104,7 +8110,9 @@ void DrawHudQuarmOverlayPass(IDirect3DDevice8* device) {
   // After the game's EndScene (from the EndScene hook): own Begin/End
   // bracketing. The closing EndScene re-enters the hook, whose guard
   // passes it straight to the original.
-  if (!device || !InGame()) return;
+  g_hudDevice = device;
+  if (!device || !InGame()) { g_chatDrawnThisFrame = false; return; }
+  IdEnsureMainChatDrawHook();
   if (FAILED(device->BeginScene())) return;
   DWORD saved = CaptureDeviceStateBlock(device);
   if (!saved) { device->EndScene(); return; }
@@ -10868,7 +10876,18 @@ void DrawHudOverlay(IDirect3DDevice8 *device, void *render) {
   if (FAILED(device->GetViewport(&viewport)))
     return;
   canvas.Begin();
-  buttons.clear();
+  {
+    // Gusto Chat + menu normally draw from the native Main Chat window's Draw
+    // (same z-layer as Main Chat). If that didn't happen this frame (Main Chat
+    // hidden/closed), draw them here as fallback and own the buttons reset.
+    const bool chatDrew = g_chatDrawnThisFrame;
+    g_chatDrawnThisFrame = false;
+    if (!chatDrew) {
+      buttons.clear();
+      if (cfg.advChat) DrawAdvChatWindow(viewport);
+      if (menu) DrawMenu(viewport);
+    }
+  }
   DrawOverheadBars(render,viewport,player,2);
   if (fullMap || mapGesture.preview)
     DrawFullMap(player, viewport);
@@ -10884,10 +10903,7 @@ void DrawHudOverlay(IDirect3DDevice8 *device, void *render) {
   if (cfg.minimap)
     DrawMinimap(player, viewport);
   DrawExpBar(viewport);
-  if (cfg.advChat)
-    DrawAdvChatWindow(viewport);
-  if (menu)
-    DrawMenu(viewport);
+  // Gusto Chat + menu drawn above (main-chat layer hook / fallback).
   // Desktop cursor forward over Gusto elements (menu/fullmap/owned points):
   // re-assert the OS arrow each frame (EQ/DXVK hide it in fullscreen) and hide
   // EQ's own sprite while we do, avoiding a double cursor. Bare expanded map
@@ -15009,10 +15025,9 @@ void MoCleanUi() {
   MoReleaseWindow();
   g_moGemVtbl = nullptr;
   g_moBuffBtnVtbl = nullptr;
-  g_moOrigGemMouseMove = nullptr;
-  g_moOrigGemWheelMove = nullptr;
-  g_moOrigBuffBtnMouseMove = nullptr;
-  g_moOrigBuffBtnWheelMove = nullptr;
+  // Stored originals intentionally kept: our vtable slots stay hooked across
+  // zones (fork does not restore instance vtables), and MoProcessFrame's
+  // validity check keys on the originals being non-null.
   g_moSpellBookIconMap.clear();
   g_moSongWnd = nullptr;
   g_moVtablesPatched = false;
@@ -15029,6 +15044,56 @@ void MoTick() {
 }
 void MoOnZone() { IdDestroyWindows(); }
 
+
+// ---- Gusto Chat/menu at the native Main Chat rendering layer ----
+// The Main Chat window's Draw runs inside the game's UI pass; drawing the
+// Gusto chat layer there puts it at exactly Main Chat's z-order (under
+// windows opened later, over the world). If Main Chat is hidden/closed and
+// never draws, DrawHudOverlay falls back to drawing the layer itself.
+void* g_mainChatDrawOrig = nullptr;
+void* g_hudDevice = nullptr;
+bool g_chatDrawnThisFrame = false;
+bool g_mainChatHookInstalled = false;
+void* IdMainChatWindow() {
+  void* mgr = ZealWindowPtr(0x63d5d0); // CChatManager
+  return mgr ? SsReadPtrAt(mgr, 0) : nullptr; // ChatWindows[0] = Main Chat
+}
+void __fastcall IdMainChatDrawHook(void* wnd, int unused) {
+  (void)unused;
+  if (wnd && wnd == IdMainChatWindow() && g_hudDevice && InGame()) {
+    auto* dev = static_cast<IDirect3DDevice8*>(g_hudDevice);
+    DWORD saved = CaptureDeviceStateBlock(dev);
+    if (saved) {
+      D3DVIEWPORT8 view{};
+      if (SUCCEEDED(dev->GetViewport(&view)) && canvas.Init(dev)) {
+        hudViewW = float(view.Width);
+        hudViewH = float(view.Height);
+        canvas.circleSegments = Tuning().circleSegments;
+        canvas.Begin();
+        buttons.clear();
+        if (cfg.advChat) DrawAdvChatWindow(view);
+        if (menu) DrawMenu(view);
+        canvas.Flush();
+        g_chatDrawnThisFrame = true;
+      }
+      dev->ApplyStateBlock(saved);
+    }
+  }
+  if (g_mainChatDrawOrig) reinterpret_cast<void(__thiscall*)(void*)>(g_mainChatDrawOrig)(wnd);
+}
+void IdEnsureMainChatDrawHook() {
+  if (g_mainChatHookInstalled) return;
+  void* mc = IdMainChatWindow();
+  if (!mc) return;
+  void* vtbl = SsReadPtrAt(mc, 0);
+  if (!vtbl) return;
+  void* cur = SsReadPtrAt(vtbl, 0xc); // BaseVTable::Draw
+  if (!cur) return;
+  if (cur == reinterpret_cast<void*>(&IdMainChatDrawHook)) { g_mainChatHookInstalled = true; return; }
+  g_mainChatDrawOrig = cur;
+  SsWriteVTableSlot(vtbl, 0xc, reinterpret_cast<void*>(&IdMainChatDrawHook));
+  if (SsReadPtrAt(vtbl, 0xc) == reinterpret_cast<void*>(&IdMainChatDrawHook)) g_mainChatHookInstalled = true;
+}
 
 bool HandleHudCommand(std::string_view text, std::string &reply) {
   { // Arm the invalid-command filter for tell-shaped submissions (xtell or native tell errors).
