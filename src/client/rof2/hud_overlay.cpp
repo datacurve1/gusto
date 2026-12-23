@@ -964,7 +964,7 @@ class Canvas {
   std::array<bool, SpellSheetCount> spellSheets{};
   std::filesystem::path spellDataPath;
   bool spellIconsLoaded = false;
-  float vertexDepth=0;bool depthEnabled=false;
+  float vertexDepth=0;bool depthEnabled=false;float alphaScale=1.f;
   IDirect3DTexture8* boundRing=nullptr;bool useRing=false;
 
 public:
@@ -1212,6 +1212,7 @@ public:
   }
   bool clipEnabled=false;
   float clipL=0, clipT=0, clipR=0, clipB=0;
+  void SetAlphaScale(float a){ alphaScale=a; }
   void SetClipRect(bool en,float l,float tt,float r,float b){
     clipEnabled=en; clipL=l-.5f; clipT=tt-.5f; clipR=r-.5f; clipB=b-.5f; // V() stores at -0.5
   }
@@ -1225,6 +1226,10 @@ public:
   }
   Vertex V(float x, float y, std::uint32_t c, float u = 0.5f / AtlasWidth,
            float v = 0.5f / AtlasHeight) {
+    if (alphaScale != 1.f) {
+      const unsigned a = (unsigned)((c >> 24) & 0xffu);
+      c = (std::uint32_t(a * alphaScale) << 24) | (c & 0xffffffu);
+    }
     return {x - .5f, y - .5f, vertexDepth, 1, c, u, v};
   }
   void EmitTri(Vertex a, Vertex b, Vertex c) {
@@ -1640,6 +1645,10 @@ std::vector<HudOccRect> HudNativeOccluderRects() {
   std::vector<HudOccRect> out;
   for (const auto& pr : HudNativeOccluderWindows()) out.push_back(pr.second);
   return out;
+}
+void IdDiagLog(const std::string& s) { // TEMP-PROBE2
+  static std::ofstream dlog(SpellGameDirectory() / L"gusto-telllog.txt", std::ios::app);
+  if (dlog) { dlog << s << "\n"; dlog.flush(); }
 }
 bool HudPointInOccluders(float x, float y) {
   for (const auto& o : HudNativeOccluderRects())
@@ -2144,10 +2153,18 @@ LRESULT CALLBACK HudWndProc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp) {
       }
       bool inOcc = false;
       if (!inMain && (inChat || g_chatRaised)) inOcc = HudPointInOccluders(x, y);
-      if (inMain || (inChat && (!inOcc || g_chatRaised)))
-        g_chatRaised = true;
-      else if (inOcc)
-        g_chatRaised = false;
+      {
+        const bool prevRaised = g_chatRaised;
+        if (inMain || (inChat && (!inOcc || g_chatRaised)))
+          g_chatRaised = true;
+        else if (inOcc)
+          g_chatRaised = false;
+        if (g_chatRaised != prevRaised) {
+          char b[160];
+          std::snprintf(b, sizeof(b), "RAISE now=%d inChat=%d inMain=%d inOcc=%d occludedClick=%d", g_chatRaised ? 1 : 0, inChat ? 1 : 0, inMain ? 1 : 0, inOcc ? 1 : 0, occludedClick ? 1 : 0);
+          IdDiagLog(b); // TEMP-PROBE2
+        }
+      }
       occludedClick = !g_chatRaised && inChat && inOcc;
     }
     if (message == WM_SETCURSOR && LOWORD(lp)==HTCLIENT && OwnedPoint(x,y) && !ExpandedMapSuppressesCursor()) {
@@ -8235,17 +8252,6 @@ void DrawHudQuarmWorldPass(IDirect3DDevice8* device) {
   }
   DrawHudWorldBars(device,saved);
   DrawChatBubbles(device, view);
-  { // Gusto Chat + menu at the native-window layer: drawn inside the game's
-    // scene before its UI pass, so native windows (spellbook, inventory,
-    // tooltips, options) occlude them just like Main Chat. Owns the
-    // per-frame buttons reset.
-    canvas.Depth(false);
-    if (!g_chatRaised) {
-      buttons.clear();
-      if (cfg.advChat) DrawAdvChatWindow(view);
-    }
-    if (menu && !g_chatRaised) DrawMenu(view);
-  }
   canvas.Flush();
   device->ApplyStateBlock(saved);
 
@@ -11018,14 +11024,53 @@ void DrawHudOverlay(IDirect3DDevice8 *device, void *render) {
   if (FAILED(device->GetViewport(&viewport)))
     return;
   canvas.Begin();
-  // Gusto Chat + menu normally draw in the world pass clipped by native
-  // windows (Main Chat layer); when raised by a click they draw here instead,
-  // over native windows, and own the buttons reset for this frame.
-  if (g_chatRaised) {
-    buttons.clear();
-    if (cfg.advChat) DrawAdvChatWindow(viewport);
-    if (menu) DrawMenu(viewport);
+  // Gusto Chat + menu layer (own the buttons reset for this frame):
+  // lowered = dimmed underlay over native windows + full-alpha clipped
+  // overdraw where uncovered (no holes through translucent windows);
+  // raised = full-alpha over everything.
+  buttons.clear();
+  if (cfg.advChat) {
+    if (g_chatRaised) {
+      DrawAdvChatWindow(viewport);
+    } else {
+      struct OccRect { float l, t, r, b; };
+      OccRect chatR;
+      if (advChatBounds.w > 0)
+        chatR = {advChatBounds.x, advChatBounds.y, advChatBounds.x + advChatBounds.w, advChatBounds.y + advChatBounds.h};
+      else
+        chatR = {cfg.advChatX, cfg.advChatY, cfg.advChatX + cfg.advChatW, cfg.advChatY + cfg.advChatH};
+      std::vector<OccRect> vis{chatR};
+      for (const auto& o : HudNativeOccluderRects()) {
+        if (vis.empty()) break;
+        std::vector<OccRect> next;
+        for (const auto& r : vis) {
+          const float il = std::max(r.l, o.l), it = std::max(r.t, o.t);
+          const float ir = std::min(r.r, o.r), ib = std::min(r.b, o.b);
+          if (il >= ir || it >= ib) { next.push_back(r); continue; }
+          if (r.t < it) next.push_back({r.l, r.t, r.r, it});
+          if (ib < r.b) next.push_back({r.l, ib, r.r, r.b});
+          if (r.l < il) next.push_back({r.l, it, il, ib});
+          if (ir < r.r) next.push_back({ir, it, r.r, ib});
+        }
+        vis = std::move(next);
+      }
+      const bool fullyVisible = vis.size() == 1 && vis[0].l == chatR.l && vis[0].t == chatR.t &&
+                                vis[0].r == chatR.r && vis[0].b == chatR.b;
+      if (fullyVisible) {
+        DrawAdvChatWindow(viewport);
+      } else {
+        canvas.SetAlphaScale(0.35f);
+        DrawAdvChatWindow(viewport);
+        canvas.SetAlphaScale(1.f);
+        for (const auto& r : vis) {
+          canvas.SetClipRect(true, r.l, r.t, r.r, r.b);
+          DrawAdvChatWindow(viewport);
+        }
+        canvas.SetClipRect(false, 0, 0, 0, 0);
+      }
+    }
   }
+  if (menu) DrawMenu(viewport);
   DrawOverheadBars(render,viewport,player,2);
   if (fullMap || mapGesture.preview)
     DrawFullMap(player, viewport);
@@ -11055,22 +11100,6 @@ void DrawHudOverlay(IDirect3DDevice8 *device, void *render) {
     ShowCursor(TRUE);
   }
   ZealSetInternalCursorEnable(!osCursor && !panHiding);
-  if (!g_chatRaised && cfg.advChat && advChatBounds.w > 0) {
-    // Composite native windows overlapping the lowered chat back over it by
-    // replaying their Draw: their alpha blends over the chat pixels beneath
-    // (no hole-punching to the world behind translucent window areas).
-    const float cl = advChatBounds.x, ct = advChatBounds.y;
-    const float cr = cl + advChatBounds.w, cb = ct + advChatBounds.h;
-    for (const auto& pr : HudNativeOccluderWindows()) {
-      const HudOccRect& o = pr.second;
-      if (o.r <= cl || o.l >= cr || o.b <= ct || o.t >= cb) continue;
-      void* tbl = nullptr;
-      Read(pr.first, 0, tbl);
-      void* fn = nullptr;
-      if (tbl) Read(tbl, 0xc, fn);
-      if (fn) reinterpret_cast<void(__thiscall*)(void*)>(fn)(pr.first);
-    }
-  }
   canvas.Flush();
 }
 void RemoveHudSpawn(std::uint32_t id,void* object) {
