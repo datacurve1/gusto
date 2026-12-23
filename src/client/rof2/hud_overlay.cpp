@@ -25,6 +25,9 @@
 #include <array>
 #include <random>
 #include <deque>
+#include <mutex>
+#include <thread>
+#include <wininet.h>
 #include <list>
 #include <atomic>
 #include <charconv>
@@ -186,6 +189,9 @@ void CfApplyLifetapFilter(); // Zeal chatfilter lifetap level byte
 void SnTick(); // Zeal nameplate raid-shownames check
 void SnSetRaidShownames(int value);
 bool SnHandleShownames(const std::vector<std::string>& args);
+void QeTick(); // QuarmChar-Exporter capture/upload poll
+void QeCaptureLine(const char* text, int chatColor);
+bool QeHandleExport(const std::vector<std::string>& args);
 int IdAltDown(); // fwd (defined with item-display block)
 void SsWriteVTableSlot(void* vtbl, std::size_t off, void* fn); // fwd
 void UiInspectInstallVtablePatch(); // Zeal ui_inspect shared-vtable alt-click hook
@@ -1635,7 +1641,7 @@ void AdvSendChatInput() {
   if (text.empty()) { advChatInput.clear(); advChatCursor = 0; return; }
   if (advChatHistory.empty() || advChatHistory.back() != text) advChatHistory.push_back(text);
   advChatHistIdx = -1;
-  const std::string cmd = (text[0] == '/') ? text : cfg.advInputChannel + " " + text;
+  const std::string cmd = (text[0] == '/' || text[0] == '#') ? text : cfg.advInputChannel + " " + text;
   // SubmitHudCommand calls the original InterpretCmd directly, bypassing the
   // detour, so Gusto-only commands (/ct, /gusto, ...) must be handled here.
   bool handled = false;
@@ -6659,6 +6665,7 @@ int __cdecl ProcessMouseAndGetKeyHook(){
   P10Tick(); // Zeal page10_binds social queue
   OfTick(); // Zeal outputfile popflags sends/finish
   SnTick(); // Zeal nameplate raid shownames transition check
+  QeTick(); // QuarmChar-Exporter capture/upload poll
   return result;
 }
 using ProcMouseFn=void(__fastcall*)(void*,void*,int);
@@ -7114,7 +7121,7 @@ std::vector<std::string> ZealCommandMatches(const std::string& prefix){
       if(!name.empty()&&ZealStartsWithCi(name,prefix)&&(localized.empty()||name!=localized))result.push_back(name);
     }
   }
-  static const char* kGustoCommands[]={"/gusto","/assistbar","/raidbars","/targetring","/timestamp","/triggers","/abbreviatedchat","/classchatcolors","/ct","/tag","/pipe","/pipedelay","/pipeverbose","/pipespells","/pipeconsider","/camera","/map","/minimap","/fcd","/drag","/sit","/autoaaswitch","/buffpos","/helptarget","/resetexp","/targetprevious","/tellconsent","/replyconsent","/consentclerics","/consentmonks","/consentrogues","/melody","/mel","/stopsong","/ctjoin","/spelleffects","/spellfx","/autofire","/af","/bandolier","/band","/bd","/singleclick","/sortgroup","/sg","/timer","/zealinput","/autoconsent","/classicclasses","/autoraidinvite","/optchat","/raidmove","/raidpromote","/raidmoves","/cc","/ari","/rm","/rp","/outputfile","/output","/out"};
+  static const char* kGustoCommands[]={"/gusto","/assistbar","/raidbars","/targetring","/timestamp","/triggers","/abbreviatedchat","/classchatcolors","/ct","/tag","/pipe","/pipedelay","/pipeverbose","/pipespells","/pipeconsider","/camera","/map","/minimap","/fcd","/drag","/sit","/autoaaswitch","/buffpos","/helptarget","/resetexp","/targetprevious","/tellconsent","/replyconsent","/consentclerics","/consentmonks","/consentrogues","/melody","/mel","/stopsong","/ctjoin","/spelleffects","/spellfx","/autofire","/af","/bandolier","/band","/bd","/singleclick","/sortgroup","/sg","/timer","/zealinput","/autoconsent","/classicclasses","/autoraidinvite","/optchat","/raidmove","/raidpromote","/raidmoves","/cc","/ari","/rm","/rp","/outputfile","/output","/out","#export","/export"};
   for(const char* c:kGustoCommands)
     if(ZealStartsWithCi(c,prefix)&&std::find(result.begin(),result.end(),c)==result.end())result.push_back(c);
   return result;
@@ -11443,6 +11450,7 @@ bool XtellRecentInvalidCmd(const char* text) {
 void HudChatText(const char* text, int chatColor) {
   if(!text)return;
   Guard guard;
+  QeCaptureLine(text, chatColor); // QuarmChar-Exporter server-reply capture (raw lines)
   if (XtellRecentInvalidCmd(text)) return; // game rejects the xtell-shaped command; omit entirely
   if (CfShouldSuppressText(text, chatColor)) return; // Zeal chatfilter suppression
   std::string aiReplaced;
@@ -17119,6 +17127,775 @@ bool SnHandleShownames(const std::vector<std::string>& args) {
   return true;
 }
 
+
+// ---- QuarmChar-Exporter port (#export Quarm -> Vanguard) ----
+// Adapted from the standalone QuarmChar-Exporter .asi (~/sus/source):
+// rich local export file (character/inventory/currency/keys/all skills/
+// all AAs/spellbook/flags + captured #popflags 1-5 and /keys replies)
+// plus the server-shaped Vanguard importer upload payload.
+struct QeWalkedItem { std::string location; void* item; };
+std::string QeSanitizeTsv(const std::string& in) {
+  std::string out = in;
+  for (char& ch : out)
+    if (ch == '\t' || ch == '\r' || ch == '\n') ch = ' ';
+  return out;
+}
+std::string QeSanitizeFilename(const std::string& in) {
+  std::string out;
+  for (unsigned char ch : in) {
+    if ((ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9') || ch == ' ' ||
+        ch == '_' || ch == '-')
+      out += static_cast<char>(ch);
+    else if (ch == '.')
+      out += '.';
+    else
+      out += '_';
+  }
+  while (!out.empty() && out.front() == '.') out.erase(out.begin());
+  while (!out.empty() && out.back() == '.') out.pop_back();
+  return out;
+}
+bool QeNameLooksLikeKey(const std::string& name) {
+  const std::string lower = hud::LowerAscii(name);
+  std::size_t pos = 0;
+  while ((pos = lower.find("key", pos)) != std::string::npos) {
+    const bool beforeOk = (pos == 0) || !std::isalpha((unsigned char)lower[pos - 1]);
+    const std::size_t after = pos + 3;
+    const bool afterOk = (after >= lower.size()) || !std::isalpha((unsigned char)lower[after]);
+    if (beforeOk && afterOk) return true;
+    pos = after;
+  }
+  return false;
+}
+bool QeIsReadableRange(const void* ptr, std::size_t size) {
+  if (!ptr || size == 0) return false;
+  const std::uintptr_t begin = reinterpret_cast<std::uintptr_t>(ptr);
+  std::uintptr_t addr = begin;
+  const std::uintptr_t end = begin + size;
+  while (addr < end) {
+    MEMORY_BASIC_INFORMATION mbi{};
+    if (VirtualQuery(reinterpret_cast<LPCVOID>(addr), &mbi, sizeof(mbi)) == 0) return false;
+    if (mbi.State != MEM_COMMIT) return false;
+    if ((mbi.Protect & PAGE_NOACCESS) || (mbi.Protect & PAGE_GUARD)) return false;
+    const std::uintptr_t regionEnd = reinterpret_cast<std::uintptr_t>(mbi.BaseAddress) + mbi.RegionSize;
+    addr = regionEnd > addr ? regionEnd : addr + 1;
+  }
+  return true;
+}
+std::array<BYTE, 228> QeSnapshotAARanks(void* self) {
+  std::array<BYTE, 228> ranks{};
+  ranks.fill(0);
+  void* actor = nullptr;
+  if (self) Read(self, 0x84, actor);
+  constexpr std::size_t kAABytes = 0x338 + 228;
+  if (actor && QeIsReadableRange(actor, kAABytes)) {
+    SIZE_T got = 0;
+    ReadProcessMemory(GetCurrentProcess(), static_cast<BYTE*>(actor) + 0x338, ranks.data(), ranks.size(), &got);
+  } else if (actor) {
+    static bool warned = false;
+    if (!warned) {
+      warned = true;
+      char buf[192];
+      std::snprintf(buf, sizeof(buf),
+                    "QuarmChar-Exporter: ActorInfo unreadable (0x%p); AA ranks will export as 0. Please report this.",
+                    actor);
+      SsPrint(buf);
+    }
+  }
+  return ranks;
+}
+std::string QeRenderInventory(void* ci, std::vector<QeWalkedItem>* items, bool newFormat) {
+  const std::string t = "\t";
+  std::ostringstream oss;
+  oss << "Location" << t << "Name" << t << "ID" << t << (newFormat ? "Count/Charges" : "Count") << t << "Slots"
+      << std::endl;
+  auto pushItem = [&](const std::string& loc, void* item) {
+    if (items) items->push_back({loc, item});
+  };
+  auto renderItem = [&](const std::string& loc, void* item, bool expandContainer) {
+    if (item && expandContainer && OfIsContainer(item)) {
+      const int capacity = IdByteAt(item, 0x10d);
+      pushItem(loc, item);
+      oss << loc << t << BdItemName(item) << t << BdItemId(item) << t << 1 << t << capacity << std::endl;
+      for (int j = 0; j < capacity && j < 10; ++j) {
+        void* sub = nullptr;
+        Read(item, std::size_t(0xe4 + j * 4), sub);
+        const std::string bloc = loc + "-Slot" + std::to_string(j + 1);
+        if (sub) pushItem(bloc, sub);
+        oss << bloc << t << (sub ? BdItemName(sub) : "Empty") << t << (sub ? BdItemId(sub) : 0) << t
+            << (sub ? (int)IdByteAt(sub, 0x116) : 0) << t << 0 << std::endl;
+      }
+    } else if (item) {
+      pushItem(loc, item);
+      oss << loc << t << BdItemName(item) << t << BdItemId(item) << t << (int)IdByteAt(item, 0x116) << t << 0
+          << std::endl;
+    } else {
+      oss << loc << t << "Empty" << t << 0 << t << 0 << t << 0 << std::endl;
+    }
+  };
+  for (int i = 0; i < 21; ++i) {
+    void* item = nullptr;
+    Read(ci, std::size_t(0xd7c + i * 4), item);
+    renderItem(OfEquipSlotName(i, newFormat), item, false);
+  }
+  for (int i = 0; i < 8; ++i) {
+    void* item = nullptr;
+    Read(ci, std::size_t(0xdd0 + i * 4), item);
+    renderItem("General" + std::to_string(i + 1), item, true);
+  }
+  ULONGLONG coin = (ULONGLONG)IdDwordAt(ci, 0xb68) * 1000 + (ULONGLONG)IdDwordAt(ci, 0xb6c) * 100 +
+                   (ULONGLONG)IdDwordAt(ci, 0xb70) * 10 + IdDwordAt(ci, 0xb74);
+  oss << "General-Coin" << t << "Currency" << t << 0 << t << coin << t << 0 << std::endl;
+  {
+    void* item = BdCursorItem(ci);
+    if (item) {
+      renderItem("Held", item, true);
+    } else {
+      ULONGLONG ccoin = (ULONGLONG)IdDwordAt(ci, 0xb88) * 1000 + (ULONGLONG)IdDwordAt(ci, 0xb8c) * 100 +
+                        (ULONGLONG)IdDwordAt(ci, 0xb90) * 10 + IdDwordAt(ci, 0xb94);
+      if (ccoin != 0)
+        oss << "Held" << t << "Currency" << t << 0 << t << ccoin << t << 0 << std::endl;
+      else
+        oss << "Held" << t << "Empty" << t << 0 << t << 0 << t << 0 << std::endl;
+    }
+  }
+  const int personal = OfPersonalBankSlots();
+  const int total = OfTotalBankSlots();
+  for (int i = 0; i < total; ++i) {
+    void* item = nullptr;
+    Read(ci, std::size_t(0x20b4 + i * 4), item);
+    const std::string loc = std::string(i < personal ? "Bank" : "SharedBank") +
+                            std::to_string(i < personal ? i + 1 : i + 1 - personal);
+    renderItem(loc, item, true);
+  }
+  ULONGLONG bcoin = (ULONGLONG)IdDwordAt(ci, 0xb78) * 1000 + (ULONGLONG)IdDwordAt(ci, 0xb7c) * 100 +
+                    (ULONGLONG)IdDwordAt(ci, 0xb80) * 10 + IdDwordAt(ci, 0xb84);
+  oss << "Bank-Coin" << t << "Currency" << t << 0 << t << bcoin << t << 0 << std::endl;
+  return oss.str();
+}
+struct QeSkillName { int id; const char* name; };
+constexpr QeSkillName kQeSkillNames[] = {
+    {0, "1HBlunt"},
+    {1, "1HSlashing"},
+    {2, "2HBlunt"},
+    {3, "2HSlashing"},
+    {4, "Abjuration"},
+    {5, "Alteration"},
+    {6, "ApplyPoison"},
+    {7, "Archery"},
+    {8, "Backstab"},
+    {9, "BindWound"},
+    {10, "Bash"},
+    {11, "Block"},
+    {12, "BrassInstruments"},
+    {13, "Channeling"},
+    {14, "Conjuration"},
+    {15, "Defense"},
+    {16, "Disarm"},
+    {17, "DisarmTraps"},
+    {18, "Divination"},
+    {19, "Dodge"},
+    {20, "DoubleAttack"},
+    {21, "DragonPunch"},
+    {22, "DualWield"},
+    {23, "EagleStrike"},
+    {24, "Evocation"},
+    {25, "FeignDeath"},
+    {26, "FlyingKick"},
+    {27, "Forage"},
+    {28, "HandtoHand"},
+    {29, "Hide"},
+    {30, "Kick"},
+    {31, "Meditate"},
+    {32, "Mend"},
+    {33, "Offense"},
+    {34, "Parry"},
+    {35, "PickLock"},
+    {36, "1HPiercing"},
+    {37, "Riposte"},
+    {38, "RoundKick"},
+    {39, "SafeFall"},
+    {40, "SenseHeading"},
+    {41, "Singing"},
+    {42, "Sneak"},
+    {43, "SpecializeAbjure"},
+    {44, "SpecializeAlteration"},
+    {45, "SpecializeConjuration"},
+    {46, "SpecializeDivination"},
+    {47, "SpecializeEvocation"},
+    {48, "PickPockets"},
+    {49, "StringedInstruments"},
+    {50, "Swimming"},
+    {51, "Throwing"},
+    {52, "TigerClaw"},
+    {53, "Tracking"},
+    {54, "WindInstruments"},
+    {55, "Fishing"},
+    {56, "MakePoison"},
+    {57, "Tinkering"},
+    {58, "Research"},
+    {59, "Alchemy"},
+    {60, "Baking"},
+    {61, "Tailoring"},
+    {62, "SenseTraps"},
+    {63, "Blacksmithing"},
+    {64, "Fletching"},
+    {65, "Brewing"},
+    {66, "AlcoholTolerance"},
+    {67, "Begging"},
+    {68, "JewelryMaking"},
+    {69, "Pottery"},
+    {70, "PercussionInstruments"},
+    {71, "Intimidation"},
+    {72, "Berserking"},
+    {73, "Taunt"},};
+const char* QeSkillNameFor(int id) {
+  for (const auto& s : kQeSkillNames)
+    if (s.id == id) return s.name;
+  return "Unknown";
+}
+std::string QeCharName(void* ci) {
+  char buf[64] = {};
+  if (ci) Read(ci, 0x02, buf);
+  buf[63] = 0;
+  return buf;
+}
+std::string QeBuildCharacterSection(void* self, void* ci) {
+  const std::string t = "\t";
+  std::ostringstream oss;
+  oss << "Character" << t << "Name" << t << "LastName" << t << "Level" << t << "Class" << t << "Race" << t
+      << "Gender" << t << "Deity" << t << "Guild" << t << "GuildRank" << t << "BaseSTR" << t << "BaseSTA" << t
+      << "BaseCHA" << t << "BaseDEX" << t << "BaseINT" << t << "BaseAGI" << t << "BaseWIS" << std::endl;
+  char lastBuf[71] = {};
+  Read(ci, 0x42, lastBuf);
+  lastBuf[70] = 0;
+  std::string guildName = OfGuildName((short)IdWordAt(self, 0xa0));
+  if (guildName.empty()) guildName = "None";
+  oss << "Character" << t << QeCharName(ci) << t << lastBuf << t << IdWordAt(ci, 0x90) << t
+      << (int)IdByteAt(ci, 0x8c) << t << IdWordAt(ci, 0x8a) << t << IdWordAt(ci, 0x88) << t << IdWordAt(ci, 0x134c)
+      << t << guildName << t << (int)IdByteAt(ci, 0x1363) << t << IdWordAt(ci, 0xa0) << t << IdWordAt(ci, 0xa2)
+      << t << IdWordAt(ci, 0xa4) << t << IdWordAt(ci, 0xa6) << t << IdWordAt(ci, 0xa8) << t << IdWordAt(ci, 0xaa)
+      << t << IdWordAt(ci, 0xac) << std::endl;
+  return oss.str();
+}
+std::string QeBuildSpellbookSection(void* ci, bool forUpload) {
+  const std::string t = "\t";
+  const BYTE myClass = IdByteAt(ci, 0x8c);
+  std::ostringstream oss;
+  oss << "Index" << t << "SpellId" << t << "Level" << t << "Name" << std::endl;
+  for (int i = 0; i < 512; ++i) {
+    const int spellId = IdWordAt(ci, std::size_t(0x732 + i * 2));
+    if (spellId == 0 || spellId == 0xffff) continue;
+    void* spell = SsSpellById(spellId);
+    const int level = spell ? IdByteAt(spell, std::size_t(0x9c + myClass)) : -1;
+    if (forUpload && level < 0) continue;
+    const std::string name = spell ? SsSpellName(spell) : "Unknown";
+    oss << i << t << spellId << t << level << t << QeSanitizeTsv(name.empty() ? "Unknown" : name) << std::endl;
+  }
+  return oss.str();
+}
+std::string QeBuildBody(void* self, void* ci, const std::string& inventoryText,
+                        const std::vector<QeWalkedItem>& items, const std::array<BYTE, 228>& aaRanks) {
+  const std::string t = "\t";
+  std::ostringstream oss;
+  oss << QeBuildCharacterSection(self, ci);
+  oss << inventoryText;
+  oss << "Location" << t << "Platinum" << t << "Gold" << t << "Silver" << t << "Copper" << t << "TotalCopper"
+      << std::endl;
+  auto coinRow = [&](const char* loc, DWORD plat, DWORD gold, DWORD silver, DWORD copper) {
+    const ULONGLONG total = (ULONGLONG)plat * 1000 + (ULONGLONG)gold * 100 + (ULONGLONG)silver * 10 + copper;
+    oss << loc << t << plat << t << gold << t << silver << t << copper << t << total << std::endl;
+  };
+  coinRow("General", IdDwordAt(ci, 0xb68), IdDwordAt(ci, 0xb6c), IdDwordAt(ci, 0xb70), IdDwordAt(ci, 0xb74));
+  coinRow("Held", IdDwordAt(ci, 0xb88), IdDwordAt(ci, 0xb8c), IdDwordAt(ci, 0xb90), IdDwordAt(ci, 0xb94));
+  coinRow("Bank", IdDwordAt(ci, 0xb78), IdDwordAt(ci, 0xb7c), IdDwordAt(ci, 0xb80), IdDwordAt(ci, 0xb84));
+  oss << "Location" << t << "Name" << t << "ID" << t << "Count/Charges" << t << "UseType" << t << "Match"
+      << std::endl;
+  for (const auto& w : items) {
+    void* item = w.item;
+    if (!item) continue;
+    const char* match = nullptr;
+    int useType = -1;
+    const BYTE itemType = IdByteAt(item, 0xb2);
+    if (itemType == 0) {
+      useType = IdByteAt(item, 0xfd); // Common.Skill (item-use type for common items)
+      if (useType == 33)
+        match = "ItemTypeKey";
+      else if (useType == 39)
+        match = "ItemTypeKey2";
+      else if (useType == 12)
+        match = "LockPick";
+    }
+    if (!match && QeNameLooksLikeKey(BdItemName(item))) match = "NameContainsKey";
+    if (!match) continue;
+    const int count = (itemType == 0) ? (int)IdByteAt(item, 0x116) : 1;
+    oss << w.location << t << BdItemName(item) << t << BdItemId(item) << t << count << t << useType << t << match
+        << std::endl;
+  }
+  oss << "SkillID" << t << "SkillName" << t << "Level" << std::endl;
+  for (int i = 0; i < 74; ++i) oss << i << t << QeSkillNameFor(i) << t << IdWordAt(ci, std::size_t(0xba8 + i * 2)) << std::endl;
+  oss << "AAIndex" << t << "Rank" << std::endl;
+  for (int i = 0; i <= 227; ++i) oss << i << t << (int)aaRanks[(std::size_t)i] << std::endl;
+  oss << QeBuildSpellbookSection(ci, false);
+  oss << "Flag" << t << "Value" << std::endl;
+  const DWORD charExp = IdDwordAt(ci, 0xd3c);
+  char hexbuf[32];
+  std::snprintf(hexbuf, sizeof(hexbuf), "0x%02x", (unsigned)(charExp & 0xFF));
+  oss << "ExpansionsCharInfoHex" << t << hexbuf << std::endl;
+  oss << "ExpansionsCharInfoDec" << t << charExp << std::endl;
+  oss << "ExpansionKunark" << t << ((charExp & 0x01) ? 1 : 0) << std::endl;
+  oss << "ExpansionVelious" << t << ((charExp & 0x02) ? 1 : 0) << std::endl;
+  oss << "ExpansionLuclin" << t << ((charExp & 0x04) ? 1 : 0) << std::endl;
+  oss << "ExpansionPlanesOfPower" << t << ((charExp & 0x08) ? 1 : 0) << std::endl;
+  auto opFlag = [&](std::uintptr_t va) {
+    int v = 0;
+    const auto a = VA(va, 4);
+    if (a) Read(reinterpret_cast<void*>(a), 0, v);
+    return v != 0 ? 1 : 0;
+  };
+  oss << "OPExpansionInfoKunark" << t << opFlag(0x7cf1e8) << std::endl;
+  oss << "OPExpansionInfoVelious" << t << opFlag(0x7cf1ec) << std::endl;
+  oss << "OPExpansionInfoLuclin" << t << opFlag(0x7cf1f0) << std::endl;
+  oss << "OPExpansionInfoPlanesOfPower" << t << opFlag(0x7cf1f4) << std::endl;
+  oss << "AlternateAdvancementExperience" << t << IdDwordAt(ci, 0x1528) << std::endl;
+  oss << "AlternateAdvancementUnspent" << t << IdWordAt(ci, 0x170a) << std::endl;
+  oss << "AlternateAdvancementShareOfExpPercent" << t << (int)IdByteAt(ci, 0x152d) << std::endl;
+  oss << "AnonymousState" << t << (int)IdByteAt(ci, 0x1361) << std::endl;
+  void* actor = nullptr;
+  Read(self, 0x84, actor);
+  void* viewActor = nullptr;
+  if (actor) Read(actor, 0, viewActor);
+  if (actor && QeIsReadableRange(actor, 0x338 + 228) && viewActor && QeIsReadableRange(viewActor, 0x10)) {
+    std::snprintf(hexbuf, sizeof(hexbuf), "0x%08x", (unsigned)IdDwordAt(viewActor, 0xc));
+    oss << "SelfViewActorFlags" << t << hexbuf << std::endl;
+  } else {
+    oss << "SelfViewActorFlags" << t << "unavailable" << std::endl;
+  }
+  return oss.str();
+}
+struct QeUploadPayloads { std::string characterText; std::string spellbookText; };
+QeUploadPayloads QeBuildUploadPayloads(void* self, void* ci, const std::array<BYTE, 228>& aaRanks) {
+  const std::string t = "\t";
+  std::ostringstream oss;
+  oss << QeBuildCharacterSection(self, ci);
+  oss << QeRenderInventory(ci, nullptr, false);
+  oss << "AAIndex" << t << "Rank" << std::endl;
+  for (int i = 0; i <= 227; ++i)
+    if (aaRanks[(std::size_t)i] > 0) oss << i << t << (int)aaRanks[(std::size_t)i] << std::endl;
+  oss << "SkillID" << t << "Value" << std::endl;
+  for (int i = 0; i < 74; ++i) oss << i << t << IdWordAt(ci, std::size_t(0xba8 + i * 2)) << std::endl;
+  std::string content = oss.str();
+  content += "Checksum\t" + std::to_string(OfCrc32(content)) + "\n";
+  QeUploadPayloads payloads;
+  payloads.characterText = std::move(content);
+  payloads.spellbookText = QeBuildSpellbookSection(ci, true);
+  return payloads;
+}
+using QeChatLines = std::vector<std::pair<short, std::string>>;
+constexpr int kQeNumPhases = 6; // #popflags 1..5, then /keys
+constexpr const char* kQePhaseHeaders[kQeNumPhases] = {"PopFlags1Line", "PopFlags2Line", "PopFlags3Line",
+                                                       "PopFlags4Line", "PopFlags5Line", "KeysLine"};
+ULONGLONG constexpr kQeInitialWaitMs = 8000;
+ULONGLONG constexpr kQePhaseWaitMs = 4000;
+ULONGLONG constexpr kQeIdleMs = 2500;
+ULONGLONG constexpr kQePhaseMaxMs = 12000;
+struct QeCaptureState {
+  bool active = false;
+  int phase = 0;
+  ULONGLONG idleDeadline = 0;
+  ULONGLONG hardDeadline = 0;
+  std::string filename;
+  std::string body;
+  std::array<QeChatLines, kQeNumPhases> phaseLines;
+  std::string account;
+  std::string sourceChar;
+  std::string uploadCharacterText;
+  std::string uploadSpellbookText;
+};
+QeCaptureState g_qeCapture;
+void QeCaptureLine(const char* text, int chatColor) {
+  if (!g_qeCapture.active || !text || !text[0]) return;
+  const int idx = g_qeCapture.phase >= kQeNumPhases ? kQeNumPhases - 1 : g_qeCapture.phase;
+  if (idx < 0) return;
+  g_qeCapture.phaseLines[(std::size_t)idx].emplace_back((short)chatColor, std::string(text));
+  g_qeCapture.idleDeadline = GetTickCount64() + kQeIdleMs;
+}
+bool QeWriteFile(const std::string& filename, const std::string& content) {
+  std::ofstream file((SpellGameDirectory() / std::filesystem::path(filename)).string());
+  if (!file) return false;
+  file << content;
+  file.close();
+  return !file.fail();
+}
+void QeAppendCapturedSection(std::ostringstream& oss, const char* header, const QeChatLines* lines, bool queried,
+                             const char* notQueriedNote, const char* noReplyNote) {
+  const std::string t = "\t";
+  oss << header << t << "Channel" << t << "Text" << std::endl;
+  if (!queried) {
+    oss << 0 << t << -1 << t << notQueriedNote << std::endl;
+  } else if (!lines || lines->empty()) {
+    oss << 0 << t << -1 << t << noReplyNote << std::endl;
+  } else {
+    int n = 1;
+    for (const auto& line : *lines) oss << n++ << t << line.first << t << QeSanitizeTsv(line.second) << std::endl;
+  }
+}
+std::string QeAppendServerRepliesAndChecksum(std::string content,
+                                             const std::array<QeChatLines, kQeNumPhases>* phaseLines, bool queried) {
+  std::ostringstream oss;
+  for (int i = 0; i < kQeNumPhases; ++i) {
+    const QeChatLines* lines = phaseLines ? &(*phaseLines)[(std::size_t)i] : nullptr;
+    if (i < 5) {
+      const std::string notQueried =
+          "(server #popflags " + std::to_string(i + 1) + " not queried; local export. Run #export without 'local' to capture them.)";
+      const std::string noReply =
+          "(no #popflags " + std::to_string(i + 1) + " reply captured within the capture window)";
+      QeAppendCapturedSection(oss, kQePhaseHeaders[i], lines, queried, notQueried.c_str(), noReply.c_str());
+    } else {
+      QeAppendCapturedSection(oss, kQePhaseHeaders[i], lines, queried,
+                              "(/keys not run; local export. The Keys section above lists keys found in inventory.)",
+                              "(no /keys reply captured; /keys may have opened a window instead of printing to chat. "
+                              "The Keys section above lists keys found in inventory.)");
+    }
+  }
+  content += oss.str();
+  content += "Checksum\t" + std::to_string(OfCrc32(content)) + "\n";
+  return content;
+}
+// ---- Vanguard importer upload (WinINet, worker thread) ----
+struct QeUploadState { bool active = false; bool finished = false; std::string message; };
+std::mutex g_qeUploadMutex;
+QeUploadState g_qeUpload;
+constexpr const char* kQeImporterHost = "vg.southerncodeworks.com";
+constexpr INTERNET_PORT kQeImporterPort = 443;
+constexpr const char* kQeImporterPath = "/upload";
+constexpr const char* kQeBoundary = "----QuarmCharExporterBoundary7MA4YWxkTrZu0gW";
+void QeFinishUpload(std::string message) {
+  std::lock_guard<std::mutex> lock(g_qeUploadMutex);
+  g_qeUpload.finished = true;
+  g_qeUpload.message = std::move(message);
+}
+std::string QeReadAll(HINTERNET request) {
+  std::string body;
+  char buf[4096];
+  DWORD read = 0;
+  while (InternetReadFile(request, buf, sizeof(buf), &read) && read > 0) body.append(buf, read);
+  return body;
+}
+std::string QeExtractImporterErrors(const std::string& html) {
+  const std::size_t marker = html.find("The submission could not be accepted.");
+  if (marker == std::string::npos) return "";
+  const std::size_t listEnd = html.find("</ul>", marker);
+  std::string joined;
+  std::size_t pos = marker;
+  for (int count = 0; count < 4; ++count) {
+    const std::size_t li = html.find("<li>", pos);
+    const std::size_t liEnd = (li == std::string::npos) ? std::string::npos : html.find("</li>", li);
+    if (li == std::string::npos || liEnd == std::string::npos ||
+        (listEnd != std::string::npos && liEnd > listEnd))
+      break;
+    const std::string text = html.substr(li + 4, liEnd - li - 4);
+    std::string clean;
+    bool inTag = false;
+    for (char ch : text) {
+      if (ch == '<') inTag = true;
+      if (!inTag) clean += ch;
+      if (ch == '>') inTag = false;
+    }
+    auto replaceAll = [&clean](const char* from, const char* to) {
+      const std::string needle(from);
+      std::size_t at = 0;
+      while ((at = clean.find(needle, at)) != std::string::npos) {
+        clean.replace(at, needle.size(), to);
+        at += std::string(to).size();
+      }
+    };
+    replaceAll("&amp;", "&");
+    replaceAll("&quot;", "\"");
+    replaceAll("&#039;", "'");
+    replaceAll("&lt;", "<");
+    replaceAll("&gt;", ">");
+    if (!joined.empty()) joined += " ";
+    joined += clean;
+    pos = liEnd + 5;
+  }
+  return joined;
+}
+std::string QeExtractCsrfToken(const std::string& html) {
+  const std::size_t namePos = html.find("_token");
+  if (namePos == std::string::npos) return "";
+  const std::size_t valuePos = html.find("value=", namePos);
+  if (valuePos == std::string::npos) return "";
+  const std::size_t quote = html.find('"', valuePos);
+  if (quote == std::string::npos || quote + 1 >= html.size()) return "";
+  const std::size_t end = html.find('"', quote + 1);
+  if (end == std::string::npos) return "";
+  return html.substr(quote + 1, end - quote - 1);
+}
+void QeAppendPart(std::string* body, const char* name, const char* filename, const std::string* value) {
+  *body += "--";
+  *body += kQeBoundary;
+  *body += "\r\nContent-Disposition: form-data; name=\"";
+  *body += name;
+  *body += '"';
+  if (filename) {
+    *body += "; filename=\"";
+    *body += filename;
+    *body += "\"\r\nContent-Type: text/plain";
+  }
+  *body += "\r\n\r\n";
+  if (value) *body += *value;
+  *body += "\r\n";
+}
+void QeDoUpload(std::string accountName, std::string characterText, std::string spellbookText,
+                std::string popflagsText, std::string keysText, std::string characterFilename,
+                std::string spellbookFilename, std::string popflagsFilename, std::string keysFilename) {
+  HINTERNET session = InternetOpenA("QuarmChar-Exporter/1.0", INTERNET_OPEN_TYPE_DIRECT, nullptr, nullptr, 0);
+  if (!session) {
+    QeFinishUpload("QuarmChar-Exporter: upload FAILED (could not open network session).");
+    return;
+  }
+  DWORD timeoutMs = 15000;
+  InternetSetOptionA(session, INTERNET_OPTION_CONNECT_TIMEOUT, &timeoutMs, sizeof(timeoutMs));
+  InternetSetOptionA(session, INTERNET_OPTION_SEND_TIMEOUT, &timeoutMs, sizeof(timeoutMs));
+  InternetSetOptionA(session, INTERNET_OPTION_RECEIVE_TIMEOUT, &timeoutMs, sizeof(timeoutMs));
+  std::string result;
+  HINTERNET connect = InternetConnectA(session, kQeImporterHost, kQeImporterPort, nullptr, nullptr,
+                                       INTERNET_SERVICE_HTTP, 0, 0);
+  if (!connect) {
+    result = "QuarmChar-Exporter: upload FAILED (could not connect to importer at " +
+             std::string(kQeImporterHost) + ").";
+  } else {
+    std::string token;
+    HINTERNET getReq = HttpOpenRequestA(connect, "GET", kQeImporterPath, "HTTP/1.1", nullptr, nullptr,
+                                        INTERNET_FLAG_NO_CACHE_WRITE | INTERNET_FLAG_RELOAD | INTERNET_FLAG_SECURE, 0);
+    if (getReq) {
+      if (HttpSendRequestA(getReq, nullptr, 0, nullptr, 0)) token = QeExtractCsrfToken(QeReadAll(getReq));
+      InternetCloseHandle(getReq);
+    }
+    if (token.empty()) {
+      result = "QuarmChar-Exporter: upload FAILED (importer form did not return a CSRF token).";
+    } else {
+      std::string body;
+      QeAppendPart(&body, "_token", nullptr, &token);
+      QeAppendPart(&body, "account_name", nullptr, &accountName);
+      QeAppendPart(&body, "character_export", characterFilename.c_str(), &characterText);
+      QeAppendPart(&body, "spellbook_export", spellbookFilename.c_str(), &spellbookText);
+      if (!popflagsText.empty()) QeAppendPart(&body, "popflags_export", popflagsFilename.c_str(), &popflagsText);
+      if (!keysText.empty()) QeAppendPart(&body, "keys_export", keysFilename.c_str(), &keysText);
+      body += "--";
+      body += kQeBoundary;
+      body += "--\r\n";
+      std::string headers = "Content-Type: multipart/form-data; boundary=";
+      headers += kQeBoundary;
+      HINTERNET postReq = HttpOpenRequestA(connect, "POST", kQeImporterPath, "HTTP/1.1", nullptr, nullptr,
+                                           INTERNET_FLAG_NO_CACHE_WRITE | INTERNET_FLAG_RELOAD | INTERNET_FLAG_SECURE, 0);
+      if (!postReq) {
+        result = "QuarmChar-Exporter: upload FAILED (could not open importer request).";
+      } else if (!HttpSendRequestA(postReq, headers.c_str(), static_cast<DWORD>(headers.size()),
+                                   const_cast<char*>(body.data()), static_cast<DWORD>(body.size()))) {
+        char buf[128];
+        std::snprintf(buf, sizeof(buf), "%lu", GetLastError());
+        result = std::string("QuarmChar-Exporter: upload FAILED (send error ") + buf + ").";
+      } else {
+        const std::string response = QeReadAll(postReq);
+        if (response.find("awaiting GM review") != std::string::npos ||
+            response.find("submitted successfully") != std::string::npos) {
+          result = "QuarmChar-Exporter: uploaded to Vanguard importer for account '" + accountName +
+                   "' (awaiting GM review).";
+        } else if (const std::string errors = QeExtractImporterErrors(response); !errors.empty()) {
+          result = "QuarmChar-Exporter: importer rejected the upload: " + errors;
+        } else {
+          char statusBuf[64] = "";
+          DWORD status = 0;
+          DWORD statusSize = sizeof(statusBuf);
+          if (HttpQueryInfoA(postReq, HTTP_QUERY_STATUS_CODE, statusBuf, &statusSize, nullptr))
+            status = std::strtoul(statusBuf, nullptr, 10);
+          char buf[160];
+          std::snprintf(buf, sizeof(buf), "%lu", status);
+          result = std::string("QuarmChar-Exporter: upload FAILED (importer HTTP ") + buf +
+                   "). Verify the account name exists on Vanguard.";
+        }
+      }
+      if (postReq) InternetCloseHandle(postReq);
+    }
+    InternetCloseHandle(connect);
+  }
+  InternetCloseHandle(session);
+  QeFinishUpload(result);
+}
+bool QeStartUpload(std::string accountName, std::string characterText, std::string spellbookText,
+                   std::string popflagsText, std::string keysText, std::string characterFilename,
+                   std::string spellbookFilename, std::string popflagsFilename, std::string keysFilename) {
+  {
+    std::lock_guard<std::mutex> lock(g_qeUploadMutex);
+    if (g_qeUpload.active) return false;
+    g_qeUpload.active = true;
+    g_qeUpload.finished = false;
+    g_qeUpload.message.clear();
+  }
+  std::thread([accountName = std::move(accountName), characterText = std::move(characterText),
+               spellbookText = std::move(spellbookText), popflagsText = std::move(popflagsText),
+               keysText = std::move(keysText), characterFilename = std::move(characterFilename),
+               spellbookFilename = std::move(spellbookFilename), popflagsFilename = std::move(popflagsFilename),
+               keysFilename = std::move(keysFilename)]() mutable {
+    QeDoUpload(std::move(accountName), std::move(characterText), std::move(spellbookText),
+               std::move(popflagsText), std::move(keysText), std::move(characterFilename),
+               std::move(spellbookFilename), std::move(popflagsFilename), std::move(keysFilename));
+  }).detach();
+  return true;
+}
+void QePollUpload() {
+  std::string message;
+  {
+    std::lock_guard<std::mutex> lock(g_qeUploadMutex);
+    if (!g_qeUpload.active || !g_qeUpload.finished) return;
+    message = g_qeUpload.message;
+    g_qeUpload.active = false;
+    g_qeUpload.finished = false;
+    g_qeUpload.message.clear();
+  }
+  if (!message.empty()) SsPrint(message);
+}
+void QeSendPhaseCommand(int phase) {
+  if (phase < 5) {
+    char buf[32];
+    std::snprintf(buf, sizeof(buf), "#popflags %d", phase + 1);
+    CbSendSayHidden(buf);
+  } else {
+    SubmitHudCommand("/keys");
+  }
+}
+void QeFinalizeCapture() {
+  QeCaptureState cap = g_qeCapture;
+  g_qeCapture.active = false;
+  g_qeCapture.phaseLines = {};
+  const std::string content = QeAppendServerRepliesAndChecksum(cap.body, &cap.phaseLines, true);
+  std::size_t totalLines = 0;
+  for (const auto& phase : cap.phaseLines) totalLines += phase.size();
+  if (QeWriteFile(cap.filename, content))
+    SsPrint("Export written to " + cap.filename + " (" + std::to_string(totalLines) +
+            " server line(s) captured: #popflags 1-5 + /keys)");
+  else
+    SsPrint("Export FAILED to write " + cap.filename);
+  if (!cap.account.empty()) {
+    std::string popflagsText;
+    for (int tier = 0; tier < 5; ++tier) {
+      popflagsText += "#popflags " + std::to_string(tier + 1) + "\n";
+      for (const auto& line : cap.phaseLines[(std::size_t)tier]) popflagsText += QeSanitizeTsv(line.second) + "\n";
+      popflagsText += "\n";
+    }
+    std::string keysText;
+    for (const auto& line : cap.phaseLines[5]) keysText += QeSanitizeTsv(line.second) + "\n";
+    std::string charFile = QeSanitizeFilename(cap.sourceChar);
+    if (charFile.empty()) charFile = "character";
+    if (QeStartUpload(cap.account, std::move(cap.uploadCharacterText), std::move(cap.uploadSpellbookText),
+                      std::move(popflagsText), std::move(keysText), charFile + "-Quarmy.txt",
+                      charFile + "-Spellbook.txt", charFile + "-PopFlags.txt", charFile + "-Keys.txt"))
+      SsPrint("Uploading export to Vanguard importer for account '" + cap.account + "'...");
+    else
+      SsPrint("QuarmChar-Exporter: an upload is already in progress; skipping upload for '" + cap.account + "'.");
+  }
+}
+void QePollCapture() {
+  if (!g_qeCapture.active) return;
+  const ULONGLONG now = GetTickCount64();
+  if (now < g_qeCapture.idleDeadline && now < g_qeCapture.hardDeadline) return;
+  if (g_qeCapture.phase >= kQeNumPhases - 1) {
+    QeFinalizeCapture();
+    return;
+  }
+  ++g_qeCapture.phase;
+  g_qeCapture.idleDeadline = now + kQePhaseWaitMs;
+  g_qeCapture.hardDeadline = now + kQePhaseMaxMs;
+  QeSendPhaseCommand(g_qeCapture.phase);
+}
+void QePrintUsage() {
+  SsPrint("#export ................ full export + capture server #popflags 1-5 and /keys replies");
+  SsPrint("#export <account> ...... same + upload to the Vanguard importer for that account");
+  SsPrint("#export local .......... full export, no server query (instant)");
+  SsPrint("#export local <name> ... same, but write to <name>.txt");
+  SsPrint("Output: <CharName>-Export.txt in the game directory (keys, all skills, all AAs, spellbook, flags)");
+}
+bool QeHandleExport(const std::vector<std::string>& args) {
+  // args = tokens after #export
+  bool local = false;
+  std::string nameToken;
+  for (const auto& tok : args) {
+    if (hud::LowerAscii(tok) == "local") {
+      local = true;
+    } else if (nameToken.empty()) {
+      nameToken = tok;
+    } else {
+      QePrintUsage();
+      return true;
+    }
+  }
+  if (hud::LowerAscii(nameToken) == "help") {
+    QePrintUsage();
+    return true;
+  }
+  void* self = SsSelfEnt();
+  void* ci = SsCharInfo();
+  if (!InGame() || !self || !ci) {
+    SsPrint("QuarmChar-Exporter: not in game yet (no character loaded).");
+    return true;
+  }
+  if (g_qeCapture.active) {
+    SsPrint("QuarmChar-Exporter: an export is already capturing server replies; wait a few seconds.");
+    return true;
+  }
+  std::vector<QeWalkedItem> items;
+  const std::string inventoryText = QeRenderInventory(ci, &items, true);
+  const std::array<BYTE, 228> aaRanks = QeSnapshotAARanks(self);
+  const std::string body = QeBuildBody(self, ci, inventoryText, items, aaRanks);
+  const std::string account = local ? std::string() : nameToken;
+  const std::string fileToken = local ? nameToken : std::string();
+  std::string base = QeSanitizeFilename(fileToken);
+  if (base.empty()) base = QeCharName(ci) + "-Export" + P10HostTag();
+  const std::string filename = base + ".txt";
+  if (local) {
+    const std::string content = QeAppendServerRepliesAndChecksum(body, nullptr, false);
+    if (QeWriteFile(filename, content))
+      SsPrint("Export written to " + filename);
+    else
+      SsPrint("Export FAILED to write " + filename);
+    return true;
+  }
+  std::string uploadAccount;
+  std::string uploadCharText;
+  std::string uploadSpellText;
+  if (!account.empty()) {
+    QeUploadPayloads payloads = QeBuildUploadPayloads(self, ci, aaRanks);
+    uploadAccount = account;
+    uploadCharText = std::move(payloads.characterText);
+    uploadSpellText = std::move(payloads.spellbookText);
+  }
+  SsPrint("Exporting... querying server #popflags 1-5, then /keys (replies are captured into the file)");
+  if (g_qeCapture.active) {
+    SsPrint("QuarmChar-Exporter: an export is already capturing server replies; wait a few seconds.");
+    return true;
+  }
+  const ULONGLONG now = GetTickCount64();
+  g_qeCapture.active = true;
+  g_qeCapture.phase = 0;
+  g_qeCapture.idleDeadline = now + kQeInitialWaitMs;
+  g_qeCapture.hardDeadline = now + kQePhaseMaxMs;
+  g_qeCapture.filename = filename;
+  g_qeCapture.body = body;
+  g_qeCapture.phaseLines = {};
+  g_qeCapture.account = std::move(uploadAccount);
+  g_qeCapture.sourceChar = QeCharName(ci);
+  g_qeCapture.uploadCharacterText = std::move(uploadCharText);
+  g_qeCapture.uploadSpellbookText = std::move(uploadSpellText);
+  QeSendPhaseCommand(0);
+  return true;
+}
+void QeTick() {
+  QePollCapture();
+  QePollUpload();
+}
+
 void HfsTick() {
   static void* lastSelf = nullptr;
   void* self = SsSelfEnt();
@@ -19292,6 +20069,10 @@ bool HandleHudCommand(std::string_view text, std::string &reply) {
     if(cmd=="/raidmove"||cmd=="/rm"){ RdHandleRaidmove(rest(1)); return true; }
     if(cmd=="/raidpromote"||cmd=="/rp"){ RdHandleRaidpromote(); return true; }
     if(cmd=="/raidmoves"){ RdHandleRaidmoves(rest(1)); return true; }
+    if(cmd=="#export"||cmd=="/export"){
+      QeHandleExport(rest(1));
+      return true;
+    }
     if(cmd=="/shownames"){
       if(SnHandleShownames(rest(1)))return true;
       return false; // extended nameplates off: native /shownames

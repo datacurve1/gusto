@@ -64,7 +64,7 @@ target_compile_definitions(gusto PRIVATE
     GUSTO_BUILD
 )
 
-target_link_libraries(gusto PRIVATE bcrypt gdi32 winmm gdiplus ws2_32)
+target_link_libraries(gusto PRIVATE bcrypt gdi32 winmm gdiplus ws2_32 wininet)
 if(MINGW)
     target_link_options(gusto PRIVATE -static-libgcc -static-libstdc++)
 endif()
@@ -136,7 +136,7 @@ target_compile_definitions(gusto_safety_tests PRIVATE
     NOMINMAX
 )
 
-target_link_libraries(gusto_safety_tests PRIVATE bcrypt gdi32 winmm gdiplus ws2_32)
+target_link_libraries(gusto_safety_tests PRIVATE bcrypt gdi32 winmm gdiplus ws2_32 wininet)
 
 add_executable(gusto_tagging_tests
     test/tagging_tests.cpp

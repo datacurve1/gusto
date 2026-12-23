@@ -129,7 +129,13 @@ extended channel-map routing not ported), inspect alt-click
 inspect-window children, item name->id lookup in an embedded copy of
 Zeal's item table, view request via OP_ItemLinkResponse), /shownames raid (`nameplate.cpp`
 subset: separate shownames level while in raid with cache/restore on
-raid transitions, extended-nameplate gate). Rendering
+raid transitions, extended-nameplate gate), QuarmChar-Exporter
+(`#export [account|local [name]]`: rich local export with currency
+breakout, keys section, all 74 skills, all 228 AAs, spellbook, client
+flags, tiered `#popflags 1-5` + `/keys` chat capture, and the
+server-shaped Vanguard importer upload via WinINet; ported from the
+standalone .asi in ~/sus/source/QuarmChar-Exporter — remove that .asi
+from the game folder so #export resolves to Gusto). Rendering
 layers:
 Gusto Chat/menu draw in the BeginScene world pass clipped (CPU
 triangle clip) by visible native window rects so native windows
