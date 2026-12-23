@@ -14729,7 +14729,6 @@ void MoRunUpdate(int slotKey, int mouseX, int mouseY, PopulateFn populate) {
   MoRepositionWindow(mouseX, mouseY);
   g_moSlotIndex = slotKey;
 }
-void MoDiag(const std::string& s); // TEMP-DIAG fwd
 void MoShowItem(void* item, int slotIndex, int mouseX, int mouseY) {
   if (!g_idMouseoverWindow || !MoEnabled()) return;
   MoRunUpdate(slotIndex, mouseX, mouseY, [&] {
@@ -14740,7 +14739,6 @@ void MoShowItem(void* item, int slotIndex, int mouseX, int mouseY) {
 }
 void MoShowSpell(int spellId, int mouseX, int mouseY, bool isBuff = false) {
   if (!g_idMouseoverWindow || !MoEnabled()) return;
-  { char b[160]; std::snprintf(b, sizeof(b), "MOSHOW spell=%d buff=%d acq=%d origGem=%p", spellId, isBuff ? 1 : 0, g_moAcquired ? 1 : 0, g_moOrigGemMouseMove); MoDiag(b); } // TEMP-DIAG
   MoRunUpdate(spellId, mouseX, mouseY, [&] {
     if (originalSetSpell) originalSetSpell(g_idMouseoverWindow, 0, spellId, true, 0);
     IdUpdateSetSpellText(g_idMouseoverWindow, spellId, isBuff);
@@ -14903,26 +14901,11 @@ int __fastcall MoBuffBtnWheelHook(void* wnd, int unused, int mouseX, int mouseY,
     return reinterpret_cast<MoOrigWheelFn>(g_moOrigBuffBtnWheelMove)(wnd, mouseX, mouseY, wheelDelta, unknown);
   return 0;
 }
-void MoDiag(const std::string& s) { // TEMP-DIAG (remove after mouseover flash fix)
-  static std::ofstream dlog(SpellGameDirectory() / L"gusto-telllog.txt", std::ios::app);
-  if (dlog) { dlog << s << "\n"; dlog.flush(); }
-}
 void MoProcessFrame() {
   const bool active = g_idMouseoverWindow && IdWndIsActivated(g_idMouseoverWindow) && MoEnabled();
   void* mgr = active ? IdWndManager() : nullptr;
   void* hovered = mgr ? SsReadPtrAt(mgr, 0x3c) : nullptr;
-  static void* lastHov = nullptr;
-  static bool lastValid = false;
-  static bool lastActive = false;
   if (!hovered) {
-    if (lastHov || g_moSlotIndex != -1) {
-      char b[192];
-      std::snprintf(b, sizeof(b), "MOFRAME active=%d hov=null slot=%d lastValid=%d", active ? 1 : 0, g_moSlotIndex, lastValid ? 1 : 0);
-      MoDiag(b);
-    }
-    lastHov = nullptr;
-    lastValid = false;
-    lastActive = active;
     MoSuppressNative(false);
     MoHideWindow();
     return;
@@ -14939,19 +14922,6 @@ void MoProcessFrame() {
   const bool isSpellBookIcon = spellBook && parent && parent == spellBook &&
                                g_moSpellBookIconMap.find(hovered) != g_moSpellBookIconMap.end();
   const bool overValid = isInvSlot || isSpellGem || isSpellBookIcon || isBuffButton;
-  if (hovered != lastHov || overValid != lastValid || active != lastActive) {
-    char b[320];
-    std::snprintf(b, sizeof(b),
-                  "MOFRAME active=%d hov=%p hovVtbl=%p hovMM=%p gemHook=%p origGem=%p parent=%p inv=%d gem=%d buff=%d book=%d valid=%d slot=%d",
-                  active ? 1 : 0, hovered, hovVtbl, hovMouseMove,
-                  reinterpret_cast<void*>(&MoGemMouseMoveHook), g_moOrigGemMouseMove, parent,
-                  isInvSlot ? 1 : 0, isSpellGem ? 1 : 0, isBuffButton ? 1 : 0, isSpellBookIcon ? 1 : 0,
-                  overValid ? 1 : 0, g_moSlotIndex);
-    MoDiag(b);
-    lastHov = hovered;
-    lastValid = overValid;
-    lastActive = active;
-  }
   MoSuppressNative(overValid);
   if (!overValid) MoHideWindow();
 }
