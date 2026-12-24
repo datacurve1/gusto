@@ -2321,6 +2321,13 @@ LRESULT CALLBACK HudWndProc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp) {
         if ((dw >= 4 || dh >= 4) && nowTick2 - lastWinSaveTick >= 400) {
           lastWinSaveTick = nowTick2; lastSavedW = wposCx; lastSavedH = wposCy;
           SaveGustoWindowedSize(wposCx, wposCy);
+          // Rescale the device to the dragged size: re-sync EQW's byte
+          // to windowed, then trigger its device-reset recovery
+          // (msg 0x4645, same as its ResetD3D8 export sends). Without
+          // this EQ stays in fullscreen-mode handling and the scene
+          // does not scale with manual resizes (2026-12-24).
+          SendMessageW(hwnd, WM_USER, 0, 0);
+          SendMessageW(hwnd, 0x4645, 0x4645, 0);
         }
       }
     }
