@@ -9054,20 +9054,23 @@ void DrawLevelUpTexts(IDirect3DDevice8* device, const D3DMATRIX& vp, hud::Point 
       std::uint32_t rng = std::uint32_t(fx.born) ^ (fx.targetId * 2654435761u) ^ 0x9e3779b9u;
       auto rnd = [&]() { rng = rng * 1664525u + 1013904223u; return float(rng >> 8) / 16777216.f; };
       const float tt = float(age) / 3500.f;
+      float zLo = 1e9f, zHi = -1e9f; // keep sparkles within the letters' own height band
+      for (std::size_t li = 0; li < letterCount; ++li) { zLo = std::min(zLo, letters[li].z); zHi = std::max(zHi, letters[li].z); }
+      const float zSpan = std::max(0.01f, (zHi - zLo) * scale);
       for (int pi = 0; pi < 36; ++pi) {
-        const float lx = (rnd() - 0.5f) * 3.6f;
+        const float lx = (rnd() - 0.5f) * scale * 1.15f;
         const float ly = (rnd() - 0.5f) * 0.4f;
-        const float lz = rnd() * 1.5f;
+        const float lz = zLo * scale + rnd() * zSpan;
         const float speed = 0.8f + rnd() * 0.9f;
         const float phase = rnd() * 6.2831853f;
         const float tw = 0.5f + 0.5f * std::sin(float(age) * 0.012f * speed + phase);
         const float sa = opacity * (0.15f + 0.85f * tw * tw);
         if (sa <= 0.02f) continue;
         const float half = (0.05f + rnd() * 0.09f) * pop * (0.6f + 0.4f * tw);
-        const float ex = lx * (1.f + 0.15f * tt);
+        const float ex = lx * (1.f + 0.05f * tt);
         const float cx = anchor.x + rightX * ex - frontX * ly;
         const float cy = anchor.y + rightY * ex - frontY * ly;
-        const float cz = base + lz + tt * 1.2f;
+        const float cz = base + lz + tt * 0.25f;
         const std::uint32_t scol = (std::uint32_t(sa * 255.f) << 24) | (rnd() > 0.7f ? 0xfff0beu : 0xffd76eu);
         const float tx = cx, ty = cy, tz = cz + half;
         const float bx2 = cx, by2 = cy, bz2 = cz - half;
