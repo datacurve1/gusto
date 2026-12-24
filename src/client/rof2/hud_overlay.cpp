@@ -2274,7 +2274,6 @@ LRESULT CALLBACK HudWndProc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp) {
     }
     return r;
   }
-  if (message == WM_WINDOWPOSCHANGED && wposArm) wposArm = false;
   if (message == WM_NCDESTROY) {
     auto previous = previousWndProc;
     window = nullptr;
@@ -2311,6 +2310,7 @@ LRESULT CALLBACK HudWndProc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp) {
                         WS_OVERLAPPEDWINDOW | WS_VISIBLE | WS_CLIPCHILDREN | WS_CLIPSIBLINGS);
       SetWindowPos(hwnd, HWND_NOTOPMOST, wposX, wposY, wposCx, wposCy, SWP_FRAMECHANGED | SWP_SHOWWINDOW);
     }
+    wposArm = false; // both synchronous WINDOWPOSCHANGINGs are done
     return TRUE;
   }
   bool consumed = false, arrowCursor = false;
