@@ -2270,11 +2270,10 @@ void ReleaseRingTextures();
 // (adopted by the Alt+Enter desired-mode enforcement below) become
 // the next windowed toggle size. Fullscreen size stays primary-screen.
 static int g_desiredWindowed = -1; // -1 unknown, 0 fullscreen, 1 windowed (Alt+Enter)
-static ULONGLONG g_pendingFrameNudgeAt = 0; // deferred frame-redraw displacement tick
-void SaveGustoWindowedSize(int w, int h) {
+void SaveVideoModeSize(int clientW, int clientH) {
   const std::filesystem::path iniPath = SpellGameDirectory() / L"eqclient.ini";
-  WritePrivateProfileStringW(L"Gusto", L"WindowedWidth", std::to_wstring(w).c_str(), iniPath.c_str());
-  WritePrivateProfileStringW(L"Gusto", L"WindowedHeight", std::to_wstring(h).c_str(), iniPath.c_str());
+  WritePrivateProfileStringW(L"VideoMode", L"Width", std::to_wstring(clientW).c_str(), iniPath.c_str());
+  WritePrivateProfileStringW(L"VideoMode", L"Height", std::to_wstring(clientH).c_str(), iniPath.c_str());
 }
 // Point EQ res globals + EQW's cached expected size at a target
 // client/outer size. EQW's handler only reapplies geometry on byte
@@ -2283,10 +2282,8 @@ void SaveGustoWindowedSize(int w, int h) {
 // snapped back to fullscreen (2026-12-24). Cache layout in eqw.dll:
 // +0x1414c = width, +0x14148 = height (from its apply function).
 void WriteEqSizeGlobals(int outerW, int outerH, int clientW, int clientH) {
-  (void)clientW; (void)clientH; // EQ res globals intentionally untouched:
-  // EQ manages them from the backbuffer (1920), and writing the windowed
-  // client size clamped EQ mouse accumulators to a sub-rect of the
-  // 1920 backbuffer -- sprite confined to a "little rect" (2026-12-24).
+  if (const auto a = VA(0x798564, 4)) *reinterpret_cast<int*>(a) = clientW;
+  if (const auto a = VA(0x798568, 4)) *reinterpret_cast<int*>(a) = clientH;
   if (HMODULE eqw = GetModuleHandleA("eqw.dll")) {
     *reinterpret_cast<int*>((BYTE*)eqw + 0x1414c) = outerW;
     *reinterpret_cast<int*>((BYTE*)eqw + 0x14148) = outerH;
@@ -2314,83 +2311,34 @@ LRESULT CALLBACK HudWndProc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp) {
   static int wposX = 0, wposY = 0, wposCx = 0, wposCy = 0;
   static ULONGLONG lastReassertTick = 0;
   static int reassertCount = 0;
-  if (message == WM_WINDOWPOSCHANGING && g_desiredWindowed == 1) {
-    const LRESULT r = previousWndProc
-        ? CallWindowProcW(previousWndProc, hwnd, message, wp, lp)
-        : DefWindowProcW(hwnd, message, wp, lp);
-    WINDOWPOS* wpos = reinterpret_cast<WINDOWPOS*>(lp);
-    const int swH = GetSystemMetrics(SM_CXSCREEN), shH = GetSystemMetrics(SM_CYSCREEN);
-    if (wpos && wpos->x == 0 && wpos->y == 0 && wpos->cx == swH && wpos->cy == shH &&
-        !(wpos->flags & SWP_NOMOVE) && !(wpos->flags & SWP_NOSIZE)) {
-      wpos->x = wposX; wpos->y = wposY; wpos->cx = wposCx; wpos->cy = wposCy;
-      wpos->flags &= ~(SWP_NOSIZE | SWP_NOMOVE);
-    }
-    return r;
-  }
+  // Manual drag resizes while windowed: adopt the new client size into
+  // res+cache globals, persist it as [VideoMode], and reset the device
+  // via EQW's recovery message so the scene rescales. No geometry
+  // enforcement here -- EQW owns window geometry in its native model.
   if (message == WM_WINDOWPOSCHANGED && g_desiredWindowed == 1) {
     const LRESULT r = previousWndProc
         ? CallWindowProcW(previousWndProc, hwnd, message, wp, lp)
         : DefWindowProcW(hwnd, message, wp, lp);
     const LONG_PTR styleNow = GetWindowLongPtrW(hwnd, GWL_STYLE);
     RECT wr{};
-    if (GetWindowRect(hwnd, &wr)) {
+    if ((styleNow & WS_CAPTION) && GetWindowRect(hwnd, &wr)) {
       const int swH = GetSystemMetrics(SM_CXSCREEN), shH = GetSystemMetrics(SM_CYSCREEN);
       const bool fsRect = (wr.right - wr.left) >= swH - 16 && (wr.bottom - wr.top) >= shH - 16;
-      if ((styleNow & WS_CAPTION) == 0 || fsRect) {
-        const ULONGLONG nowTick = GetTickCount64();
-        if (nowTick - lastReassertTick >= 250) {
-          lastReassertTick = nowTick; ++reassertCount;
-          // Re-pin size globals + EQW byte first: EQ resets res globals
-          // on device resets, and EQW sync flips byte=1 on any
-          // style/size/cache mismatch, after which its apply owns the
-          // popup style. With globals agreeing, EQW sync converges to
-          // windowed (byte 0, overlapped) instead of fighting forever.
-          int cliW = wposCx, cliH = wposCy;
-          RECT adj{0, 0, wposCx, wposCy};
-          if (AdjustWindowRectEx(&adj, WS_OVERLAPPEDWINDOW | WS_VISIBLE | WS_CLIPCHILDREN | WS_CLIPSIBLINGS, FALSE, 0)) {
-            cliW = wposCx - ((adj.right - adj.left) - wposCx);
-            cliH = wposCy - ((adj.bottom - adj.top) - wposCy);
-          }
-          WriteEqSizeGlobals(wposCx, wposCy, cliW, cliH);
-          SendMessageW(hwnd, WM_USER, 0, 0);
-          if ((GetWindowLongPtrW(hwnd, GWL_STYLE) & WS_CAPTION) == 0) {
-            SetWindowLongPtrW(hwnd, GWL_EXSTYLE, GetWindowLongPtrW(hwnd, GWL_EXSTYLE) | WS_EX_APPWINDOW);
-            SetWindowLongPtrW(hwnd, GWL_STYLE,
-                              WS_OVERLAPPEDWINDOW | WS_VISIBLE | WS_CLIPCHILDREN | WS_CLIPSIBLINGS);
-            SetWindowPos(hwnd, HWND_NOTOPMOST, wposX, wposY, wposCx, wposCy, SWP_FRAMECHANGED | SWP_SHOWWINDOW);
-            g_pendingFrameNudgeAt = GetTickCount64() + 300;
-          }
-        }
-      } else {
-        wposX = wr.left; wposY = wr.top; wposCx = wr.right - wr.left; wposCy = wr.bottom - wr.top;
-        reassertCount = 0;
-        // Persist manual resizes (debounced: drags emit many events).
+      if (!fsRect) {
         static ULONGLONG lastWinSaveTick = 0;
         static int lastSavedW = 0, lastSavedH = 0;
+        RECT crNow{};
+        GetClientRect(hwnd, &crNow);
+        const int cw = crNow.right - crNow.left, ch = crNow.bottom - crNow.top;
         const ULONGLONG nowTick2 = GetTickCount64();
-        const int dw = wposCx > lastSavedW ? wposCx - lastSavedW : lastSavedW - wposCx;
-        const int dh = wposCy > lastSavedH ? wposCy - lastSavedH : lastSavedH - wposCy;
+        const int dw = cw > lastSavedW ? cw - lastSavedW : lastSavedW - cw;
+        const int dh = ch > lastSavedH ? ch - lastSavedH : lastSavedH - ch;
         if ((dw >= 4 || dh >= 4) && nowTick2 - lastWinSaveTick >= 400) {
-          lastWinSaveTick = nowTick2; lastSavedW = wposCx; lastSavedH = wposCy;
-          SaveGustoWindowedSize(wposCx, wposCy);
-          // Rescale the device to the dragged size: re-sync EQW's byte
-          // to windowed, then trigger its device-reset recovery
-          // (msg 0x4645, same as its ResetD3D8 export sends). Without
-          // this EQ stays in fullscreen-mode handling and the scene
-          // does not scale with manual resizes (2026-12-24).
-          RECT crNow{};
-          int savedResX = 0, savedResY = 0;
-          if (GetClientRect(hwnd, &crNow)) {
-            WriteEqSizeGlobals(wposCx, wposCy, crNow.right - crNow.left, crNow.bottom - crNow.top);
-            if (const auto a = VA(0x798564, 4)) savedResX = *reinterpret_cast<int*>(a);
-            if (const auto a = VA(0x798568, 4)) savedResY = *reinterpret_cast<int*>(a);
-            if (const auto a = VA(0x798564, 4)) *reinterpret_cast<int*>(a) = crNow.right - crNow.left;
-            if (const auto a = VA(0x798568, 4)) *reinterpret_cast<int*>(a) = crNow.bottom - crNow.top;
-          }
+          lastWinSaveTick = nowTick2; lastSavedW = cw; lastSavedH = ch;
+          SaveVideoModeSize(cw, ch);
+          WriteEqSizeGlobals(wr.right - wr.left, wr.bottom - wr.top, cw, ch);
           SendMessageW(hwnd, WM_USER, 0, 0);
           SendMessageW(hwnd, 0x4645, 0x4645, 0);
-          if (savedResX) { if (const auto a = VA(0x798564, 4)) *reinterpret_cast<int*>(a) = savedResX; }
-          if (savedResY) { if (const auto a = VA(0x798568, 4)) *reinterpret_cast<int*>(a) = savedResY; }
         }
       }
     }
@@ -2439,75 +2387,28 @@ LRESULT CALLBACK HudWndProc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp) {
     // and only handles WM_SIZE device resets in windowed state, so
     // without this the resize snaps back / never scales natively.
     g_desiredWindowed = toWindowed ? 1 : 0;
-    reassertCount = 0;
-    // Point EQ's res globals at the target client size BEFORE EQW's
-    // handler runs: EQW derives its windowed rect from these globals
-    // and its proc (outermost in the chain) re-forces that rect after
-    // our WINDOWPOSCHANGING overwrite -- it has final say, so its
-    // math must already agree with our target (2026-12-24 diag5).
-    int winW = 800, winH = 600;
+    // EQW-native toggle: point res+cache globals at the target, then
+    // let EQW's WM_USER handler apply style/rect/device-reset
+    // coherently. Windowed size = [VideoMode] (EQ res, persisted on
+    // manual drags); fullscreen = primary screen. No manual geometry
+    // and no enforcement handlers: fighting EQW's apply desynced
+    // backbuffer vs window (double-render/snap-back, 2026-12-24).
+    int cliW = sw, cliH = sh;
+    int outerW = sw, outerH = sh;
     if (toWindowed) {
       const std::filesystem::path iniPath = SpellGameDirectory() / L"eqclient.ini";
-      winW = GetPrivateProfileIntW(L"Gusto", L"WindowedWidth", winW, iniPath.c_str());
-      winH = GetPrivateProfileIntW(L"Gusto", L"WindowedHeight", winH, iniPath.c_str());
-      winW = std::clamp(winW, 640, std::max(640, sw));
-      winH = std::clamp(winH, 480, std::max(480, sh));
-      if (winW >= sw - 16 && winH >= sh - 16) { winW = 800; winH = 600; } // fullscreen-sized save: ignore
+      cliW = GetPrivateProfileIntW(L"VideoMode", L"Width", 800, iniPath.c_str());
+      cliH = GetPrivateProfileIntW(L"VideoMode", L"Height", 600, iniPath.c_str());
+      cliW = std::clamp(cliW, 640, sw);
+      cliH = std::clamp(cliH, 480, sh);
+      RECT adj{0, 0, cliW, cliH};
+      if (AdjustWindowRectEx(&adj, WS_OVERLAPPEDWINDOW | WS_VISIBLE | WS_CLIPCHILDREN | WS_CLIPSIBLINGS, FALSE, 0)) {
+        outerW = adj.right - adj.left;
+        outerH = adj.bottom - adj.top;
+      } else { outerW = cliW; outerH = cliH; }
     }
-    int savedResX = sw, savedResY = sh;
-    {
-      int cliW = sw, cliH = sh;
-      if (toWindowed) {
-        RECT adj{0, 0, winW, winH};
-        if (AdjustWindowRectEx(&adj, WS_OVERLAPPEDWINDOW | WS_VISIBLE | WS_CLIPCHILDREN | WS_CLIPSIBLINGS, FALSE, 0)) {
-          cliW = winW - ((adj.right - adj.left) - winW);
-          cliH = winH - ((adj.bottom - adj.top) - winH);
-        } else { cliW = winW; cliH = winH; }
-        if (cliW < 320) cliW = 320;
-        if (cliH < 240) cliH = 240;
-      }
-      WriteEqSizeGlobals(toWindowed ? winW : sw, toWindowed ? winH : sh, cliW, cliH);
-      // Temporarily point EQ res globals at the target client size so
-      // EQW's apply (synchronous inside SendMessage) derives the right
-      // rect/backbuffer, then restore them: leaving them at windowed
-      // size clamps EQ mouse accumulators to a sub-rect of the
-      // backbuffer (little-rect sprite bug, 2026-12-24).
-      if (const auto a = VA(0x798564, 4)) savedResX = *reinterpret_cast<int*>(a);
-      if (const auto a = VA(0x798568, 4)) savedResY = *reinterpret_cast<int*>(a);
-      if (const auto a = VA(0x798564, 4)) *reinterpret_cast<int*>(a) = cliW;
-      if (const auto a = VA(0x798568, 4)) *reinterpret_cast<int*>(a) = cliH;
-    }
+    WriteEqSizeGlobals(outerW, outerH, cliW, cliH);
     SendMessageW(hwnd, WM_USER, toWindowed ? 0 : 1, 0);
-    if (const auto a = VA(0x798564, 4)) *reinterpret_cast<int*>(a) = savedResX;
-    if (const auto a = VA(0x798568, 4)) *reinterpret_cast<int*>(a) = savedResY;
-    if (!toWindowed) {
-      if (wposCx < sw - 16 && wposCy < sh - 16)
-        SaveGustoWindowedSize(wposCx, wposCy); // remember windowed size before going fullscreen
-      wposX = 0; wposY = 0; wposCx = sw; wposCy = sh;
-      // Style popup FIRST at the current (windowed) rect, then resize
-      // to the screen: Wine asks KWin for fullscreen only once the
-      // popup covers the screen, so KWin saves the windowed rect as
-      // its restore geometry. Resizing while overlapped saved the
-      // fullscreen rect instead, and KWin restored that over us.
-      SetWindowLongPtrW(hwnd, GWL_EXSTYLE, GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & ~WS_EX_APPWINDOW);
-      SetWindowLongPtrW(hwnd, GWL_STYLE, WS_POPUP | WS_VISIBLE | WS_CLIPCHILDREN | WS_CLIPSIBLINGS);
-      SetWindowPos(hwnd, HWND_TOPMOST, wposX, wposY, wposCx, wposCy, SWP_FRAMECHANGED | SWP_SHOWWINDOW);
-    } else {
-      wposX = (sw - winW) / 2; wposY = (sh - winH) / 2; wposCx = winW; wposCy = winH;
-      SetWindowPos(hwnd, HWND_NOTOPMOST, wposX, wposY, wposCx, wposCy, SWP_FRAMECHANGED | SWP_SHOWWINDOW);
-      SetWindowLongPtrW(hwnd, GWL_EXSTYLE, GetWindowLongPtrW(hwnd, GWL_EXSTYLE) | WS_EX_APPWINDOW);
-      SetWindowLongPtrW(hwnd, GWL_STYLE,
-                        WS_OVERLAPPEDWINDOW | WS_VISIBLE | WS_CLIPCHILDREN | WS_CLIPSIBLINGS);
-    }
-    if (toWindowed) {
-      // Wine/KWin do not redraw frame extents after a style change
-      // until the window moves (border appears only on drag, 2026-12-24).
-      // A 1px nudge out and back forces the frame redraw.
-      // Deferred displacement (see DrawHudOverlay): internal moves
-      // during the toggle are ignored for frame-extents purposes --
-      // Wine must already have un-fullscreened via KWin first.
-      g_pendingFrameNudgeAt = GetTickCount64() + 300;
-    }
     return TRUE;
   }
   bool consumed = false, arrowCursor = false;
@@ -11608,20 +11509,6 @@ void DrawHudOverlay(IDirect3DDevice8 *device, void *render) {
   if (!InGame() || !device)
     return;
   TickNameplateOptions();
-  if (g_pendingFrameNudgeAt && GetTickCount64() >= g_pendingFrameNudgeAt) {
-    g_pendingFrameNudgeAt = 0;
-    if (window && g_desiredWindowed == 1) {
-      RECT wr{};
-      if (GetWindowRect(window, &wr)) {
-        const int swS = GetSystemMetrics(SM_CXSCREEN), shS = GetSystemMetrics(SM_CYSCREEN);
-        const int dx = (wr.right + 24 <= swS) ? 24 : -24;
-        const int dy = (wr.bottom + 24 <= shS) ? 24 : -24;
-        SetWindowPos(window, HWND_NOTOPMOST, wr.left + dx, wr.top + dy,
-                     wr.right - wr.left, wr.bottom - wr.top,
-                     SWP_FRAMECHANGED | SWP_SHOWWINDOW);
-      }
-    }
-  }
   // Windowed mouse lock: confine the cursor to the EQ window (outer
   // rect, so borders/titlebar stay grabbable) while windowed and
   // foreground; released on Alt+Tab focus loss, re-acquired on return.
