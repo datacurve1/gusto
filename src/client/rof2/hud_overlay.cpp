@@ -431,6 +431,7 @@ struct ChatBubble {
   float ageMs = 0;
   int scroll = 0;
   bool cloud = false;
+  int zapKind = 0; // cloud only: 1 blue spell cast, 2 green /em emote, 3 red detrimental spell hit on you
 };
 std::vector<ChatBubble> chatBubbles;
 struct HudSpawn {
@@ -5645,10 +5646,11 @@ void DrawChatBubbles(void* render, const D3DVIEWPORT8& view) {
     if (b.ageMs > 3000.f) alpha = std::max(0.f, 1.f - (b.ageMs - 3000.f) / 1000.f);
     const auto a255 = std::uint32_t(std::clamp(alpha, 0.f, 1.f) * 255.f);
     canvas.Depth(true, headDepth);
-    // Emote (cloud) bubbles render as a zap starburst (Blender-generated
-    // polygon, /tmp/opencode/make_zap.py) instead of the comic card:
-    // yellow burst with dark outline, pop-in, fades with bubble age.
-    // b.cloud still gates click-through hail/dialog behavior below.
+    // Zap (cloud) bubbles render as a Blender-generated starburst
+    // (polygon, /tmp/opencode/make_zap.py) instead of the comic card:
+    // white burst, drop shadow, pop-in, fades with bubble age. Border by
+    // zapKind: 1 blue = spell cast, 2 green = /em emote, 3 red = detrimental
+    // spell hit on you. b.cloud still gates click-through hail/dialog.
     if (b.cloud) {
       static constexpr float zapPts[28][2] = {
         {1.0214f,-0.0341f},{0.5474f,0.0863f},{0.9278f,0.3628f},{0.5188f,0.2988f},
@@ -5662,7 +5664,7 @@ void DrawChatBubbles(void* render, const D3DVIEWPORT8& view) {
       const float pop = b.ageMs < 150.f ? (0.65f + 0.35f * (b.ageMs / 150.f)) : 1.f;
       const float zR = std::max(bw, bh) * 0.62f * pop;
       const std::uint32_t fill = (a255 << 24) | 0xffffffu;
-      const std::uint32_t edge = (a255 << 24) | 0x2456c8u;
+      const std::uint32_t edge = (a255 << 24) | (b.zapKind == 3 ? 0xc81f24u : b.zapKind == 2 ? 0x1e9e46u : 0x2456c8u);
       const std::uint32_t shad = (std::uint32_t(float(a255) * 0.45f) << 24);
       const auto zcs = canvas.V(zcx + 4 * s, zcy + 5 * s, shad);
       for (int zi = 0; zi < 28; ++zi) {
@@ -12046,7 +12048,23 @@ void HudChatText(const char* text, int chatColor) {
   if(cfg.inviteSound&&isInvite)PlayInviteSound();
   if(cfg.chatBubblesPlayers||cfg.chatBubblesNpcs){
     std::string saySpeaker, sayMessage;
-    if(hud::ParseSayChatLine(line,saySpeaker,sayMessage)){
+    if (cfg.chatBubblesPlayers && hud::IsDetrimentalSpellHitOnYou(line)) { // spell damage on you: red-border zap over own head
+      const HudSpawn* localSelf = nullptr;
+      for (const auto& e : hudSpawns) if (e.id == localId) { localSelf = &e; break; }
+      if (localSelf) {
+        std::string_view dline = line;
+        while (!dline.empty() && (dline.front() == ' ' || dline.front() == '\t')) dline.remove_prefix(1);
+        if (!dline.empty() && dline.front() == '[') {
+          const auto cl = dline.find("] ");
+          if (cl != std::string_view::npos && cl < 32) dline.remove_prefix(cl + 2);
+        }
+        std::string dkey = hud::LowerAscii(MercBaseName(localSelf->name));
+        for (char& c : dkey) if (c == '_') c = ' ';
+        std::erase_if(chatBubbles, [&](const ChatBubble& b) { return b.targetId == localSelf->id || b.speakerKey == dkey; });
+        if (chatBubbles.size() >= 32) chatBubbles.erase(chatBubbles.begin());
+        chatBubbles.push_back({localSelf->id, reinterpret_cast<std::uintptr_t>(localSelf->object), dkey, std::string(dline), hud::ParseBubbleSegments(dline), 0.f, 0, true, 3});
+      }
+    } else if(hud::ParseSayChatLine(line,saySpeaker,sayMessage)){
       const HudSpawn* local=nullptr;
       for(const auto& e:hudSpawns)if(e.id==localId){local=&e;break;}
       if(!local){
@@ -12136,7 +12154,10 @@ void HudChatText(const char* text, int chatColor) {
             for (char& c : ekey) if (c == '_') c = ' ';
             std::erase_if(chatBubbles, [&](const ChatBubble& b) { return b.targetId == esp->id || b.speakerKey == ekey; });
             if (chatBubbles.size() >= 32) chatBubbles.erase(chatBubbles.begin());
-            chatBubbles.push_back({esp->id, reinterpret_cast<std::uintptr_t>(esp->object), ekey, std::string(emsg), hud::ParseBubbleSegments(emsg), 0.f, 0, true});
+            const bool isCastLine = elower.find("begins to cast") != std::string::npos ||
+                                    elower.find("begin casting") != std::string::npos;
+            const int zapKind = isCastLine ? 1 : (chatColor == 263 || chatColor == 314) ? 2 : 1; // 1 blue cast, 2 green emote
+            chatBubbles.push_back({esp->id, reinterpret_cast<std::uintptr_t>(esp->object), ekey, std::string(emsg), hud::ParseBubbleSegments(emsg), 0.f, 0, true, zapKind});
             emoteDone = true;
           } else if (combat) {
           }

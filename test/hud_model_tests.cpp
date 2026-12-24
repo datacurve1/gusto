@@ -175,6 +175,12 @@ int main() {
     Check(ParseSayChatLine("Bob tells your raid, 'go'",sp,msg)&&sp=="Bob"&&msg=="go","raid tells parses clean");
     Check(ParseSayChatLine("Bob says to your guild, 'hi'",sp,msg)&&sp=="Bob"&&msg=="hi","guild says parses clean");
     Check(ParseSayChatLine("You tell your party, 'pull'",sp,msg)&&sp=="You"&&msg=="pull","own party tell parses clean");
+    Check(IsDetrimentalSpellHitOnYou("You were hit by non-melee for 216 damage."),"detrimental victim line");
+    Check(IsDetrimentalSpellHitOnYou("[12:00:00] You were hit by non-melee for 3 damage."),"detrimental victim line stamped");
+    Check(IsDetrimentalSpellHitOnYou("Gromnik hit you for 50 points of non-melee damage."),"detrimental caster line");
+    Check(!IsDetrimentalSpellHitOnYou("An obsolete model hits YOU for 188 points of damage."),"melee is not detrimental spell");
+    Check(!IsDetrimentalSpellHitOnYou("Lord Inquisitor Seru was hit by non-melee for 97 points of damage."),"other victim is not you");
+    Check(!IsDetrimentalSpellHitOnYou("You begin casting Terror of Terris."),"own cast is not a hit on you");
     Check(!ParseSayChatLine("Bob tells you, 'x'",sp,msg),"tell-to-you is not say");
     {
       const std::string body56(56,'0');

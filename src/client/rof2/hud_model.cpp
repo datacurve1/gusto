@@ -505,6 +505,20 @@ bool ParseSayChatLine(std::string_view text, std::string &speaker,
   message = std::string(rest);
   return true;
 }
+bool IsDetrimentalSpellHitOnYou(std::string_view text) {
+  std::string_view t = text;
+  while (!t.empty() && (t.front() == ' ' || t.front() == '\t')) t.remove_prefix(1);
+  if (!t.empty() && t.front() == '[') {
+    const auto close = t.find("] ");
+    if (close != std::string_view::npos && close < 32) t.remove_prefix(close + 2);
+  }
+  const std::string low = LowerAscii(std::string(t));
+  if (low.rfind("you were hit by non-melee", 0) == 0 ||
+      low.rfind("you are hit by non-melee", 0) == 0)
+    return true;
+  return low.find(" hit you for ") != std::string::npos &&
+         low.find("non-melee") != std::string::npos;
+}
 std::vector<ChatBubbleSegment> ParseBubbleSegments(std::string_view message) {
   // TAKP dialoglinks: \x12 + 55 hex chars of link body + display text +
   // \x12 (EQEmu SAY_LINK_BODY_SIZE for RoF2). STML item links arrive as

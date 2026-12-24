@@ -78,6 +78,11 @@ std::vector<int> OrderRaidBars(const std::vector<RaidMemberInfo> &members,
 std::string FormatChatTimestamp(int mode, int hour24, int minute, int second);
 std::string ParseTellSender(std::string_view text);
 std::string StripMercFromChat(std::string_view text);
+// True for TAKP spell-damage lines landing on the local player:
+// "You were hit by non-melee for N damage." (and the caster-side
+// "X hit you for N points of non-melee damage." form). Melee lines
+// ("X slashes YOU for N points of damage.") are false.
+bool IsDetrimentalSpellHitOnYou(std::string_view text);
 bool ParseSayChatLine(std::string_view text, std::string &speaker,
                       std::string &message);
 struct ChatBubbleSegment {
