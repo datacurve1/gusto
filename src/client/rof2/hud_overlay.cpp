@@ -10333,27 +10333,80 @@ void DrawAdvChatWindow(const D3DVIEWPORT8& view) {
     canvas.Rect(inX, inputY, 1, inH, applyOp(0xff3d4a59u));
     canvas.Rect(inX + inW - 1, inputY, 1, inH, applyOp(0xff3d4a59u));
   }
+  // Display-masked input text: dialoglink spans (\x12<body>name\x12) and
+  // STML anchors render as just the display name; the raw buffer (sent
+  // verbatim) is unchanged (2026-12-24: posted links showed raw codes).
+  std::string inDisp;
+  std::vector<int> rawToDisp(advChatInput.size() + 1, 0);
+  {
+    const std::string& raw = advChatInput;
+    std::size_t ri = 0;
+    while (ri < raw.size()) {
+      if (raw[ri] == '\x12') {
+        const std::size_t close = raw.find('\x12', ri + 1);
+        if (close != std::string::npos) {
+          const std::string_view body(raw.data() + ri + 1, close - ri - 1);
+          std::string disp;
+          const bool takpShort = body.size() >= 8 && body.size() < 56 &&
+              std::all_of(body.begin(), body.begin() + 7, [](char c) { return c >= '0' && c <= '9'; });
+          if (takpShort) {
+            disp = std::string(body.substr(7));
+            if (!disp.empty() && disp.front() == ' ') disp.erase(disp.begin());
+          } else if (body.size() > 56) {
+            disp = std::string(body.substr(56));
+          } else {
+            std::size_t k = 0;
+            while (k < body.size() && ((body[k] >= '0' && body[k] <= '9') ||
+                   (body[k] >= 'A' && body[k] <= 'F') || (body[k] >= 'a' && body[k] <= 'f'))) ++k;
+            disp = std::string(body.substr(k));
+          }
+          for (std::size_t r = ri; r <= close; ++r) rawToDisp[r] = int(inDisp.size());
+          inDisp += disp;
+          rawToDisp[close] = int(inDisp.size());
+          ri = close + 1;
+          continue;
+        }
+      }
+      if (raw.compare(ri, 9, "<a href=\"") == 0) {
+        const std::size_t gt = raw.find('>', ri);
+        if (gt != std::string::npos) {
+          for (std::size_t r = ri; r <= gt; ++r) rawToDisp[r] = int(inDisp.size());
+          ri = gt + 1;
+          continue;
+        }
+      }
+      if (raw.compare(ri, 4, "</a>") == 0) {
+        for (std::size_t r = ri; r < ri + 4; ++r) rawToDisp[r] = int(inDisp.size());
+        ri += 4;
+        continue;
+      }
+      rawToDisp[ri] = int(inDisp.size());
+      inDisp.push_back(raw[ri]);
+      ++ri;
+    }
+    rawToDisp[raw.size()] = int(inDisp.size());
+  }
   // Horizontal input scrolling: draw only the text window around the cursor so long
   // input stays inside the box and the cursor is always visible while typing.
   const float inTextMaxW = std::max(0.f, inW - 12 * s);
-  std::size_t inViewStart = 0, inViewEnd = advChatInput.size();
+  std::size_t inViewStart = 0, inViewEnd = inDisp.size();
+  const std::size_t curD = std::size_t(rawToDisp[std::min(advChatCursor, advChatInput.size())]);
   {
-    const std::size_t cur = std::min(advChatCursor, advChatInput.size());
-    std::size_t lo = 0, hi = cur;
+    std::size_t lo = 0, hi = curD;
     while (lo < hi) {
       const std::size_t mid = lo + (hi - lo) / 2;
-      if (canvas.Width(std::string_view(advChatInput).substr(mid, cur - mid), 0, s) <= inTextMaxW) hi = mid; else lo = mid + 1;
+      if (canvas.Width(std::string_view(inDisp).substr(mid, curD - mid), 0, s) <= inTextMaxW) hi = mid; else lo = mid + 1;
     }
     inViewStart = lo;
-    std::size_t lo2 = inViewStart, hi2 = advChatInput.size();
+    std::size_t lo2 = inViewStart, hi2 = inDisp.size();
     while (lo2 < hi2) {
       const std::size_t mid = lo2 + (hi2 - lo2 + 1) / 2;
-      if (canvas.Width(std::string_view(advChatInput).substr(inViewStart, mid - inViewStart), 0, s) <= inTextMaxW) lo2 = mid; else hi2 = mid - 1;
+      if (canvas.Width(std::string_view(inDisp).substr(inViewStart, mid - inViewStart), 0, s) <= inTextMaxW) lo2 = mid; else hi2 = mid - 1;
     }
     inViewEnd = lo2;
   }
-  const std::string_view inViewText = std::string_view(advChatInput).substr(inViewStart, inViewEnd - inViewStart);
-  const float inCursorX = inX + 6 * s + canvas.Width(std::string_view(advChatInput).substr(inViewStart, std::min(advChatCursor, advChatInput.size()) - inViewStart), 0, s);
+  const std::string_view inViewText = std::string_view(inDisp).substr(inViewStart, inViewEnd - inViewStart);
+  const float inCursorX = inX + 6 * s + canvas.Width(std::string_view(inDisp).substr(inViewStart, std::min(curD, inDisp.size()) - inViewStart), 0, s);
   if (!advChatInput.empty()) {
     if (advChatSelAll)
       canvas.Rect(inX + 5 * s, inputY + 3 * s, std::min(inTextMaxW + 2 * s, canvas.Width(inViewText, 0, s) + 2 * s), fontH + 2 * s, 0xff2a4a73u);
