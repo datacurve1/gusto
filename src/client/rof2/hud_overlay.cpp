@@ -5645,9 +5645,37 @@ void DrawChatBubbles(void* render, const D3DVIEWPORT8& view) {
     if (b.ageMs > 3000.f) alpha = std::max(0.f, 1.f - (b.ageMs - 3000.f) / 1000.f);
     const auto a255 = std::uint32_t(std::clamp(alpha, 0.f, 1.f) * 255.f);
     canvas.Depth(true, headDepth);
-    // Emote (cloud) bubbles use the same comic card/tail as chat bubbles;
+    // Emote (cloud) bubbles render as a zap starburst (Blender-generated
+    // polygon, /tmp/opencode/make_zap.py) instead of the comic card:
+    // yellow burst with dark outline, pop-in, fades with bubble age.
     // b.cloud still gates click-through hail/dialog behavior below.
-    if (IDirect3DTexture8* btex = BubbleTexture(canvas.Device(), BubbleBucketFor(bw, totalH), false)) {
+    if (b.cloud) {
+      static constexpr float zapPts[28][2] = {
+        {1.0214f,-0.0341f},{0.5474f,0.0863f},{0.9278f,0.3628f},{0.5188f,0.2988f},
+        {0.6478f,0.5814f},{0.2387f,0.3870f},{0.2300f,0.6982f},{-0.0025f,0.4766f},
+        {-0.2200f,0.7251f},{-0.2492f,0.4541f},{-0.6685f,0.6305f},{-0.4326f,0.2867f},
+        {-0.9599f,0.3742f},{-0.5150f,0.1072f},{-1.0556f,-0.0077f},{-0.6141f,-0.1198f},
+        {-0.8868f,-0.3702f},{-0.4463f,-0.2803f},{-0.6475f,-0.6474f},{-0.2739f,-0.4517f},
+        {-0.2708f,-0.7774f},{-0.0105f,-0.4304f},{0.1856f,-0.7130f},{0.2221f,-0.3789f},
+        {0.6273f,-0.6291f},{0.4376f,-0.2871f},{0.8831f,-0.2990f},{0.5967f,-0.1014f}};
+      const float zcx = bx + bw * 0.5f, zcy = top + bh * 0.5f;
+      const float pop = b.ageMs < 150.f ? (0.65f + 0.35f * (b.ageMs / 150.f)) : 1.f;
+      const float zR = std::max(bw, bh) * 0.62f * pop;
+      const std::uint32_t fill = (a255 << 24) | 0xf7d117u;
+      const std::uint32_t edge = (a255 << 24) | 0x8a1a08u;
+      const auto zc = canvas.V(zcx, zcy, fill);
+      for (int zi = 0; zi < 28; ++zi) {
+        const float* p1 = zapPts[zi];
+        const float* p2 = zapPts[(zi + 1) % 28];
+        canvas.Tri(zc, canvas.V(zcx + p1[0] * zR, zcy + p1[1] * zR, fill),
+                      canvas.V(zcx + p2[0] * zR, zcy + p2[1] * zR, fill));
+      }
+      for (int zi = 0; zi < 28; ++zi) {
+        const float* p1 = zapPts[zi];
+        const float* p2 = zapPts[(zi + 1) % 28];
+        canvas.Line(zcx + p1[0] * zR, zcy + p1[1] * zR, zcx + p2[0] * zR, zcy + p2[1] * zR, edge, 2.f * s);
+      }
+    } else if (IDirect3DTexture8* btex = BubbleTexture(canvas.Device(), BubbleBucketFor(bw, totalH), false)) {
       canvas.UseRingTexture(btex);
       const std::uint32_t tint = (a255 << 24) | (cfg.bubbleColor & 0xffffffu);
       auto qa = canvas.V(bx, top, tint, 0, 0), qb = canvas.V(bx + bw, top, tint, 1, 0),
@@ -5733,7 +5761,7 @@ void DrawChatBubbles(void* render, const D3DVIEWPORT8& view) {
         if (!drewImage) {
           const std::uint32_t tc = tok.dialog ? ((a255 << 24) | 0xffa64du)
                                    : (tok.link || isUrl) ? ((a255 << 24) | 0x82b4ffu)
-                                              : ((a255 << 24) | (cfg.bubbleFontColor & 0xffffffu));
+                                              : ((a255 << 24) | (b.cloud ? 0x3a2408u : (cfg.bubbleFontColor & 0xffffffu)));
           const float ty = ly + std::max(0.f, (lh - fontH) / 2.f);
           canvas.Text(tx, ty, tok.emoticon ? (":" + tok.text + ":") : tok.text, tc, bf, bs, false, false);
           if (isUrl) canvas.Rect(tx, ty + fontH, tw, std::max(1.f, bs), tc); // underline, like Gusto Chat links
