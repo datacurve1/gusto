@@ -54,6 +54,7 @@
 #include <dinput.h>
 #include <gdiplus.h>
 namespace gusto::client::rof2 {
+bool IconLinkClick(float x, float y, UINT message); // ItemDisplay icon -> Gusto chat link
 // Zeal melody forward declarations (definitions further below, outer scope).
 void MelodyTick();
 void MelodyHandleDeactivateUi();
@@ -2508,6 +2509,9 @@ LRESULT CALLBACK HudWndProc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp) {
         }
         consumed = true;
       }
+    } else if (cfg.advChat && (message == WM_LBUTTONDOWN || message == WM_LBUTTONDBLCLK || message == WM_LBUTTONUP) &&
+               IconLinkClick(x, y, message)) {
+      consumed = true; // ItemDisplay icon: link queued into Gusto input, native insert suppressed
     } else if ((message == WM_LBUTTONDOWN || message == WM_LBUTTONDBLCLK) && OwnedPoint(x, y)) {
       ownedLeft = true;
       if (advChanPopupOpen && !Inside(x, y, advChanPopupRect)) advChanPopupOpen = false;
@@ -19316,6 +19320,67 @@ void* IdGetAvailableWindow(int itemId) {
   for (auto it = g_idPoolWindows.rbegin(); it != g_idPoolWindows.rend(); ++it)
     if (IdMoWindowValid(*it)) return *it;
   return nullptr;
+}
+// ItemDisplay icon click -> post the item link into Gusto Chat input
+// instead of the game's focused (native Main Chat) edit. Arms on
+// button-down inside an ItemDisplay icon rect, inserts on release
+// inside it, and consumes both messages when armed.
+bool IconLinkClick(float x, float y, UINT message) {
+  static std::string pendingLink;
+  static Button pendingRect{};
+  auto tryHit = [&](void* wnd, std::string& linkOut, Button& rectOut) -> bool {
+    if (!wnd || !IdMoWindowValid(wnd) || !IdWndIsVisible(wnd) || IdByteAt(wnd, 0x230) == 0) return false;
+    void* icon = SsReadPtrAt(wnd, 0x13c);
+    if (!icon) return false;
+    const int l = IdIntAt(icon, 0x30), tt = IdIntAt(icon, 0x34), r = IdIntAt(icon, 0x38), bb = IdIntAt(icon, 0x3c);
+    if (r <= l || bb <= tt) return false;
+    float sx = 1.f, sy = 1.f;
+    if (window && hudViewW > 0 && hudViewH > 0) {
+      RECT cr{};
+      if (GetClientRect(window, &cr) && cr.right > 0 && cr.bottom > 0) {
+        sx = hudViewW / float(cr.right);
+        sy = hudViewH / float(cr.bottom);
+      }
+    }
+    rectOut = {float(l) * sx, float(tt) * sy, float(r - l) * sx, float(bb - tt) * sy, 0};
+    if (!Inside(x, y, rectOut)) return false;
+    const int id = IdWordAt(wnd, std::size_t(0x14c + 0xb4));
+    if (!id) return false;
+    char nameBuf[64]{};
+    Read(wnd, std::size_t(0x14c), nameBuf);
+    nameBuf[63] = '\0';
+    const std::string nm(nameBuf);
+    char idbuf[16]{};
+    snprintf(idbuf, sizeof(idbuf), "%07d", id);
+    linkOut = std::string(1, '\x12') + idbuf + (nm.empty() ? std::string() : " " + nm) + std::string(1, '\x12');
+    return true;
+  };
+  if (message == WM_LBUTTONDOWN || message == WM_LBUTTONDBLCLK) {
+    pendingLink.clear();
+    std::string link;
+    Button rect{};
+    bool hit = tryHit(g_idMouseoverWindow, link, rect);
+    if (!hit) hit = tryHit(IdItemWndGlobal(), link, rect);
+    if (!hit)
+      for (void* w : g_idPoolWindows)
+        if (tryHit(w, link, rect)) { hit = true; break; }
+    if (hit) {
+      pendingLink = link;
+      pendingRect = rect;
+      ownedLeft = true;
+      blockLeftUntil = GetTickCount64() + 250;
+    }
+    return hit;
+  }
+  if (message == WM_LBUTTONUP) {
+    if (pendingLink.empty()) return false;
+    const bool inside = Inside(x, y, pendingRect);
+    std::string link = pendingLink;
+    pendingLink.clear();
+    if (inside) AdvInsertIntoChatInput(link);
+    return true;
+  }
+  return false;
 }
 void IdDestroyDisplayWindow(void* wnd) {
   if (!wnd) return;
