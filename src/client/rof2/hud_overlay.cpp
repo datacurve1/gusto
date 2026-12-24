@@ -2379,10 +2379,18 @@ LRESULT CALLBACK HudWndProc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp) {
           // this EQ stays in fullscreen-mode handling and the scene
           // does not scale with manual resizes (2026-12-24).
           RECT crNow{};
-          if (GetClientRect(hwnd, &crNow))
+          int savedResX = 0, savedResY = 0;
+          if (GetClientRect(hwnd, &crNow)) {
             WriteEqSizeGlobals(wposCx, wposCy, crNow.right - crNow.left, crNow.bottom - crNow.top);
+            if (const auto a = VA(0x798564, 4)) savedResX = *reinterpret_cast<int*>(a);
+            if (const auto a = VA(0x798568, 4)) savedResY = *reinterpret_cast<int*>(a);
+            if (const auto a = VA(0x798564, 4)) *reinterpret_cast<int*>(a) = crNow.right - crNow.left;
+            if (const auto a = VA(0x798568, 4)) *reinterpret_cast<int*>(a) = crNow.bottom - crNow.top;
+          }
           SendMessageW(hwnd, WM_USER, 0, 0);
           SendMessageW(hwnd, 0x4645, 0x4645, 0);
+          if (savedResX) { if (const auto a = VA(0x798564, 4)) *reinterpret_cast<int*>(a) = savedResX; }
+          if (savedResY) { if (const auto a = VA(0x798568, 4)) *reinterpret_cast<int*>(a) = savedResY; }
         }
       }
     }
@@ -2446,6 +2454,7 @@ LRESULT CALLBACK HudWndProc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp) {
       winH = std::clamp(winH, 480, std::max(480, sh));
       if (winW >= sw - 16 && winH >= sh - 16) { winW = 800; winH = 600; } // fullscreen-sized save: ignore
     }
+    int savedResX = sw, savedResY = sh;
     {
       int cliW = sw, cliH = sh;
       if (toWindowed) {
@@ -2458,8 +2467,19 @@ LRESULT CALLBACK HudWndProc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp) {
         if (cliH < 240) cliH = 240;
       }
       WriteEqSizeGlobals(toWindowed ? winW : sw, toWindowed ? winH : sh, cliW, cliH);
+      // Temporarily point EQ res globals at the target client size so
+      // EQW's apply (synchronous inside SendMessage) derives the right
+      // rect/backbuffer, then restore them: leaving them at windowed
+      // size clamps EQ mouse accumulators to a sub-rect of the
+      // backbuffer (little-rect sprite bug, 2026-12-24).
+      if (const auto a = VA(0x798564, 4)) savedResX = *reinterpret_cast<int*>(a);
+      if (const auto a = VA(0x798568, 4)) savedResY = *reinterpret_cast<int*>(a);
+      if (const auto a = VA(0x798564, 4)) *reinterpret_cast<int*>(a) = cliW;
+      if (const auto a = VA(0x798568, 4)) *reinterpret_cast<int*>(a) = cliH;
     }
     SendMessageW(hwnd, WM_USER, toWindowed ? 0 : 1, 0);
+    if (const auto a = VA(0x798564, 4)) *reinterpret_cast<int*>(a) = savedResX;
+    if (const auto a = VA(0x798568, 4)) *reinterpret_cast<int*>(a) = savedResY;
     if (!toWindowed) {
       if (wposCx < sw - 16 && wposCy < sh - 16)
         SaveGustoWindowedSize(wposCx, wposCy); // remember windowed size before going fullscreen
