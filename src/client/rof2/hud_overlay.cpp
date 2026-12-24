@@ -4130,7 +4130,7 @@ void DrawMenu(const D3DVIEWPORT8 &view) {
     auto names=GetNameplateOptions();
     row("Pet owner names",cfg.petOwnerNames,73);
     row("NPC con colors",names.conColors,54); row("Pink NPC target",names.pinkTarget,55);
-    row("Auto-attack target brackets",names.brackets,56);
+    row("Target brackets >>Name<<",names.brackets,56);
     row("Pink / white auto-attack flash",names.attackFlash,57);
     row("Target blink fade",names.targetBlink,254);
     row("Blink only while attacking",names.targetBlinkAttackOnly,255);

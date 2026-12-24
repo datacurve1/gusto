@@ -162,35 +162,18 @@ namespace gusto::client::rof2
         bool IsAttackingTargetNpc(void* self);
         bool BracketsAttacking(void* self)
         {
-            // Bracket display debounces the raw autoattack byte: it can
-            // drop between swings (and reads can transiently fail), which
-            // blinked >>Name<< in and out. Brackets stick for 8s after
-            // the last attacking read on the same target; tint/flash
+            // Zeal nameplate target marker (setting_target_marker):
+            // >> << whenever this entity IS the current target, with no
+            // autoattack-byte condition and no NPC-type gate (Zeal
+            // brackets player targets too; the setting defaults off
+            // there). The RoF2-style attack-byte version blinked
+            // steadily because the byte drops between swings; four
+            // rounds of debounce/recency widening and setter-path
+            // hunting (2026-12-24) all traced back to that. Tint/flash
             // paths keep using the raw byte (Zeal semantics there).
-            static void* lastTarget=nullptr;
-            static ULONGLONG lastSeen=0;
             if (!self) return false;
-            // >>Name<< is for NPC attack targets only. The Quarm
-            // IsAttackingTargetNpc has no type check (the RoF2 one
-            // required kNpcType), so targeting a group member with the
-            // autoattack byte still set bracketed PCs, and player
-            // sprites are rarely re-invoked to strip it afterwards
-            // (2026-12-24: >> << stuck on group members not attacked).
-            const ULONGLONG nowB=GetTickCount64();
-            BYTE bracketType=255; SIZE_T gotType=0;
-            const bool typeRead=ReadProcessMemory(GetCurrentProcess(),static_cast<const BYTE*>(self)+kCharacterTypeOffset,&bracketType,sizeof(bracketType),&gotType)!=0 && gotType==sizeof(bracketType);
-            const bool isNpc=typeRead && bracketType==kNpcType;
-            bool atk=false;
-            if (isNpc && IsAttackingTargetNpc(self)) { lastTarget=self; lastSeen=nowB; atk=true; }
-            const bool deb=isNpc && lastTarget==self && (nowB-lastSeen<=8000);
-            // Stay bracketed while combat with this target is recent: the
-            // autoattack byte drops between swings (slow weapons), which
-            // made >>Name<< vanish and reappear every swing cycle.
-            std::uint16_t id16=0;SIZE_T got=0;
-            const bool idRead=ReadProcessMemory(GetCurrentProcess(),static_cast<const BYTE*>(self)+0x94,&id16,sizeof(id16),&got)!=0 && got==sizeof(id16);
-            const bool rec=isNpc && idRead && HudRecentCombat(id16,12000);
-            const bool result=isNpc && (atk || deb || rec);
-            return result;
+            const auto* state = GetClientState();
+            return state && state->GetTarget() == self;
         }
         void __fastcall ActorNameSetterHook(
             void* actor, void*, int arg1, const char* text, const char* outputText);
