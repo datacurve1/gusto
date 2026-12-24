@@ -2263,12 +2263,40 @@ LRESULT CALLBACK HudWndProc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp) {
     return previous ? CallWindowProcW(previous, hwnd, message, wp, lp)
                     : DefWindowProcW(hwnd, message, wp, lp);
   }
-  // Alt+Enter is deliberately NOT intercepted here: EQW's own window
-  // proc (below us in the chain) handles the fullscreen toggle
-  // natively. Earlier attempts to toggle from Gusto (Win32 style swaps,
-  // then EQW exports) only fought EQW's managed geometry with
-  // snap-backs, and consuming WM_SYSKEYDOWN blocked the native handler
-  // entirely (2026-12-24). Let it fall through to previousWndProc.
+  // Alt+Enter: EQW's SYSKEYDOWN toggle is inert in this config (both
+  // FullScreenMode ini states tested 2026-12-24), so drive EQW's own
+  // export instead: SetEnableFullScreen posts WM_USER+bool to EQW's
+  // proc, which applies its managed geometry (raw Win32 style/pos
+  // swaps get overridden back -- snap-back). Direction from the actual
+  // window style (WS_CAPTION) so the first press syncs EQW's internal
+  // byte with the visible state. Consume the keystroke. Win32 style
+  // toggle remains as fallback when eqw.dll is absent.
+  if (message == WM_SYSKEYDOWN && wp == VK_RETURN) {
+    const LONG_PTR style = GetWindowLongPtrW(hwnd, GWL_STYLE);
+    const bool fullscreen = (style & WS_CAPTION) == 0;
+    static void(__stdcall* eqwSetFs)(int) = nullptr;
+    static bool eqwTried = false;
+    if (!eqwTried) {
+      eqwTried = true;
+      if (HMODULE eqw = GetModuleHandleA("eqw.dll"))
+        eqwSetFs = reinterpret_cast<void(__stdcall*)(int)>(GetProcAddress(eqw, "SetEnableFullScreen"));
+    }
+    if (eqwSetFs) {
+      eqwSetFs(fullscreen ? 0 : 1);
+      return TRUE;
+    }
+    const int sw = GetSystemMetrics(SM_CXSCREEN), sh = GetSystemMetrics(SM_CYSCREEN);
+    if (!fullscreen) {
+      SetWindowLongPtrW(hwnd, GWL_STYLE, WS_POPUP | WS_VISIBLE | WS_CLIPCHILDREN | WS_CLIPSIBLINGS);
+      SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, sw, sh, SWP_FRAMECHANGED | SWP_SHOWWINDOW);
+    } else {
+      SetWindowLongPtrW(hwnd, GWL_STYLE,
+                        WS_OVERLAPPEDWINDOW | WS_VISIBLE | WS_CLIPCHILDREN | WS_CLIPSIBLINGS);
+      SetWindowPos(hwnd, HWND_NOTOPMOST, (sw - 800) / 2, (sh - 600) / 2, 800, 600,
+                   SWP_FRAMECHANGED | SWP_SHOWWINDOW);
+    }
+    return TRUE;
+  }
   bool consumed = false, arrowCursor = false;
   int capture = 0;
   if (InGame()) {
