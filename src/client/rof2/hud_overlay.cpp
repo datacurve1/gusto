@@ -290,6 +290,8 @@ struct Settings {
   bool classChatColors=false; // class tags in chat (RoF2-native; STML colors are not parsed)
   bool chatBubblesPlayers=false, chatBubblesNpcs=false; // say bubbles, split by speaker type
   float bubbleScale=1; // bubble size multiplier
+  float zapScale=1; // zap bubble size multiplier (fixed screen size, independent of bubbleScale/camera)
+  bool zapCasts=true, zapEmotes=true, zapDetrimental=true; // per-kind zap toggles
   float emoticonScale=4; // :name: bubble image size relative to the text line (400% max by default)
   float bubbleDistance=200; // chat bubbles appear for speakers within this many units (20-300)
   std::uint32_t bubbleColor=0xffffff, bubbleFontColor=0x141414;
@@ -657,7 +659,7 @@ void Save() {
   put(L"ChatAbbrev",cfg.abbrevChat); put(L"ClassChatColors",cfg.classChatColors);
   put(L"ChatBubbles",cfg.chatBubblesPlayers||cfg.chatBubblesNpcs);
   put(L"ChatBubblesPlayers",cfg.chatBubblesPlayers); put(L"ChatBubblesNpcs",cfg.chatBubblesNpcs);
-  put(L"BubbleScale",cfg.bubbleScale);
+  put(L"BubbleScale",cfg.bubbleScale); put(L"ZapScale",cfg.zapScale); put(L"ZapCasts",cfg.zapCasts); put(L"ZapEmotes",cfg.zapEmotes); put(L"ZapDetrimental",cfg.zapDetrimental);
   put(L"EmoticonScale",cfg.emoticonScale);
   put(L"BubbleDistance",int(cfg.bubbleDistance));
   put(L"BubbleColor",cfg.bubbleColor&0xffffffu); put(L"BubbleFontColor",cfg.bubbleFontColor&0xffffffu);
@@ -827,6 +829,7 @@ void Load() {
   cfg.classChatColors=get(L"ClassChatColors",0)!=0;
   cfg.chatBubblesPlayers=get(L"ChatBubblesPlayers",get(L"ChatBubbles",0))!=0;
   cfg.bubbleScale=number(L"BubbleScale",1,.5f,2.5f);
+  cfg.zapScale=number(L"ZapScale",1,.5f,2.5f); cfg.zapCasts=get(L"ZapCasts",1)!=0; cfg.zapEmotes=get(L"ZapEmotes",1)!=0; cfg.zapDetrimental=get(L"ZapDetrimental",1)!=0;
   cfg.emoticonScale=number(L"EmoticonScale",4.f,.25f,4.f);
   cfg.bubbleDistance=number(L"BubbleDistance",200.f,20.f,300.f);
   cfg.bubbleColor=0xff000000u|(std::uint32_t(get(L"BubbleColor",0xffffff))&0xffffffu);
@@ -2145,6 +2148,11 @@ void Action(int a) {
   case 225: cfg.bubbleFontColor=0xff000000u|bubbleFontColorChoices[(BubbleFontColorIndex(cfg.bubbleFontColor)+1)%6]; break;
   case 226: cfg.emoticonScale=std::clamp(cfg.emoticonScale-.25f,.25f,4.f); break;
   case 227: cfg.emoticonScale=std::clamp(cfg.emoticonScale+.25f,.25f,4.f); break;
+  case 860: cfg.zapCasts=!cfg.zapCasts; break;
+  case 861: cfg.zapEmotes=!cfg.zapEmotes; break;
+  case 862: cfg.zapDetrimental=!cfg.zapDetrimental; break;
+  case 863: cfg.zapScale=std::clamp(cfg.zapScale-.1f,.5f,2.5f); break;
+  case 864: cfg.zapScale=std::clamp(cfg.zapScale+.1f,.5f,2.5f); break;
   case 218: cfg.bubbleDistance=std::clamp(cfg.bubbleDistance-10.f,20.f,300.f); break;
   case 219: cfg.bubbleDistance=std::clamp(cfg.bubbleDistance+10.f,20.f,300.f); break;
   case 284: AdvCycleSkin(-1); break;
@@ -4244,6 +4252,10 @@ void DrawMenu(const D3DVIEWPORT8 &view) {
     adjust(std::string("Bubble color: ")+bubbleColorNames[BubbleColorIndex(cfg.bubbleColor)],222,223);
     adjust(std::string("Bubble font color: ")+bubbleFontColorNames[BubbleFontColorIndex(cfg.bubbleFontColor)],224,225);
     adjust("Emoticon size: "+std::to_string(int(cfg.emoticonScale*100))+"%",226,227);
+    row("Zap bubbles: spell casts",cfg.zapCasts,860);
+    row("Zap bubbles: /em emotes",cfg.zapEmotes,861);
+    row("Zap bubbles: detrimental hits/effects",cfg.zapDetrimental,862);
+    adjust("Zap size: "+std::to_string(int(cfg.zapScale*100))+"%",863,864);
     row("Chat triggers",cfg.triggers,159);
     row("Auto-consent tells",cfg.autoConsent,176);
     row("Advanced chat window",cfg.advChat,300);
@@ -5596,12 +5608,13 @@ void DrawChatBubbles(void* render, const D3DVIEWPORT8& view) {
     }
     if (!spawn) continue;
     if (spawn->type==0 ? !cfg.chatBubblesPlayers : !cfg.chatBubblesNpcs) continue;
+    if (b.cloud && ((b.zapKind == 2 && !cfg.zapEmotes) || (b.zapKind == 3 && !cfg.zapDetrimental) || (b.zapKind == 1 && !cfg.zapCasts))) continue;
     float x = 0, y = 0;
     ActorFields actorFields;
     if (!ReadActorFields(spawn->object, actorFields)) continue;
     float headDepth = 0;
     if (!ScreenHeadPoint(actorFields.position, spawn->height, vp, view, x, y, &headDepth)) continue;
-    const float bs = s * cfg.bubbleScale;
+    const float bs = b.cloud ? s * cfg.zapScale : s * cfg.bubbleScale; // zap: fixed screen size from ZapScale (no camera/bubble-scale scaling)
     const int bf = 0;
     const float pitch = (bf == 2 ? 28.f : bf == 0 ? 17.f : 20.f) * bs;
     const float fontH = (bf == 2 ? 24.f : bf == 0 ? 13.f : 16.f) * bs;
@@ -5683,12 +5696,12 @@ void DrawChatBubbles(void* render, const D3DVIEWPORT8& view) {
       const std::uint32_t fill = (a255 << 24) | 0xffffffu;
       const std::uint32_t edge = (a255 << 24) | (b.zapKind == 3 ? 0xc81f24u : b.zapKind == 2 ? 0x1e9e46u : 0x2456c8u);
       const std::uint32_t shad = (std::uint32_t(float(a255) * 0.45f) << 24);
-      const auto zcs = canvas.V(zcx + 4 * s, zcy + 5 * s, shad);
+      const auto zcs = canvas.V(zcx + 4 * bs, zcy + 5 * bs, shad);
       for (int zi = 0; zi < 28; ++zi) {
         const float* p1 = zapPts[zi];
         const float* p2 = zapPts[(zi + 1) % 28];
-        canvas.Tri(zcs, canvas.V(zcx + 4 * s + p1[0] * zR, zcy + 5 * s + p1[1] * zR, shad),
-                       canvas.V(zcx + 4 * s + p2[0] * zR, zcy + 5 * s + p2[1] * zR, shad));
+        canvas.Tri(zcs, canvas.V(zcx + 4 * bs + p1[0] * zR, zcy + 5 * bs + p1[1] * zR, shad),
+                       canvas.V(zcx + 4 * bs + p2[0] * zR, zcy + 5 * bs + p2[1] * zR, shad));
       }
       const auto zc = canvas.V(zcx, zcy, fill);
       for (int zi = 0; zi < 28; ++zi) {
@@ -5700,7 +5713,7 @@ void DrawChatBubbles(void* render, const D3DVIEWPORT8& view) {
       for (int zi = 0; zi < 28; ++zi) {
         const float* p1 = zapPts[zi];
         const float* p2 = zapPts[(zi + 1) % 28];
-        canvas.Line(zcx + p1[0] * zR, zcy + p1[1] * zR, zcx + p2[0] * zR, zcy + p2[1] * zR, edge, 2.5f * s);
+        canvas.Line(zcx + p1[0] * zR, zcy + p1[1] * zR, zcx + p2[0] * zR, zcy + p2[1] * zR, edge, 2.5f * bs);
       }
     } else if (IDirect3DTexture8* btex = BubbleTexture(canvas.Device(), BubbleBucketFor(bw, totalH), false)) {
       canvas.UseRingTexture(btex);
@@ -12068,7 +12081,7 @@ void HudChatText(const char* text, int chatColor) {
     std::string detSubject;
     const bool detHit = hud::ParseDetrimentalSpellHit(line, detSubject);
     const bool detEffect = !detHit && hud::ParseDetrimentalEffect(line, detSubject);
-    if (detHit || detEffect) { // detrimental spell hit/effect: red-border zap over the victim's head
+    if (cfg.zapDetrimental && (detHit || detEffect)) { // detrimental spell hit/effect: red-border zap over the victim's head
       std::string_view dline = line;
       while (!dline.empty() && (dline.front() == ' ' || dline.front() == '\t')) dline.remove_prefix(1);
       if (!dline.empty() && dline.front() == '[') {
@@ -12211,14 +12224,15 @@ void HudChatText(const char* text, int chatColor) {
           if (emsg.find(" damage") != std::string_view::npos ||
               emsg.find(" tries to ") != std::string_view::npos) combat = true;
           const bool typeOk = esp->type == 0 ? cfg.chatBubblesPlayers : cfg.chatBubblesNpcs;
-          if (!combat && !emsg.empty() && typeOk) {
+          const bool isCastLine = elower.find("begins to cast") != std::string::npos ||
+                                  elower.find("begin casting") != std::string::npos;
+          const int zapKind = isCastLine ? 1 : (chatColor == 263 || chatColor == 314) ? 2 : 1; // 1 blue cast, 2 green emote
+          const bool zapOn = zapKind == 2 ? cfg.zapEmotes : cfg.zapCasts;
+          if (!combat && !emsg.empty() && typeOk && zapOn) {
             std::string ekey = hud::LowerAscii(MercBaseName(esp->name));
             for (char& c : ekey) if (c == '_') c = ' ';
             std::erase_if(chatBubbles, [&](const ChatBubble& b) { return b.targetId == esp->id || b.speakerKey == ekey; });
             if (chatBubbles.size() >= 32) chatBubbles.erase(chatBubbles.begin());
-            const bool isCastLine = elower.find("begins to cast") != std::string::npos ||
-                                    elower.find("begin casting") != std::string::npos;
-            const int zapKind = isCastLine ? 1 : (chatColor == 263 || chatColor == 314) ? 2 : 1; // 1 blue cast, 2 green emote
             chatBubbles.push_back({esp->id, reinterpret_cast<std::uintptr_t>(esp->object), ekey, std::string(emsg), hud::ParseBubbleSegments(emsg), 0.f, 0, true, zapKind});
             emoteDone = true;
           } else if (combat) {
