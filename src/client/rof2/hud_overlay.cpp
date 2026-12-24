@@ -2278,9 +2278,16 @@ LRESULT CALLBACK HudWndProc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp) {
   static ULONGLONG lastReassertTick = 0;
   static int reassertCount = 0;
   if (message == WM_WINDOWPOSCHANGING && desiredWindowed == 1) {
+    WINDOWPOS* wposD = reinterpret_cast<WINDOWPOS*>(lp);
+    { std::ofstream f((SpellGameDirectory() / L"gusto-diaglog.txt"), std::ios::app);
+      if (f && wposD) f << "AltDiag5 tick=" << GetTickCount64() << " chgRecv rect=" << wposD->x << "," << wposD->y
+                       << " " << wposD->cx << "x" << wposD->cy << " flags=0x" << std::hex << wposD->flags << std::dec << "\n"; }
     const LRESULT r = previousWndProc
         ? CallWindowProcW(previousWndProc, hwnd, message, wp, lp)
         : DefWindowProcW(hwnd, message, wp, lp);
+    { std::ofstream f((SpellGameDirectory() / L"gusto-diaglog.txt"), std::ios::app);
+      if (f && wposD) f << "AltDiag5 tick=" << GetTickCount64() << " chgAfter rect=" << wposD->x << "," << wposD->y
+                       << " " << wposD->cx << "x" << wposD->cy << " flags=0x" << std::hex << wposD->flags << std::dec << "\n"; }
     WINDOWPOS* wpos = reinterpret_cast<WINDOWPOS*>(lp);
     const int swH = GetSystemMetrics(SM_CXSCREEN), shH = GetSystemMetrics(SM_CYSCREEN);
     if (wpos && wpos->x == 0 && wpos->y == 0 && wpos->cx == swH && wpos->cy == shH &&
@@ -2294,6 +2301,12 @@ LRESULT CALLBACK HudWndProc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp) {
     const LRESULT r = previousWndProc
         ? CallWindowProcW(previousWndProc, hwnd, message, wp, lp)
         : DefWindowProcW(hwnd, message, wp, lp);
+    { RECT wrD{}; GetWindowRect(hwnd, &wrD);
+      HMODULE eqwD = GetModuleHandleA("eqw.dll");
+      std::ofstream f((SpellGameDirectory() / L"gusto-diaglog.txt"), std::ios::app);
+      if (f) f << "AltDiag5 tick=" << GetTickCount64() << " changedAfter rect=" << wrD.left << "," << wrD.top
+               << " " << (wrD.right-wrD.left) << "x" << (wrD.bottom-wrD.top)
+               << " eqwByte=" << (eqwD ? (int)*(BYTE*)((BYTE*)eqwD + 0x14a3d) : -99) << "\n"; }
     const LONG_PTR styleNow = GetWindowLongPtrW(hwnd, GWL_STYLE);
     RECT wr{};
     if (GetWindowRect(hwnd, &wr)) {
