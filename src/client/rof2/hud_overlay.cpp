@@ -7668,7 +7668,7 @@ std::vector<std::string> ZealCommandMatches(const std::string& prefix){
       if(!name.empty()&&ZealStartsWithCi(name,prefix)&&(localized.empty()||name!=localized))result.push_back(name);
     }
   }
-  static const char* kGustoCommands[]={"/gusto","/assistbar","/raidbars","/targetring","/timestamp","/triggers","/abbreviatedchat","/classchatcolors","/ct","/tag","/pipe","/pipedelay","/pipeverbose","/pipespells","/pipeconsider","/camera","/map","/minimap","/fcd","/drag","/sit","/autoaaswitch","/buffpos","/helptarget","/resetexp","/targetprevious","/tellconsent","/replyconsent","/consentclerics","/consentmonks","/consentrogues","/melody","/mel","/stopsong","/ctjoin","/spelleffects","/spellfx","/autofire","/af","/bandolier","/band","/bd","/singleclick","/sortgroup","/sg","/timer","/zealinput","/autoconsent","/classicclasses","/autoraidinvite","/optchat","/raidmove","/raidpromote","/raidmoves","/cc","/ari","/rm","/rp","/outputfile","/output","/out","#export","/export"};
+  static const char* kGustoCommands[]={"/gusto","/assistbar","/raidbars","/targetring","/timestamp","/triggers","/abbreviatedchat","/classchatcolors","/ct","/tag","/pipe","/pipedelay","/pipeverbose","/pipespells","/pipeconsider","/camera","/map","/minimap","/fcd","/drag","/sit","/autoaaswitch","/buffpos","/testlevel","/helptarget","/resetexp","/targetprevious","/tellconsent","/replyconsent","/consentclerics","/consentmonks","/consentrogues","/melody","/mel","/stopsong","/ctjoin","/spelleffects","/spellfx","/autofire","/af","/bandolier","/band","/bd","/singleclick","/sortgroup","/sg","/timer","/zealinput","/autoconsent","/classicclasses","/autoraidinvite","/optchat","/raidmove","/raidpromote","/raidmoves","/cc","/ari","/rm","/rp","/outputfile","/output","/out","#export","/export"};
   for(const char* c:kGustoCommands)
     if(ZealStartsWithCi(c,prefix)&&std::find(result.begin(),result.end(),c)==result.end())result.push_back(c);
   return result;
@@ -9008,6 +9008,9 @@ void DrawLevelUpTexts(IDirect3DDevice8* device, const D3DMATRIX& vp, hud::Point 
     const HudSpawn* spawn = nullptr;
     for (const auto& e : hudSpawns) if (e.id == fx.targetId && reinterpret_cast<std::uintptr_t>(e.object) == fx.identity) { spawn = &e; break; }
     if (!spawn) continue;
+    ActorFields actorFields;
+    if (!ReadActorFields(spawn->object, actorFields)) continue;
+    const hud::Point& anchor = actorFields.position; // raw actor space (matches vp/camera like bars & life fx; snapshot position is x/y-swapped)
     const std::uint64_t age = now >= fx.born ? now - fx.born : 0;
     if (age >= 3500) continue;
     const float fadeIn = std::min(1.f, float(age) / 200.f);
@@ -9016,12 +9019,12 @@ void DrawLevelUpTexts(IDirect3DDevice8* device, const D3DMATRIX& vp, hud::Point 
     if (opacity <= 0.f) continue;
     const float pop = age < 150 ? (0.7f + 0.3f * (float(age) / 150.f)) : 1.f;
     const float scale = 3.0f * pop;
-    float dx = camera.x - spawn->position.x, dy = camera.y - spawn->position.y;
+    float dx = camera.x - anchor.x, dy = camera.y - anchor.y;
     float length = std::hypot(dx, dy);
     if (!std::isfinite(length) || length < .01f) { dx = 0; dy = -1; length = 1; }
     const float frontX = dx / length, frontY = dy / length, rightX = -frontY, rightY = frontX;
     const float rise = (fx.kind == 1 ? -1.8f : 2.2f) * (float(age) / 3500.f); // up/ding rise, down sinks
-    const float base = spawn->position.z + spawn->height + 1.2f + rise;
+    const float base = anchor.z + spawn->height + 1.2f + rise;
     const std::uint32_t alphaBits = std::uint32_t(opacity * 255.f) << 24;
     const levelup_art::Vertex* letters = fx.kind == 1 ? levelup_art::LettersDown.data() : fx.kind == 2 ? levelup_art::LettersDing.data() : levelup_art::Letters.data();
     const std::size_t letterCount = fx.kind == 1 ? levelup_art::LettersDown.size() : fx.kind == 2 ? levelup_art::LettersDing.size() : levelup_art::Letters.size();
@@ -9029,8 +9032,8 @@ void DrawLevelUpTexts(IDirect3DDevice8* device, const D3DMATRIX& vp, hud::Point 
     for (std::size_t li = 0; li < letterCount; ++li) {
       const auto& v = letters[li];
       const float x = v.x * scale, y = v.y * scale;
-      vertices.push_back({spawn->position.x + rightX * x - frontX * y,
-                          spawn->position.y + rightY * x - frontY * y,
+      vertices.push_back({anchor.x + rightX * x - frontX * y,
+                          anchor.y + rightY * x - frontY * y,
                           base + v.z * scale, alphaBits | (v.color & 0xffffffu)});
     }
     device->DrawPrimitiveUP(D3DPT_TRIANGLELIST, UINT(vertices.size() / 3), vertices.data(), sizeof(levelup_art::Vertex));
@@ -9053,8 +9056,8 @@ void DrawLevelUpTexts(IDirect3DDevice8* device, const D3DMATRIX& vp, hud::Point 
         if (sa <= 0.02f) continue;
         const float half = (0.05f + rnd() * 0.09f) * pop * (0.6f + 0.4f * tw);
         const float ex = lx * (1.f + 0.15f * tt);
-        const float cx = spawn->position.x + rightX * ex - frontX * ly;
-        const float cy = spawn->position.y + rightY * ex - frontY * ly;
+        const float cx = anchor.x + rightX * ex - frontX * ly;
+        const float cy = anchor.y + rightY * ex - frontY * ly;
         const float cz = base + lz + tt * 1.2f;
         const std::uint32_t scol = (std::uint32_t(sa * 255.f) << 24) | (rnd() > 0.7f ? 0xfff0beu : 0xffd76eu);
         const float tx = cx, ty = cy, tz = cz + half;
@@ -21690,6 +21693,20 @@ bool HandleHudCommand(std::string_view text, std::string &reply) {
           return true;
         }
         reply="Usage: /buffpos X Y";
+        return true;
+      }
+      if(cmd=="/testlevel"||(root&&sub=="testlevel")){
+        const int savedMode = cfg.levelTextMode;
+        cfg.levelTextMode = 2; // force visuals on for the test regardless of mode
+        for (const auto& e : hudSpawns) if (e.id == localId) { QueueLevelUpFx(e, GetTickCount64(), 2); break; }
+        void* tgt = GetClientState() ? GetClientState()->GetTarget() : nullptr;
+        bool hasTgt = false;
+        if (tgt) {
+          std::uint16_t tid = 0;
+          if (Read(tgt, 0x94, tid)) for (const auto& e : hudSpawns) if (e.id == tid) { QueueLevelUpFx(e, GetTickCount64(), 0); hasTgt = true; break; }
+        }
+        cfg.levelTextMode = savedMode;
+        reply = std::string("LEVEL test: DING! on you") + (hasTgt ? ", LEVEL UP! on target" : "");
         return true;
       }
       if(cmd=="/sit"||(root&&sub=="sit")){
