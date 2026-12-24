@@ -2315,12 +2315,27 @@ LRESULT CALLBACK HudWndProc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp) {
       const bool fsRect = (wr.right - wr.left) >= swH - 16 && (wr.bottom - wr.top) >= shH - 16;
       if ((styleNow & WS_CAPTION) == 0 || fsRect) {
         const ULONGLONG nowTick = GetTickCount64();
-        if (nowTick - lastReassertTick >= 250 && reassertCount < 60) {
+        if (nowTick - lastReassertTick >= 250) {
           lastReassertTick = nowTick; ++reassertCount;
-          SetWindowLongPtrW(hwnd, GWL_EXSTYLE, GetWindowLongPtrW(hwnd, GWL_EXSTYLE) | WS_EX_APPWINDOW);
-          SetWindowLongPtrW(hwnd, GWL_STYLE,
-                            WS_OVERLAPPEDWINDOW | WS_VISIBLE | WS_CLIPCHILDREN | WS_CLIPSIBLINGS);
-          SetWindowPos(hwnd, HWND_NOTOPMOST, wposX, wposY, wposCx, wposCy, SWP_FRAMECHANGED | SWP_SHOWWINDOW);
+          // Re-pin size globals + EQW byte first: EQ resets res globals
+          // on device resets, and EQW sync flips byte=1 on any
+          // style/size/cache mismatch, after which its apply owns the
+          // popup style. With globals agreeing, EQW sync converges to
+          // windowed (byte 0, overlapped) instead of fighting forever.
+          int cliW = wposCx, cliH = wposCy;
+          RECT adj{0, 0, wposCx, wposCy};
+          if (AdjustWindowRectEx(&adj, WS_OVERLAPPEDWINDOW | WS_VISIBLE | WS_CLIPCHILDREN | WS_CLIPSIBLINGS, FALSE, 0)) {
+            cliW = wposCx - ((adj.right - adj.left) - wposCx);
+            cliH = wposCy - ((adj.bottom - adj.top) - wposCy);
+          }
+          WriteEqSizeGlobals(wposCx, wposCy, cliW, cliH);
+          SendMessageW(hwnd, WM_USER, 0, 0);
+          if ((GetWindowLongPtrW(hwnd, GWL_STYLE) & WS_CAPTION) == 0) {
+            SetWindowLongPtrW(hwnd, GWL_EXSTYLE, GetWindowLongPtrW(hwnd, GWL_EXSTYLE) | WS_EX_APPWINDOW);
+            SetWindowLongPtrW(hwnd, GWL_STYLE,
+                              WS_OVERLAPPEDWINDOW | WS_VISIBLE | WS_CLIPCHILDREN | WS_CLIPSIBLINGS);
+            SetWindowPos(hwnd, HWND_NOTOPMOST, wposX, wposY, wposCx, wposCy, SWP_FRAMECHANGED | SWP_SHOWWINDOW);
+          }
         }
       } else {
         wposX = wr.left; wposY = wr.top; wposCx = wr.right - wr.left; wposCy = wr.bottom - wr.top;
