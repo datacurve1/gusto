@@ -19330,10 +19330,13 @@ bool IconLinkClick(float x, float y, UINT message) {
   static Button pendingRect{};
   auto tryHit = [&](void* wnd, std::string& linkOut, Button& rectOut) -> bool {
     if (!wnd || !IdMoWindowValid(wnd) || !IdWndIsVisible(wnd) || IdByteAt(wnd, 0x230) == 0) return false;
-    void* icon = SsReadPtrAt(wnd, 0x13c);
-    if (!icon) return false;
-    const int l = IdIntAt(icon, 0x30), tt = IdIntAt(icon, 0x34), r = IdIntAt(icon, 0x38), bb = IdIntAt(icon, 0x3c);
-    if (r <= l || bb <= tt) return false;
+    // Icon child's own Location is all-zero (piece-positioned; its
+    // screen rect comes from GetScreenRect parent walks). Use the
+    // stats window body instead: parent Location rect inset below the
+    // title bar (close/min buttons stay clickable), which contains
+    // the item picture at its top-right (2026-12-24 live dump).
+    const int l = IdIntAt(wnd, 0x30), tt = IdIntAt(wnd, 0x34), r = IdIntAt(wnd, 0x38), bb = IdIntAt(wnd, 0x3c);
+    if (r <= l || bb <= tt + 40) return false;
     float sx = 1.f, sy = 1.f;
     if (window && hudViewW > 0 && hudViewH > 0) {
       RECT cr{};
@@ -19342,7 +19345,7 @@ bool IconLinkClick(float x, float y, UINT message) {
         sy = hudViewH / float(cr.bottom);
       }
     }
-    rectOut = {float(l) * sx, float(tt) * sy, float(r - l) * sx, float(bb - tt) * sy, 0};
+    rectOut = {float(l) * sx, float(tt + 40) * sy, float(r - l) * sx, float(bb - tt - 40) * sy, 0};
     if (!Inside(x, y, rectOut)) return false;
     const int id = IdWordAt(wnd, std::size_t(0x14c + 0xb4));
     if (!id) return false;
