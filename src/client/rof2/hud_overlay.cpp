@@ -11827,7 +11827,6 @@ void DrawHudOverlay(IDirect3DDevice8 *device, void *render) {
       }
     }
   }
-  if (menu) DrawMenu(viewport);
   DrawOverheadBars(render,viewport,player,2);
   if (fullMap || mapGesture.preview)
     DrawFullMap(player, viewport);
@@ -11843,6 +11842,7 @@ void DrawHudOverlay(IDirect3DDevice8 *device, void *render) {
   if (cfg.minimap)
     DrawMinimap(player, viewport);
   DrawExpBar(viewport);
+  if (menu) DrawMenu(viewport); // settings menu last: no bars/effects paint over it
   // (Gusto Chat + menu drawn in the world pass.)
   // Desktop cursor forward over Gusto elements (menu/fullmap/owned points):
   // re-assert the OS arrow each frame (EQ/DXVK hide it in fullscreen) and hide
