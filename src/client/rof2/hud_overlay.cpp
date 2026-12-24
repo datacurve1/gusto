@@ -2370,9 +2370,14 @@ LRESULT CALLBACK HudWndProc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp) {
     if (!fullscreen) {
       SaveGustoWindowedSize(wposCx, wposCy); // remember windowed size before going fullscreen
       wposX = 0; wposY = 0; wposCx = sw; wposCy = sh;
-      SetWindowPos(hwnd, HWND_TOPMOST, wposX, wposY, wposCx, wposCy, SWP_FRAMECHANGED | SWP_SHOWWINDOW);
+      // Style popup FIRST at the current (windowed) rect, then resize
+      // to the screen: Wine asks KWin for fullscreen only once the
+      // popup covers the screen, so KWin saves the windowed rect as
+      // its restore geometry. Resizing while overlapped saved the
+      // fullscreen rect instead, and KWin restored that over us.
       SetWindowLongPtrW(hwnd, GWL_EXSTYLE, GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & ~WS_EX_APPWINDOW);
       SetWindowLongPtrW(hwnd, GWL_STYLE, WS_POPUP | WS_VISIBLE | WS_CLIPCHILDREN | WS_CLIPSIBLINGS);
+      SetWindowPos(hwnd, HWND_TOPMOST, wposX, wposY, wposCx, wposCy, SWP_FRAMECHANGED | SWP_SHOWWINDOW);
     } else {
       // Windowed size from eqclient.ini [Gusto] WindowedWidth/Height
       // (fallback 800x600), clamped to the screen. Not [VideoMode]:
