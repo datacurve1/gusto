@@ -2262,7 +2262,20 @@ LRESULT CALLBACK HudWndProc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp) {
   // shared WINDOWPOS fields -- the system applies the struct as left
   // by the outermost proc, so ours wins. Disarmed on WINDOWPOSCHANGED.
   static bool wposArm = false;
+  static ULONGLONG s_lastAltToggleTick = 0; // TEMP DIAG stamp
   static int wposX = 0, wposY = 0, wposCx = 0, wposCy = 0;
+  if (message == WM_WINDOWPOSCHANGED) {
+    if (s_lastAltToggleTick && GetTickCount64() - s_lastAltToggleTick < 3000) {
+      RECT wr{}; GetWindowRect(hwnd, &wr);
+      HMODULE eqwD = GetModuleHandleA("eqw.dll");
+      const int byteV = eqwD ? (int)*(BYTE*)((BYTE*)eqwD + 0x14a3d) : -99;
+      std::ofstream f((SpellGameDirectory() / L"gusto-diaglog.txt"), std::ios::app);
+      if (f) f << "AltDiag2 tick=" << GetTickCount64() << " wposChanged rect=" << wr.left << "," << wr.top
+               << " " << (wr.right-wr.left) << "x" << (wr.bottom-wr.top)
+               << " style=0x" << std::hex << GetWindowLongPtrW(hwnd, GWL_STYLE) << std::dec
+               << " eqwByte=" << byteV << "\n";
+    }
+  }
   if (message == WM_WINDOWPOSCHANGING && wposArm) {
     const LRESULT r = previousWndProc
         ? CallWindowProcW(previousWndProc, hwnd, message, wp, lp)
@@ -2302,7 +2315,16 @@ LRESULT CALLBACK HudWndProc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp) {
     // via SendMessage): EQW enforces that byte on WINDOWPOSCHANGING
     // and only handles WM_SIZE device resets in windowed state, so
     // without this the resize snaps back / never scales natively.
+    { // TEMP DIAG: EQW enable byte around the sync send.
+      HMODULE eqwD = GetModuleHandleA("eqw.dll");
+      auto byteAt = [&]() -> int { return eqwD ? (int)*(BYTE*)((BYTE*)eqwD + 0x14a3d) : -99; };
+      std::ofstream f((SpellGameDirectory() / L"gusto-diaglog.txt"), std::ios::app);
+      if (f) f << "AltDiag2 tick=" << GetTickCount64() << " byteBefore=" << byteAt() << " sending=" << (fullscreen ? 0 : 1) << "\n";
+      s_lastAltToggleTick = GetTickCount64();
     SendMessageW(hwnd, WM_USER, fullscreen ? 0 : 1, 0);
+      std::ofstream f2((SpellGameDirectory() / L"gusto-diaglog.txt"), std::ios::app);
+      if (f2) f2 << "AltDiag2 tick=" << GetTickCount64() << " byteAfter=" << byteAt() << "\n";
+    }
     if (!fullscreen) {
       wposX = 0; wposY = 0; wposCx = sw; wposCy = sh;
       wposArm = true; // before the calls below: they synchronously enter WINDOWPOSCHANGING
