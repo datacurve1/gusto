@@ -9359,7 +9359,7 @@ void DrawDizzyFx(IDirect3DDevice8* device, const D3DMATRIX& vp, hud::Point camer
     float length = std::hypot(dx, dy);
     if (!std::isfinite(length) || length < .01f) { dx = 0; dy = -1; length = 1; }
     const float frontX = dx / length, frontY = dy / length, rightX = -frontY, rightY = frontX;
-    const float cz0 = std::max(anchor.z + spawn->height * 0.55f, anchor.z + spawn->height + 0.5f - 5.0f); // orbit brought down 5 units (clamped at head level)
+    const float cz0 = std::max(anchor.z + spawn->height * 0.55f, anchor.z + spawn->height + 0.5f - 5.0f) + 2.0f; // orbit down 5 then up 2 (clamped at head level)
     const float phase0 = float(fx.seed % 628u) / 100.f;
     const std::uint32_t aBits = std::uint32_t(fade * 255.f) << 24;
     for (int k = 0; k < 7; ++k) {
