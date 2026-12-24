@@ -9,6 +9,8 @@
 #include "gusto/client/rof2/initialization.hpp"
 
 #include <windows.h>
+#include <fstream>
+#include <filesystem>
 
 #include <algorithm>
 #include <atomic>
@@ -1111,6 +1113,42 @@ namespace gusto::client::rof2
             (std::uint32_t(color.green) << 8) | color.blue;
     }
 
+    // TEMP DIAG (2026-12-24 brackets vanish/reappear steadily): detour
+    // ChangeDagStringSprite to catch whoever rewrites the current
+    // target's name text without brackets. Remove after diagnosis.
+    extern "C" USHORT NTAPI RtlCaptureStackBackTrace(ULONG FramesToSkip, ULONG FramesToCapture, PVOID* BackTrace, PULONG BackTraceHash);
+    using ChangeDagDiagFn = int(__thiscall*)(void*, void*, int, const char*);
+    ChangeDagDiagFn g_origChangeDag = nullptr;
+    int __thiscall ChangeDagDiagHook(void* self, void* dag, int fontTexture, const char* text) {
+        const auto* stD = GetClientState();
+        void* target = stD ? stD->GetTarget() : nullptr;
+        if (target && dag && text) {
+            void* ai = nullptr; void* tdag = nullptr;
+            if (ReadValue(static_cast<const BYTE*>(target)+0x84, ai) && ai &&
+                ReadValue(static_cast<const BYTE*>(ai)+0x288, tdag) && tdag==dag) {
+                const bool bracketed = text[0]=='>' && text[1]=='>';
+                HMODULE mod=nullptr;
+                if (GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS|GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                                       reinterpret_cast<LPCWSTR>(&ChangeDagDiagHook), &mod) && mod) {
+                  wchar_t pathBuf[MAX_PATH]{};
+                  if (GetModuleFileNameW(mod, pathBuf, MAX_PATH)) {
+                    std::filesystem::path dir=std::filesystem::path(pathBuf).parent_path();
+                    std::ofstream f((dir / L"gusto-diaglog.txt"), std::ios::app);
+                    void* frames[2]{};
+                    RtlCaptureStackBackTrace(1, 2, frames, nullptr); // frames[0] = caller of this hook
+                    std::size_t txtLen = 0;
+                    while (txtLen < 48 && text[txtLen]) ++txtLen;
+                    if (f) f << "DagWrite tick=" << GetTickCount64()
+                             << " caller=" << frames[0]
+                             << " bracketed=" << bracketed
+                             << " text=" << std::string(text, txtLen) << "\n";
+                  }
+                }
+            }
+        }
+        return g_origChangeDag ? g_origChangeDag(self, dag, fontTexture, text) : 0;
+    }
+
     bool InstallNameplateHooks(
         HMODULE module,
         const ValidatedClient& validation)
@@ -1159,6 +1197,23 @@ namespace gusto::client::rof2
             &tint))
             return false;
         g_originalTint = reinterpret_cast<SetNameSpriteTintFn>(tint);
+
+        // TEMP DIAG: ChangeDagStringSprite detour (non-fatal if it fails;
+        // E9-aware steal like the hud_overlay runtime installs).
+        {
+            BYTE dagBytes[13]{};
+            if (runtimeBytes(0x4B0AA8, sizeof(dagBytes), dagBytes)) {
+                void* dagOrig = nullptr;
+                const std::size_t dagLen = dagBytes[0]==0xE9 ? 5 : sizeof(dagBytes);
+                if (InstallDetour(
+                    module, validation,
+                    0x4B0AA8,
+                    dagBytes, dagLen,
+                    reinterpret_cast<const void*>(&ChangeDagDiagHook),
+                    &dagOrig))
+                    g_origChangeDag = reinterpret_cast<ChangeDagDiagFn>(dagOrig);
+            }
+        }
         // ChangeBoneStringSprite/AutoAttack setter hooks are RoF2-only
         // (stage 5 remainder); their globals stay null and callers guard.
 
