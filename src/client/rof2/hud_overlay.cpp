@@ -6330,12 +6330,24 @@ void ZealSynchronizeLev(){
   void* mount=nullptr;Read(ai,0x194,mount);
   ZealSetMountLev(mount,dampen);
 }
+ULONGLONG g_levResyncAt=0;
+// Zoning recreates ActorInfo and the client reapplies its own lev/mount
+// sizing after CallbackZone, clobbering the dampened fields; a plain
+// re-sync there is not enough (2026-12-24). Cycle the toggle off->on
+// (writes undampened then dampened size/modifier, mounts included) to
+// force the dampened state to stick. cfg ends in its original state.
+void ZealCycleLevDampen(){
+  if(!cfg.dampenLev){ZealSynchronizeLev();return;}
+  cfg.dampenLev=false;ZealSynchronizeLev();
+  cfg.dampenLev=true;ZealSynchronizeLev();
+}
 void ZealCallbackZone(){
   void* controlled=Global(addresses::ControlledPlayer);
   if(controlled){float h=0;if(Read(controlled,0x54,h))zealCamYaw=h;zealCamPitch=0;}
   if(zealDesiredZoom>0){zealDesiredZoom=std::clamp(zealDesiredZoom,5.f,ZealMaxZoom());zealCamZoom=zealDesiredZoom;}
   camChaseMode=false;
-  ZealSynchronizeLev();
+  ZealCycleLevDampen();
+  if(cfg.dampenLev)g_levResyncAt=GetTickCount64()+3000; // one delayed re-cycle, in case spawn setup overwrote it again
 }
 bool ZealHandleProcMouse();
 ULONGLONG camLmouseTime=0;
@@ -6435,6 +6447,10 @@ void ZealUpdateAutofollow(){
 }
 void ZealProcessTimeTick(){
   if(camResetPending){camResetPending=false;ZealCallbackZone();}
+  if(g_levResyncAt&&GetTickCount64()>=g_levResyncAt){
+    g_levResyncAt=0;
+    if(cfg.dampenLev)ZealCycleLevDampen();
+  }
   const int view=ReadCameraViewInt();
   bool zoomOut=ZealKeyDown(19); // CMD_ZOOM_OUT
   if(zoomOut&&view==0){ZealSetCamActive();zoomOut=false;}
