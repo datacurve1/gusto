@@ -1127,6 +1127,40 @@ namespace gusto::client::rof2
             (std::uint32_t(color.green) << 8) | color.blue;
     }
 
+    // >>Name<< enforcement at the dag text choke point: every name
+    // sprite text path (vtable setter, bone setter, direct client
+    // refreshes) funnels through ChangeDagStringSprite, while the
+    // setter-level hooks each miss some callers (2026-12-24 dag-write
+    // diag: client rewrites raw name several times a second between
+    // our rewrites). Bracket/unbracket here from live attack state so
+    // the last writer before draw is always correct.
+    using ChangeDagBracketFn = int(__thiscall*)(void*, void*, int, const char*);
+    ChangeDagBracketFn g_origChangeDag = nullptr;
+    int __thiscall ChangeDagBracketHook(void* self, void* dag, int fontTexture, const char* text) {
+        if (attackBrackets.load() && dag && text) {
+            const auto* st = GetClientState();
+            void* target = st ? st->GetTarget() : nullptr;
+            if (target) {
+                static void* cachedTarget = nullptr;
+                static void* cachedDag = nullptr;
+                if (target != cachedTarget) {
+                    cachedTarget = target;
+                    cachedDag = nullptr;
+                    void* ai = nullptr; void* tdag = nullptr;
+                    if (ReadValue(static_cast<const BYTE*>(target)+0x84, ai) && ai &&
+                        ReadValue(static_cast<const BYTE*>(ai)+0x288, tdag))
+                        cachedDag = tdag;
+                }
+                if (dag == cachedDag) {
+                    std::string fixed = hud::AttackNameplate(text, BracketsAttacking(target));
+                    if (fixed != text)
+                        return g_origChangeDag ? g_origChangeDag(self, dag, fontTexture, fixed.c_str()) : 0;
+                }
+            }
+        }
+        return g_origChangeDag ? g_origChangeDag(self, dag, fontTexture, text) : 0;
+    }
+
     bool InstallNameplateHooks(
         HMODULE module,
         const ValidatedClient& validation)
@@ -1175,6 +1209,19 @@ namespace gusto::client::rof2
             &tint))
             return false;
         g_originalTint = reinterpret_cast<SetNameSpriteTintFn>(tint);
+
+        // ChangeDagStringSprite bracket enforcer (non-fatal; E9-aware
+        // steal: 13 whole prologue bytes, or 5 when eqw already hooked).
+        {
+            BYTE dagBytes[13]{};
+            if (runtimeBytes(0x4B0AA8, sizeof(dagBytes), dagBytes)) {
+                void* dagOrig = nullptr;
+                const std::size_t dagLen = dagBytes[0]==0xE9 ? 5 : sizeof(dagBytes);
+                if (InstallDetour(module, validation, 0x4B0AA8, dagBytes, dagLen,
+                                  reinterpret_cast<const void*>(&ChangeDagBracketHook), &dagOrig))
+                    g_origChangeDag = reinterpret_cast<ChangeDagBracketFn>(dagOrig);
+            }
+        }
 
         InterlockedExchange(&g_installed, 1);
         return true;
