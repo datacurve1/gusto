@@ -2282,8 +2282,10 @@ void SaveGustoWindowedSize(int w, int h) {
 // snapped back to fullscreen (2026-12-24). Cache layout in eqw.dll:
 // +0x1414c = width, +0x14148 = height (from its apply function).
 void WriteEqSizeGlobals(int outerW, int outerH, int clientW, int clientH) {
-  if (const auto a = VA(0x798564, 4)) *reinterpret_cast<int*>(a) = clientW;
-  if (const auto a = VA(0x798568, 4)) *reinterpret_cast<int*>(a) = clientH;
+  (void)clientW; (void)clientH; // EQ res globals intentionally untouched:
+  // EQ manages them from the backbuffer (1920), and writing the windowed
+  // client size clamped EQ mouse accumulators to a sub-rect of the
+  // 1920 backbuffer -- sprite confined to a "little rect" (2026-12-24).
   if (HMODULE eqw = GetModuleHandleA("eqw.dll")) {
     *reinterpret_cast<int*>((BYTE*)eqw + 0x1414c) = outerW;
     *reinterpret_cast<int*>((BYTE*)eqw + 0x14148) = outerH;
