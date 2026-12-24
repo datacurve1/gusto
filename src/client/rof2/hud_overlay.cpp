@@ -3267,7 +3267,7 @@ const SpellZapMessages& LoadSpellZapMessages() {
         f.push_back(line.substr(pos, sep - pos));
         pos = sep + 1;
       }
-      if (f.size() <= 71 || (f[71] != "0" && f[71] != "1")) continue; // Beneficial flag
+      if (f.size() <= 71 || (f[71] != "0" && f[71] != "1" && f[71] != "2")) continue; // Beneficial flag: 0=detrimental, 1/2=beneficial (2 = group/size utility)
       auto& selfSet = f[71] == "0" ? msgs.detSelf : msgs.benSelf;
       auto& sufSet = f[71] == "0" ? detSuf : benSuf;
       if (f.size() > 6) {
