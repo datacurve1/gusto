@@ -431,7 +431,7 @@ struct ChatBubble {
   float ageMs = 0;
   int scroll = 0;
   bool cloud = false;
-  int zapKind = 0; // cloud only: 1 blue spell cast, 2 green /em emote, 3 red detrimental spell hit/effect on you
+  int zapKind = 0; // cloud only: 1 blue spell cast, 2 green /em emote, 3 red detrimental spell hit/effect on the victim
 };
 std::vector<ChatBubble> chatBubbles;
 struct HudSpawn {
@@ -5650,7 +5650,7 @@ void DrawChatBubbles(void* render, const D3DVIEWPORT8& view) {
     // (polygon, /tmp/opencode/make_zap.py) instead of the comic card:
     // white burst, drop shadow, pop-in, fades with bubble age. Border by
     // zapKind: 1 blue = spell cast, 2 green = /em emote, 3 red = detrimental
-    // spell hit/effect on you. b.cloud still gates click-through hail/dialog.
+    // spell hit/effect on the victim. b.cloud still gates click-through hail/dialog.
     if (b.cloud) {
       static constexpr float zapPts[28][2] = {
         {1.0214f,-0.0341f},{0.5474f,0.0863f},{0.9278f,0.3628f},{0.5188f,0.2988f},
@@ -12048,21 +12048,66 @@ void HudChatText(const char* text, int chatColor) {
   if(cfg.inviteSound&&isInvite)PlayInviteSound();
   if(cfg.chatBubblesPlayers||cfg.chatBubblesNpcs){
     std::string saySpeaker, sayMessage;
-    if (cfg.chatBubblesPlayers && (hud::IsDetrimentalSpellHitOnYou(line) || hud::IsDetrimentalEffectOnYou(line))) { // detrimental spell damage/effect on you: red-border zap over own head
+    std::string detSubject;
+    const bool detHit = hud::ParseDetrimentalSpellHit(line, detSubject);
+    const bool detEffect = !detHit && hud::ParseDetrimentalEffect(line, detSubject);
+    if (detHit || detEffect) { // detrimental spell hit/effect: red-border zap over the victim's head
+      std::string_view dline = line;
+      while (!dline.empty() && (dline.front() == ' ' || dline.front() == '\t')) dline.remove_prefix(1);
+      if (!dline.empty() && dline.front() == '[') {
+        const auto cl = dline.find("] ");
+        if (cl != std::string_view::npos && cl < 32) dline.remove_prefix(cl + 2);
+      }
+      const std::string dlow = hud::LowerAscii(std::string(dline));
       const HudSpawn* localSelf = nullptr;
       for (const auto& e : hudSpawns) if (e.id == localId) { localSelf = &e; break; }
-      if (localSelf) {
-        std::string_view dline = line;
-        while (!dline.empty() && (dline.front() == ' ' || dline.front() == '\t')) dline.remove_prefix(1);
-        if (!dline.empty() && dline.front() == '[') {
-          const auto cl = dline.find("] ");
-          if (cl != std::string_view::npos && cl < 32) dline.remove_prefix(cl + 2);
+      const HudSpawn* detTarget = nullptr;
+      auto detBubbleKey = [](std::string_view n) {
+        std::string k = hud::LowerAscii(MercBaseName(n));
+        for (char& c : k) if (c == '_') c = ' ';
+        return k;
+      };
+      if (localSelf && hud::LowerAscii(detSubject) == "you") {
+        detTarget = localSelf;
+      } else if (localSelf) {
+        // Equality match on the parsed victim/subject (article-insensitive).
+        std::string want = detBubbleKey(detSubject);
+        std::string wantNoArt = want;
+        if (wantNoArt.rfind("a ", 0) == 0) wantNoArt.erase(0, 2);
+        else if (wantNoArt.rfind("an ", 0) == 0) wantNoArt.erase(0, 3);
+        float bestD2 = cfg.bubbleDistance * cfg.bubbleDistance;
+        for (const auto& e : hudSpawns) {
+          const std::string k = detBubbleKey(e.name);
+          if (k != want && k != wantNoArt) continue;
+          const float d2 = hud::DistanceSq(e.position, localSelf->position);
+          if (d2 <= bestD2) { bestD2 = d2; detTarget = &e; }
         }
-        std::string dkey = hud::LowerAscii(MercBaseName(localSelf->name));
-        for (char& c : dkey) if (c == '_') c = ' ';
-        std::erase_if(chatBubbles, [&](const ChatBubble& b) { return b.targetId == localSelf->id || b.speakerKey == dkey; });
-        if (chatBubbles.size() >= 32) chatBubbles.erase(chatBubbles.begin());
-        chatBubbles.push_back({localSelf->id, reinterpret_cast<std::uintptr_t>(localSelf->object), dkey, std::string(dline), hud::ParseBubbleSegments(dline), 0.f, 0, true, 3});
+        if (!detTarget && (detEffect || dlow.find(" was hit by non-melee") != std::string::npos)) {
+          // Prefix match at line start (subject-first forms only; never
+          // for caster-form hits, where the line starts with the caster).
+          std::size_t bestLen = 0;
+          for (const auto& e : hudSpawns) {
+            std::string chatName = MercBaseName(e.name);
+            for (char& c : chatName) if (c == '_') c = ' ';
+            const std::string low = hud::LowerAscii(chatName);
+            if (low.size() >= dlow.size() || dlow.compare(0, low.size(), low) != 0) continue;
+            if (dlow[low.size()] != ' ') continue;
+            if (low.size() <= bestLen) continue;
+            if (hud::DistanceSq(e.position, localSelf->position) > cfg.bubbleDistance * cfg.bubbleDistance) continue;
+            bestLen = low.size();
+            detTarget = &e;
+          }
+        }
+      }
+      if (detTarget && localSelf) {
+        const bool typeOk = detTarget->type == 0 ? cfg.chatBubblesPlayers : cfg.chatBubblesNpcs;
+        const float dd2 = hud::DistanceSq(detTarget->position, localSelf->position);
+        if (typeOk && dd2 <= cfg.bubbleDistance * cfg.bubbleDistance) {
+          std::string dkey = detBubbleKey(detTarget->name);
+          std::erase_if(chatBubbles, [&](const ChatBubble& b) { return b.targetId == detTarget->id || b.speakerKey == dkey; });
+          if (chatBubbles.size() >= 32) chatBubbles.erase(chatBubbles.begin());
+          chatBubbles.push_back({detTarget->id, reinterpret_cast<std::uintptr_t>(detTarget->object), dkey, std::string(dline), hud::ParseBubbleSegments(dline), 0.f, 0, true, 3});
+        }
       }
     } else if(hud::ParseSayChatLine(line,saySpeaker,sayMessage)){
       const HudSpawn* local=nullptr;

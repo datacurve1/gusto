@@ -88,6 +88,13 @@ bool IsDetrimentalSpellHitOnYou(std::string_view text);
 // "You are entangled by roots.", "You have been ensnared.", ... (wear
 // messages; resists, expiries and can't-cast/attack warnings are false).
 bool IsDetrimentalEffectOnYou(std::string_view text);
+// Name-returning forms usable for any spawn: ParseDetrimentalSpellHit
+// extracts the victim ("Lord Inquisitor Seru was hit by non-melee...",
+// "Funes hit <victim> for ... non-melee damage.", self forms give "You");
+// ParseDetrimentalEffect extracts the subject of a detrimental wear
+// message ("A gorgon is entangled by roots.", "You are stunned!", ...).
+bool ParseDetrimentalSpellHit(std::string_view text, std::string &victim);
+bool ParseDetrimentalEffect(std::string_view text, std::string &subject);
 bool ParseSayChatLine(std::string_view text, std::string &speaker,
                       std::string &message);
 struct ChatBubbleSegment {

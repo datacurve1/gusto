@@ -200,6 +200,23 @@ int main() {
     Check(!IsDetrimentalEffectOnYou("You tell your party, 'root left mob wmp'"),"say line quoting root is not an effect");
     Check(!IsDetrimentalEffectOnYou("You receive 3 platinum from a merchant for the Poison Vial(s)."),"merchant line is not an effect");
     Check(!IsDetrimentalEffectOnYou("You were hit by non-melee for 216 damage."),"damage hit is handled by hit helper");
+    { std::string subj;
+      Check(ParseDetrimentalSpellHit("Lord Inquisitor Seru was hit by non-melee for 97 points of damage.",subj)&&subj=="Lord Inquisitor Seru","victim-form hit parses victim");
+      Check(ParseDetrimentalSpellHit("Funes hit Lord Inquisitor Seru for 500 points of non-melee damage.",subj)&&subj=="Lord Inquisitor Seru","caster-form hit parses victim");
+      Check(ParseDetrimentalSpellHit("You were hit by non-melee for 216 damage.",subj)&&subj=="You","self hit parses You");
+      Check(!ParseDetrimentalSpellHit("An obsolete model hits YOU for 188 points of damage.",subj),"melee victim-form is not spell hit");
+      Check(ParseDetrimentalEffect("A gorgon is entangled by roots.",subj)&&subj=="A gorgon","root effect subject");
+      Check(ParseDetrimentalEffect("A goblin mosstrooper has been ensnared.",subj)&&subj=="A goblin mosstrooper","snare effect subject");
+      Check(ParseDetrimentalEffect("Plaguebone skeleton is blinded by a flash of light.",subj)&&subj=="Plaguebone skeleton","blind effect subject");
+      Check(ParseDetrimentalEffect("A froglok shin warrior has been mesmerized.",subj)&&subj=="A froglok shin warrior","mezz effect subject");
+      Check(ParseDetrimentalEffect("A boogeyman has been diseased.",subj)&&subj=="A boogeyman","disease effect subject");
+      Check(ParseDetrimentalEffect("A mountain giant brae has been poisoned.",subj)&&subj=="A mountain giant brae","poison effect subject");
+      Check(ParseDetrimentalEffect("a froglok ton knight is stunned by scintillating colors.",subj)&&subj=="a froglok ton knight","stun effect subject");
+      Check(ParseDetrimentalEffect("You are stunned!",subj)&&subj=="You","self stun subject You");
+      Check(ParseDetrimentalEffect("Your skin steams and melts as poison rains down on you.  You have taken 9 points of damage.",subj)&&subj=="You","self poison body-part subject You");
+      Check(!ParseDetrimentalEffect("Yemic tells the group, 'Rhino is rooted'",subj),"quoted rooted in tell is not an effect");
+      Check(!ParseDetrimentalEffect("Lord Inquisitor Seru was burned.",subj),"spell-specific wear text is not classified");
+    }
     Check(!ParseSayChatLine("Bob tells you, 'x'",sp,msg),"tell-to-you is not say");
     {
       const std::string body56(56,'0');

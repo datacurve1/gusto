@@ -505,7 +505,8 @@ bool ParseSayChatLine(std::string_view text, std::string &speaker,
   message = std::string(rest);
   return true;
 }
-bool IsDetrimentalSpellHitOnYou(std::string_view text) {
+bool ParseDetrimentalSpellHit(std::string_view text, std::string &victim) {
+  victim.clear();
   std::string_view t = text;
   while (!t.empty() && (t.front() == ' ' || t.front() == '\t')) t.remove_prefix(1);
   if (!t.empty() && t.front() == '[') {
@@ -514,12 +515,38 @@ bool IsDetrimentalSpellHitOnYou(std::string_view text) {
   }
   const std::string low = LowerAscii(std::string(t));
   if (low.rfind("you were hit by non-melee", 0) == 0 ||
-      low.rfind("you are hit by non-melee", 0) == 0)
+      low.rfind("you are hit by non-melee", 0) == 0) {
+    victim = "You";
     return true;
-  return low.find(" hit you for ") != std::string::npos &&
-         low.find("non-melee") != std::string::npos;
+  }
+  const std::size_t byIdx = low.find(" was hit by non-melee for ");
+  if (byIdx != std::string::npos && byIdx > 0) {
+    victim = std::string(t.substr(0, byIdx));
+    return true;
+  }
+  // Caster form: "<Caster> hit <Victim> for N points of non-melee damage."
+  for (const char* verb : {" hit ", " hits "}) {
+    const std::size_t vi = low.find(verb);
+    if (vi == std::string::npos || vi == 0) continue;
+    const std::size_t vstart = vi + std::string_view(verb).size();
+    const std::size_t fi = low.find(" for ", vstart);
+    if (fi == std::string::npos) continue;
+    if (low.find("non-melee", fi) == std::string::npos) continue;
+    std::string_view seg = t.substr(vstart, fi - vstart);
+    while (!seg.empty() && seg.front() == ' ') seg.remove_prefix(1);
+    while (!seg.empty() && seg.back() == ' ') seg.remove_suffix(1);
+    victim = std::string(seg);
+    if (LowerAscii(victim) == "you") victim = "You";
+    return !victim.empty();
+  }
+  return false;
 }
-bool IsDetrimentalEffectOnYou(std::string_view text) {
+bool IsDetrimentalSpellHitOnYou(std::string_view text) {
+  std::string victim;
+  return ParseDetrimentalSpellHit(text, victim) && LowerAscii(victim) == "you";
+}
+bool ParseDetrimentalEffect(std::string_view text, std::string &subject) {
+  subject.clear();
   std::string_view t = text;
   while (!t.empty() && (t.front() == ' ' || t.front() == '\t')) t.remove_prefix(1);
   if (!t.empty() && t.front() == '[') {
@@ -533,35 +560,65 @@ bool IsDetrimentalEffectOnYou(std::string_view text) {
   // repeated can't-cast/attack warnings, and say/tell lines quoting
   // these words must never zap.
   if (starts("you resist") || starts("you say") || starts("you tell") ||
+      has(" says ") || has(" says,") || has(" tells ") ||
       has("no longer") || has("wears off") || has("worn off") ||
       has("protected from") || has("immune") || has("unstunned") ||
-      has("can't") || has("cannot cast spells while"))
+      has("can't") || has("*cannot*") || has("cannot cast spells while"))
     return false;
-  static const char* kStarts[] = {
-      "you are stunned", "you have been stunned",
-      "you are rooted", "you have been rooted",
-      "you are entangled", "you have been ensnared", "you are ensnared",
-      "you are snared", "you have been snared",
-      "you are blinded", "you have been blinded",
-      "you have been mesmerized", "you are mesmerized",
-      "you have been diseased", "you are diseased",
-      "you have been poisoned", "you are poisoned",
-      "you are slowed", "you have been slowed", "you slow down",
-      "your existence slows", "you existence slows",
-      "you are silenced",
-      "you are charmed", "you have been charmed",
-      "your mind fills with fear", "you are overcome by fear", "you are feared"};
-  for (const char* w : kStarts)
-    if (starts(w)) return true;
-  // Spell-specific poison wear messages (subject is a body part).
-  if ((starts("you are wracked by") && has("poison")) ||
-      (starts("your skin steams") && has("poison")) ||
-      (starts("your body is wracked by") && has("poison")))
+  auto finish = [&](std::string_view subj) {
+    while (!subj.empty() && subj.front() == ' ') subj.remove_prefix(1);
+    while (!subj.empty() && subj.back() == ' ') subj.remove_suffix(1);
+    std::string s(subj);
+    const std::string slow = LowerAscii(s);
+    if (slow.rfind("your ", 0) == 0) { // body-part subject of the local player
+      subject = "You";
+      return;
+    }
+    const std::size_t poss = slow.find("'s ");
+    if (poss != std::string::npos)
+      s = s.substr(0, poss);
+    else if (slow.size() >= 2 && slow.compare(slow.size() - 2, 2, "'s") == 0)
+      s = s.substr(0, s.size() - 2);
+    subject = s;
+  };
+  // Self poison body-part lines carry no extractable name.
+  if ((starts("your skin steams") || starts("your body is wracked by")) && has("poison")) {
+    subject = "You";
     return true;
-  // Root/snare feet messages.
-  if (starts("your feet") && (has("entangl") || has("root")))
+  }
+  static const char* kPhrases[] = {
+      " is entangled by roots", " are entangled by roots", " become entangled",
+      " is rooted", " are rooted", " has been rooted", " have been rooted",
+      " is blinded", " are blinded", " has been blinded", " have been blinded",
+      " has been ensnared", " have been ensnared", " is ensnared", " are ensnared",
+      " is snared", " are snared", " has been snared", " have been snared",
+      " has been mesmerized", " have been mesmerized", " is mesmerized", " are mesmerized",
+      " has been diseased", " have been diseased", " is diseased", " are diseased",
+      " is stunned", " are stunned", " has been stunned", " have been stunned",
+      " has been poisoned", " have been poisoned", " is poisoned", " are poisoned",
+      " wracked by",
+      " is slowed", " are slowed", " has been slowed", " have been slowed",
+      " slows to a crawl", " slow down", " slows down", " movement slows",
+      " is silenced", " are silenced", " has been silenced", " have been silenced",
+      " is charmed", " are charmed", " has been charmed", " have been charmed",
+      " fills with fear", " is overcome by fear", " are overcome by fear",
+      " is feared", " are feared"};
+  for (const char* ph : kPhrases) {
+    const std::size_t idx = low.find(ph);
+    if (idx == std::string::npos || idx == 0) continue;
+    if (std::string_view(ph) == " wracked by" && !has("poison")) continue;
+    finish(t.substr(0, idx));
+    return !subject.empty();
+  }
+  if (starts("your feet") && (has("entangl") || has("root"))) {
+    subject = "You";
     return true;
+  }
   return false;
+}
+bool IsDetrimentalEffectOnYou(std::string_view text) {
+  std::string subject;
+  return ParseDetrimentalEffect(text, subject) && LowerAscii(subject) == "you";
 }
 std::vector<ChatBubbleSegment> ParseBubbleSegments(std::string_view message) {
   // TAKP dialoglinks: \x12 + 55 hex chars of link body + display text +
