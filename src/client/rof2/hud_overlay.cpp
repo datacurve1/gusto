@@ -2274,6 +2274,7 @@ LRESULT CALLBACK HudWndProc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp) {
   // desired rect on WINDOWPOSCHANGED. Popup style sneaking back is
   // re-asserted to overlapped there (throttled, capped).
   static int desiredWindowed = -1; // -1 unknown, 0 fullscreen, 1 windowed
+  static ULONGLONG s_altDiagTick = 0; // TEMP DIAG
   static int wposX = 0, wposY = 0, wposCx = 0, wposCy = 0;
   static ULONGLONG lastReassertTick = 0;
   static int reassertCount = 0;
@@ -2288,6 +2289,20 @@ LRESULT CALLBACK HudWndProc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp) {
       wpos->x = wposX; wpos->y = wposY; wpos->cx = wposCx; wpos->cy = wposCy;
       wpos->flags &= ~(SWP_NOSIZE | SWP_NOMOVE);
     }
+    return r;
+  }
+  if (message == WM_WINDOWPOSCHANGED && s_altDiagTick && GetTickCount64() - s_altDiagTick < 3000) {
+    const LRESULT r = previousWndProc
+        ? CallWindowProcW(previousWndProc, hwnd, message, wp, lp)
+        : DefWindowProcW(hwnd, message, wp, lp);
+    RECT wr{}; GetWindowRect(hwnd, &wr);
+    HMODULE eqwD = GetModuleHandleA("eqw.dll");
+    const int byteV = eqwD ? (int)*(BYTE*)((BYTE*)eqwD + 0x14a3d) : -99;
+    std::ofstream f((SpellGameDirectory() / L"gusto-diaglog.txt"), std::ios::app);
+    if (f) f << "AltDiag4 tick=" << GetTickCount64() << " changed rect=" << wr.left << "," << wr.top
+             << " " << (wr.right-wr.left) << "x" << (wr.bottom-wr.top)
+             << " style=0x" << std::hex << GetWindowLongPtrW(hwnd, GWL_STYLE) << std::dec
+             << " eqwByte=" << byteV << " desired=" << desiredWindowed << " reasserts=" << reassertCount << "\n";
     return r;
   }
   if (message == WM_WINDOWPOSCHANGED && desiredWindowed == 1) {
@@ -2366,7 +2381,16 @@ LRESULT CALLBACK HudWndProc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp) {
     // without this the resize snaps back / never scales natively.
     desiredWindowed = fullscreen ? 1 : 0;
     reassertCount = 0;
-    SendMessageW(hwnd, WM_USER, fullscreen ? 0 : 1, 0);
+    { HMODULE eqwD = GetModuleHandleA("eqw.dll");
+      auto byteAt = [&]() -> int { return eqwD ? (int)*(BYTE*)((BYTE*)eqwD + 0x14a3d) : -99; };
+      s_altDiagTick = GetTickCount64();
+      std::ofstream f((SpellGameDirectory() / L"gusto-diaglog.txt"), std::ios::app);
+      if (f) f << "AltDiag4 tick=" << s_altDiagTick << " toggle fullscreen=" << fullscreen
+               << " byteBefore=" << byteAt() << " sending=" << (fullscreen ? 0 : 1) << "\n";
+      SendMessageW(hwnd, WM_USER, fullscreen ? 0 : 1, 0);
+      std::ofstream f2((SpellGameDirectory() / L"gusto-diaglog.txt"), std::ios::app);
+      if (f2) f2 << "AltDiag4 tick=" << GetTickCount64() << " byteAfter=" << byteAt() << "\n";
+    }
     if (!fullscreen) {
       SaveGustoWindowedSize(wposCx, wposCy); // remember windowed size before going fullscreen
       wposX = 0; wposY = 0; wposCx = sw; wposCy = sh;
