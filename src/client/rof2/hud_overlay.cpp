@@ -2270,6 +2270,7 @@ void ReleaseRingTextures();
 // (adopted by the Alt+Enter desired-mode enforcement below) become
 // the next windowed toggle size. Fullscreen size stays primary-screen.
 static int g_desiredWindowed = -1; // -1 unknown, 0 fullscreen, 1 windowed (Alt+Enter)
+static ULONGLONG g_pendingFrameNudgeAt = 0; // deferred frame-redraw displacement tick
 void SaveGustoWindowedSize(int w, int h) {
   const std::filesystem::path iniPath = SpellGameDirectory() / L"eqclient.ini";
   WritePrivateProfileStringW(L"Gusto", L"WindowedWidth", std::to_wstring(w).c_str(), iniPath.c_str());
@@ -2357,11 +2358,7 @@ LRESULT CALLBACK HudWndProc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp) {
             SetWindowLongPtrW(hwnd, GWL_STYLE,
                               WS_OVERLAPPEDWINDOW | WS_VISIBLE | WS_CLIPCHILDREN | WS_CLIPSIBLINGS);
             SetWindowPos(hwnd, HWND_NOTOPMOST, wposX, wposY, wposCx, wposCy, SWP_FRAMECHANGED | SWP_SHOWWINDOW);
-            SetWindowPos(hwnd, HWND_NOTOPMOST, wposX + 1, wposY, wposCx, wposCy,
-                         SWP_NOSIZE | SWP_NOZORDER | SWP_SHOWWINDOW);
-            Sleep(50);
-            SetWindowPos(hwnd, HWND_NOTOPMOST, wposX, wposY, wposCx, wposCy,
-                         SWP_NOSIZE | SWP_NOZORDER | SWP_SHOWWINDOW);
+            g_pendingFrameNudgeAt = GetTickCount64() + 300;
           }
         }
       } else {
@@ -2486,18 +2483,10 @@ LRESULT CALLBACK HudWndProc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp) {
       // Wine/KWin do not redraw frame extents after a style change
       // until the window moves (border appears only on drag, 2026-12-24).
       // A 1px nudge out and back forces the frame redraw.
-      // Net displacement (not out-and-back): Wine only sends updated
-      // _NET_FRAME_EXTENTS when KWin actually moves the window (user
-      // drags / external XMoveWindow both proved this; +-1px nudges
-      // coalesce to nothing). Move +24px permanently -- adopt stores
-      // the displaced rect, only size is persisted to ini.
-      {
-        const int dx = (wposX + 24 + wposCx <= sw) ? 24 : -24;
-        const int dy = (wposY + 24 + wposCy <= sh) ? 24 : -24;
-        SetWindowPos(hwnd, HWND_NOTOPMOST, wposX + dx, wposY + dy, wposCx, wposCy,
-                     SWP_FRAMECHANGED | SWP_SHOWWINDOW);
-        wposX += dx; wposY += dy;
-      }
+      // Deferred displacement (see DrawHudOverlay): internal moves
+      // during the toggle are ignored for frame-extents purposes --
+      // Wine must already have un-fullscreened via KWin first.
+      g_pendingFrameNudgeAt = GetTickCount64() + 300;
     }
     return TRUE;
   }
@@ -11599,6 +11588,20 @@ void DrawHudOverlay(IDirect3DDevice8 *device, void *render) {
   if (!InGame() || !device)
     return;
   TickNameplateOptions();
+  if (g_pendingFrameNudgeAt && GetTickCount64() >= g_pendingFrameNudgeAt) {
+    g_pendingFrameNudgeAt = 0;
+    if (window && g_desiredWindowed == 1) {
+      RECT wr{};
+      if (GetWindowRect(window, &wr)) {
+        const int swS = GetSystemMetrics(SM_CXSCREEN), shS = GetSystemMetrics(SM_CYSCREEN);
+        const int dx = (wr.right + 24 <= swS) ? 24 : -24;
+        const int dy = (wr.bottom + 24 <= shS) ? 24 : -24;
+        SetWindowPos(window, HWND_NOTOPMOST, wr.left + dx, wr.top + dy,
+                     wr.right - wr.left, wr.bottom - wr.top,
+                     SWP_FRAMECHANGED | SWP_SHOWWINDOW);
+      }
+    }
+  }
   // Windowed mouse lock: confine the cursor to the EQ window (outer
   // rect, so borders/titlebar stay grabbable) while windowed and
   // foreground; released on Alt+Tab focus loss, re-acquired on return.
