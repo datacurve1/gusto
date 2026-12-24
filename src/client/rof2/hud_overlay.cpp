@@ -1567,6 +1567,8 @@ std::vector<AdvInputMenuRow> advInputMenuRows;
 std::vector<AdvChatLine> advChatLines;
 int advChatScroll = 0; // lines scrolled up from the bottom (0 = follow)
 float advTabScroll = 0; // horizontal scroll offset (px) for the chat filter-chip row
+bool tabSliderDragging = false;
+float tabSliderGrabDx = 0, advTabMaxScroll = 0, advTabViewW = 0;
 bool advChatStick = true; // follow newest messages unless user scrolled up
 std::string advChatInput;
 std::size_t advChatCursor = 0;
@@ -1622,7 +1624,7 @@ std::vector<std::string> advChatHistory;
 int advChatHistIdx = -1;
 bool advDragging = false, advResizing = false;
 float advDragDX = 0, advDragDY = 0, advResizeStartX = 0, advResizeStartY = 0, advResizeStartW = 0, advResizeStartH = 0;
-Button advChatBounds{-100,-100,0,0,0}, advTitleRect{}, advInputRect{}, advResizeRect{}, advCloseRect{}, advClearRect{}, advMinRect{}, advChipRowRect{};
+Button advChatBounds{-100,-100,0,0,0}, advTitleRect{}, advInputRect{}, advResizeRect{}, advCloseRect{}, advClearRect{}, advMinRect{}, advChipRowRect{}, advTabThumb{}, advTabTrack{};
 struct AdvHit {
   Button rect{};
   int kind = 0; // 1=item link, 2=dialog, 3=url, 4=sound
@@ -1922,6 +1924,7 @@ void Action(int a) {
   if (a == 327) { advEmoteOpen = !advEmoteOpen; if (advEmoteOpen) { advSoundOpen = false; AdvReloadEmotes(); advPanelScroll = 0; } else advSearchFocus = 0; return; }
   if (a == 868) { advTabScroll = std::max(0.f, advTabScroll - 80.f); return; } // tab row scroll left
   if (a == 869) { advTabScroll += 80.f; return; } // tab row scroll right (clamped at draw)
+  if (a == 874) { const float step = std::max(40.f, advTabViewW * 0.9f); advTabScroll = std::clamp(advTabScroll + (float(mouse.x) > advTabThumb.x + advTabThumb.w * 0.5f ? step : -step), 0.f, 100000.f); return; } // tab slider track page
   if (a >= 10000) { // sound panel items (moved out of the 400s: collided with Colors actions 500-595)
     const int idx = a - 10000;
     EnsureAdvSoundsLoaded();
@@ -2712,6 +2715,7 @@ LRESULT CALLBACK HudWndProc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp) {
       if (!button && !(occludedClick && cfg.advChat && advChatBounds.w > 0 && Inside(x, y, advChatBounds))) for (auto b : buttons)
         if (Inside(x, y, b)) {
           if (b.action==75) { arrowSliding=true; UpdateArrowSlider(x); }
+          else if (b.action==873) { tabSliderDragging=true; tabSliderGrabDx = x - advTabThumb.x; }
           else if (b.action==190) { buffDragging=true; buffDragX=x-cfg.buffX; buffDragY=y-cfg.buffY; }
           else if (b.action==191) { raidDragging=true; raidDragX=x-cfg.raidBarX; raidDragY=y-cfg.raidBarY; }
           else if (b.action==192) { expDragging=true; expDragX=x-cfg.expBarX; expDragY=y-cfg.expBarY; }
@@ -2740,6 +2744,10 @@ LRESULT CALLBACK HudWndProc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp) {
       cfg.expBarX=std::max(0.f,x-expDragX);
       cfg.expBarY=std::max(0.f,y-expDragY);
       consumed=true;
+    } else if (message == WM_MOUSEMOVE && tabSliderDragging && ownedLeft) {
+      const float range = std::max(1.f, advTabTrack.w - advTabThumb.w);
+      advTabScroll = std::clamp((x - tabSliderGrabDx - advTabTrack.x) / range, 0.f, 1.f) * advTabMaxScroll;
+      consumed = true;
     } else if (message == WM_MOUSEMOVE && advScrollDragging && ownedLeft) {
       const float frac = advScrollRangeH > 0 ? std::clamp((y - advScrollGrabDy - advScrollRangeTop) / advScrollRangeH, 0.f, 1.f) : 0.f;
       if (advScrollPanelMode) advPanelScroll = int(std::round(frac * float(std::max(0, advScrollMax))));
@@ -2766,6 +2774,7 @@ LRESULT CALLBACK HudWndProc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp) {
       if (expDragging) { expDragging=false; Save(); }
       if (advDragging || advResizing) { advDragging = advResizing = false; Save(); }
       advScrollDragging = false;
+      tabSliderDragging = false;
       const bool wasDragging=dragging;
       mapGesture.Release(GetTickCount64());
       dragging=false;
@@ -4416,6 +4425,7 @@ void DrawMenu(const D3DVIEWPORT8 &view) {
     adjust("Floating text size: "+std::to_string(int(hud::FloatTextScales[std::clamp(cfg.floatSizeIdx,0,4)]*100+.5f))+"%",183,184);
     row("Buff timers",cfg.buffTimers,185);
     row("Custom buff panel",cfg.buffPanel,274);
+    adjust(std::string("Level text: ")+(cfg.levelTextMode==0?"off":cfg.levelTextMode==1?"DING!":"LEVEL UP!"),871,872);
     row("Spell recast timers",cfg.recastTimers,270);
     row("Recast timers left-aligned",cfg.recastLeftAlign,271);
     canvas.Text(x+14*s,y+12*s,"Green healing uses received HP changes.",TextColor,0,s); y+=26*s;
@@ -4454,7 +4464,6 @@ void DrawMenu(const D3DVIEWPORT8 &view) {
     adjust("Tell sound: "+cfg.tellSoundName,171,172);
     row("Invite sound",cfg.inviteSound,175);
     adjust("Invite sound: "+cfg.inviteSoundName,173,174);
-    adjust(std::string("Level text: ")+(cfg.levelTextMode==0?"off":cfg.levelTextMode==1?"DING!":"LEVEL UP!"),871,872);
   } else if (menuPage==2) {
     row("Health bars",cfg.hpBars,44); row("Mana bars",cfg.manaBars,45);
     row("Stamina / endurance bars",cfg.staminaBars,46);
@@ -10364,6 +10373,7 @@ void DrawAdvChatWindow(const D3DVIEWPORT8& view) {
   const float chipY = y + titleH + 3 * s;
   const float chipRowY = chipY;
   const int advChipRows = 1;
+  float tabSliderH = 0;
   const float rowX = x + 8 * s;
   const float rowR = x + w - 4;
   const AdvUiTex* rockTex = advUiReady ? LoadAdvUiTexture(advBgDarkFile) : nullptr;
@@ -10375,7 +10385,7 @@ void DrawAdvChatWindow(const D3DVIEWPORT8& view) {
   const float viewW = overflow ? (rowR - rowX - 2 * arrowW) : (rowR - rowX);
   advTabScroll = overflow ? std::clamp(advTabScroll, 0.f, std::max(0.f, totalW - viewW)) : 0.f;
   const float viewX = rowX + (overflow ? arrowW + 2 * s : 0);
-  advChipRowRect = {rowX, chipRowY, rowR - rowX, chipH, 0};
+  advChipRowRect = {rowX, chipRowY, rowR - rowX, chipH + (overflow ? 9 * s : 0.f), 0};
   canvas.SetClipRect(true, viewX, chipRowY, viewX + viewW, chipRowY + chipH);
   {
     float acc = viewX - advTabScroll;
@@ -10405,13 +10415,28 @@ void DrawAdvChatWindow(const D3DVIEWPORT8& view) {
     canvas.Rect(rxBtn, chipRowY, arrowW, chipH, applyOp(0xff161e28u));
     canvas.Text(rxBtn + arrowW / 2, chipRowY + 3 * s, ">", canR ? 0xffffffffu : 0xff5a6575u, 0, s, true, false);
     buttons.push_back({rxBtn, chipRowY, arrowW, chipH, 869});
+    // Horizontal slider under the tab row: drag the thumb, click the track to page.
+    tabSliderH = 9 * s;
+    advTabMaxScroll = std::max(0.f, totalW - viewW);
+    advTabViewW = viewW;
+    const float trackX = rowX, trackW = rowR - rowX, trackY = chipRowY + chipH + 3 * s, trackH = 6 * s;
+    const float thumbW = std::max(24 * s, trackW * (viewW / std::max(1.f, totalW)));
+    const float thumbX = trackX + (advTabMaxScroll > 0 ? (advTabScroll / advTabMaxScroll) * (trackW - thumbW) : 0.f);
+    advTabTrack = {trackX, trackY, trackW, trackH, 874};
+    advTabThumb = {thumbX, trackY, thumbW, trackH, 873};
+    canvas.Rect(trackX, trackY, trackW, trackH, applyOp(0xff161e28u));
+    canvas.Rect(trackX, trackY + 2 * s, trackW, 2 * s, applyOp(0xff3d4a59u));
+    canvas.Rect(thumbX, trackY, thumbW, trackH, applyOp(0xff46586bu));
+    canvas.Rect(thumbX, trackY, thumbW, 1, applyOp(0xff9fb4c9u));
+    buttons.push_back(advTabThumb);
+    buttons.push_back(advTabTrack);
   }
   // Inner output/input boxes from EQUI_ChatWindow offsets (chips row sits
   // between output and input in this adaptation).
   const float inH = std::max(16.f, float(advInTopFromBottom - advInBottom));
   const float inputY = y + h - float(advInBottom) - inH;
   const float outX = x + float(advOutLeft) + 2;
-  const float outY = chipY + float(advChipRows) * chipH + float(std::max(0, advChipRows - 1)) * 3 * s + 4 * s;
+  const float outY = chipY + float(advChipRows) * chipH + float(std::max(0, advChipRows - 1)) * 3 * s + 4 * s + tabSliderH;
   const float outW = std::max(40.f, w - float(advOutLeft) - float(advOutRight) - 4);
   const float outBottom = inputY - 6 * s;
   const float outH = std::max(20.f, outBottom - outY);
