@@ -292,6 +292,8 @@ struct Settings {
   float bubbleScale=1; // bubble size multiplier
   float zapScale=1; // zap bubble size multiplier (fixed screen size, independent of bubbleScale/camera)
   bool zapCasts=true, zapEmotes=true, zapDetrimental=true; // per-kind zap toggles
+  float zapOpacity=1; // zap/thought bubble opacity multiplier
+  bool thoughtBubbles=true; // NPC (server) speech as thought-cloud bubbles instead of comic cards
   float emoticonScale=4; // :name: bubble image size relative to the text line (400% max by default)
   float bubbleDistance=200; // chat bubbles appear for speakers within this many units (20-300)
   std::uint32_t bubbleColor=0xffffff, bubbleFontColor=0x141414;
@@ -433,7 +435,7 @@ struct ChatBubble {
   float ageMs = 0;
   int scroll = 0;
   bool cloud = false;
-  int zapKind = 0; // cloud only: 1 blue beneficial effect landing, 2 green /em emote, 3 red detrimental spell hit/effect on the victim
+  int zapKind = 0; // cloud only: 1 blue beneficial effect landing, 2 green /em emote, 3 red detrimental spell hit/effect on the victim, 4 thought cloud (NPC/server speech)
 };
 std::vector<ChatBubble> chatBubbles;
 struct HudSpawn {
@@ -659,7 +661,7 @@ void Save() {
   put(L"ChatAbbrev",cfg.abbrevChat); put(L"ClassChatColors",cfg.classChatColors);
   put(L"ChatBubbles",cfg.chatBubblesPlayers||cfg.chatBubblesNpcs);
   put(L"ChatBubblesPlayers",cfg.chatBubblesPlayers); put(L"ChatBubblesNpcs",cfg.chatBubblesNpcs);
-  put(L"BubbleScale",cfg.bubbleScale); put(L"ZapScale",cfg.zapScale); put(L"ZapCasts",cfg.zapCasts); put(L"ZapEmotes",cfg.zapEmotes); put(L"ZapDetrimental",cfg.zapDetrimental);
+  put(L"BubbleScale",cfg.bubbleScale); put(L"ZapScale",cfg.zapScale); put(L"ZapCasts",cfg.zapCasts); put(L"ZapEmotes",cfg.zapEmotes); put(L"ZapDetrimental",cfg.zapDetrimental); put(L"ZapOpacity",cfg.zapOpacity); put(L"ThoughtBubbles",cfg.thoughtBubbles);
   put(L"EmoticonScale",cfg.emoticonScale);
   put(L"BubbleDistance",int(cfg.bubbleDistance));
   put(L"BubbleColor",cfg.bubbleColor&0xffffffu); put(L"BubbleFontColor",cfg.bubbleFontColor&0xffffffu);
@@ -830,6 +832,7 @@ void Load() {
   cfg.chatBubblesPlayers=get(L"ChatBubblesPlayers",get(L"ChatBubbles",0))!=0;
   cfg.bubbleScale=number(L"BubbleScale",1,.5f,2.5f);
   cfg.zapScale=number(L"ZapScale",1,.5f,2.5f); cfg.zapCasts=get(L"ZapCasts",1)!=0; cfg.zapEmotes=get(L"ZapEmotes",1)!=0; cfg.zapDetrimental=get(L"ZapDetrimental",1)!=0;
+  cfg.zapOpacity=number(L"ZapOpacity",1,.1f,1.f); cfg.thoughtBubbles=get(L"ThoughtBubbles",1)!=0;
   cfg.emoticonScale=number(L"EmoticonScale",4.f,.25f,4.f);
   cfg.bubbleDistance=number(L"BubbleDistance",200.f,20.f,300.f);
   cfg.bubbleColor=0xff000000u|(std::uint32_t(get(L"BubbleColor",0xffffff))&0xffffffu);
@@ -2153,6 +2156,9 @@ void Action(int a) {
   case 862: cfg.zapDetrimental=!cfg.zapDetrimental; break;
   case 863: cfg.zapScale=std::clamp(cfg.zapScale-.1f,.5f,2.5f); break;
   case 864: cfg.zapScale=std::clamp(cfg.zapScale+.1f,.5f,2.5f); break;
+  case 865: cfg.zapOpacity=std::clamp(cfg.zapOpacity-.05f,.1f,1.f); break;
+  case 866: cfg.zapOpacity=std::clamp(cfg.zapOpacity+.05f,.1f,1.f); break;
+  case 867: cfg.thoughtBubbles=!cfg.thoughtBubbles; break;
   case 218: cfg.bubbleDistance=std::clamp(cfg.bubbleDistance-10.f,20.f,300.f); break;
   case 219: cfg.bubbleDistance=std::clamp(cfg.bubbleDistance+10.f,20.f,300.f); break;
   case 284: AdvCycleSkin(-1); break;
@@ -4392,6 +4398,8 @@ void DrawMenu(const D3DVIEWPORT8 &view) {
     row("Zap bubbles: /em emotes",cfg.zapEmotes,861);
     row("Zap bubbles: detrimental hits/effects",cfg.zapDetrimental,862);
     adjust("Zap size: "+std::to_string(int(cfg.zapScale*100))+"%",863,864);
+    adjust("Zap opacity: "+std::to_string(int(cfg.zapOpacity*100))+"%",865,866);
+    row("Thought bubbles (NPC speech)",cfg.thoughtBubbles,867);
     row("Chat triggers",cfg.triggers,159);
     row("Auto-consent tells",cfg.autoConsent,176);
     row("Advanced chat window",cfg.advChat,300);
@@ -5744,7 +5752,7 @@ void DrawChatBubbles(void* render, const D3DVIEWPORT8& view) {
     }
     if (!spawn) continue;
     if (spawn->type==0 ? !cfg.chatBubblesPlayers : !cfg.chatBubblesNpcs) continue;
-    if (b.cloud && ((b.zapKind == 2 && !cfg.zapEmotes) || (b.zapKind == 3 && !cfg.zapDetrimental) || (b.zapKind == 1 && !cfg.zapCasts))) continue;
+    if (b.cloud && ((b.zapKind == 2 && !cfg.zapEmotes) || (b.zapKind == 3 && !cfg.zapDetrimental) || (b.zapKind == 1 && !cfg.zapCasts) || (b.zapKind == 4 && !cfg.thoughtBubbles))) continue;
     float x = 0, y = 0;
     ActorFields actorFields;
     if (!ReadActorFields(spawn->object, actorFields)) continue;
@@ -5810,14 +5818,71 @@ void DrawChatBubbles(void* render, const D3DVIEWPORT8& view) {
     bubbleScrollHits.push_back({{bx, top, bw, totalH}, b.speakerKey, b.targetId});
     float alpha = 1.f;
     if (b.ageMs > 3000.f) alpha = std::max(0.f, 1.f - (b.ageMs - 3000.f) / 1000.f);
-    const auto a255 = std::uint32_t(std::clamp(alpha, 0.f, 1.f) * 255.f);
+    auto a255 = std::uint32_t(std::clamp(alpha, 0.f, 1.f) * 255.f);
+    if (b.cloud) a255 = std::uint32_t(float(a255) * cfg.zapOpacity); // zap/thought opacity slider
     canvas.Depth(true, headDepth);
     // Zap (cloud) bubbles render as a Blender-generated starburst
     // (polygon, /tmp/opencode/make_zap.py) instead of the comic card:
     // white burst, drop shadow, pop-in, fades with bubble age. Border by
     // zapKind: 1 blue = beneficial effect, 2 green = /em emote, 3 red = detrimental
-    // spell hit/effect on the victim. b.cloud still gates click-through hail/dialog.
-    if (b.cloud) {
+    // spell hit/effect on the victim, 4 = thought cloud (NPC/server speech). b.cloud still gates click-through hail/dialog.
+    if (b.cloud && b.zapKind == 4) {
+      // Thought bubble for NPC/server speech: Blender-generated bumpy
+      // superellipse cloud (white, slate border, drop shadow, pop-in)
+      // with two small trailing bubbles descending toward the head.
+      static constexpr float thoughtPts[56][2] = {
+        {1.0513f,0.0000f},{1.0328f,0.1879f},{0.9530f,0.2776f},{0.9439f,0.3656f},
+        {0.8929f,0.4279f},{0.9449f,0.5407f},{0.8747f,0.5868f},{0.7798f,0.6083f},
+        {0.7125f,0.6463f},{0.6254f,0.6649f},{0.6060f,0.7693f},{0.4896f,0.7690f},
+        {0.3660f,0.7645f},{0.2253f,0.7533f},{0.0000f,0.7419f},{-0.2452f,0.8200f},
+        {-0.3745f,0.7821f},{-0.4831f,0.7588f},{-0.5516f,0.7003f},{-0.6256f,0.6652f},
+        {-0.7667f,0.6954f},{-0.8073f,0.6297f},{-0.8691f,0.5829f},{-0.8548f,0.4891f},
+        {-0.8928f,0.4278f},{-1.0027f,0.3884f},{-0.9997f,0.2912f},{-1.0305f,0.1875f},
+        {-0.9487f,0.0000f},{-0.9588f,-0.1745f},{-1.0135f,-0.2952f},{-0.9806f,-0.3798f},
+        {-0.9728f,-0.4662f},{-0.8452f,-0.4836f},{-0.8226f,-0.5518f},{-0.8076f,-0.6299f},
+        {-0.7471f,-0.6777f},{-0.6878f,-0.7313f},{-0.5403f,-0.6859f},{-0.4660f,-0.7320f},
+        {-0.3684f,-0.7693f},{-0.2393f,-0.8001f},{-0.0000f,-0.8181f},{0.2194f,-0.7335f},
+        {0.3599f,-0.7517f},{0.4725f,-0.7423f},{0.5946f,-0.7549f},{0.6876f,-0.7310f},
+        {0.6930f,-0.6285f},{0.7801f,-0.6085f},{0.8283f,-0.5556f},{0.9352f,-0.5351f},
+        {0.9729f,-0.4662f},{0.9218f,-0.3570f},{0.9667f,-0.2816f},{0.9611f,-0.1749f},
+      };
+      const float zcx = bx + bw * 0.5f, zcy = top + bh * 0.5f;
+      const float pop = b.ageMs < 150.f ? (0.65f + 0.35f * (b.ageMs / 150.f)) : 1.f;
+      const float rx = bw * 0.66f * pop, ry = bh * 0.80f * pop;
+      const std::uint32_t fill = (a255 << 24) | 0xffffffu;
+      const std::uint32_t edge = (a255 << 24) | 0x3c465eu;
+      const std::uint32_t shad = (std::uint32_t(float(a255) * 0.45f) << 24);
+      auto fan = [&](float ox, float oy, std::uint32_t col) {
+        const auto c0 = canvas.V(zcx + ox, zcy + oy, col);
+        for (int i = 0; i < 56; ++i) {
+          const float* p1 = thoughtPts[i];
+          const float* p2 = thoughtPts[(i + 1) % 56];
+          canvas.Tri(c0, canvas.V(zcx + ox + p1[0] * rx, zcy + oy + p1[1] * ry, col),
+                         canvas.V(zcx + ox + p2[0] * rx, zcy + p2[1] * ry, col));
+        }
+      };
+      fan(4 * bs, 5 * bs, shad);
+      fan(0, 0, fill);
+      for (int i = 0; i < 56; ++i) {
+        const float* p1 = thoughtPts[i];
+        const float* p2 = thoughtPts[(i + 1) % 56];
+        canvas.Line(zcx + p1[0] * rx, zcy + p1[1] * ry, zcx + p2[0] * rx, zcy + p2[1] * ry, edge, 2.5f * bs);
+      }
+      auto disc = [&](float cx, float cy, float r) {
+        const auto c0 = canvas.V(cx, cy, fill);
+        const auto cs = canvas.V(cx + 2 * bs, cy + 2 * bs, shad);
+        for (int i = 0; i < 14; ++i) {
+          const float a1 = float(i) / 14.f * 6.2831853f, a2 = float(i + 1) / 14.f * 6.2831853f;
+          canvas.Tri(cs, canvas.V(cx + 2 * bs + std::cos(a1) * r, cy + 2 * bs + std::sin(a1) * r, shad),
+                         canvas.V(cx + 2 * bs + std::cos(a2) * r, cy + 2 * bs + std::sin(a2) * r, shad));
+          canvas.Tri(c0, canvas.V(cx + std::cos(a1) * r, cy + std::sin(a1) * r, fill),
+                         canvas.V(cx + std::cos(a2) * r, cy + std::sin(a2) * r, fill));
+          canvas.Line(cx + std::cos(a1) * r, cy + std::sin(a1) * r, cx + std::cos(a2) * r, cy + std::sin(a2) * r, edge, 2.f * bs);
+        }
+      };
+      disc(zcx - bw * 0.16f, top + bh + 8 * bs * pop, 5.5f * bs * pop);
+      disc(zcx - bw * 0.05f, top + bh + 20 * bs * pop, 3.2f * bs * pop);
+    } else if (b.cloud) {
       static constexpr float zapPts[28][2] = {
         {1.0214f,-0.0341f},{0.5474f,0.0863f},{0.9278f,0.3628f},{0.5188f,0.2988f},
         {0.6478f,0.5814f},{0.2387f,0.3870f},{0.2300f,0.6982f},{-0.0025f,0.4766f},
@@ -12313,7 +12378,8 @@ void HudChatText(const char* text, int chatColor) {
         if(best&&((best->type==0&&cfg.chatBubblesPlayers)||(best->type!=0&&cfg.chatBubblesNpcs))){
           std::erase_if(chatBubbles,[&](const ChatBubble& b){return b.targetId==best->id||b.speakerKey==want;});
           if(chatBubbles.size()>=32)chatBubbles.erase(chatBubbles.begin());
-          chatBubbles.push_back({best->id,reinterpret_cast<std::uintptr_t>(best->object),want,sayMessage,hud::ParseBubbleSegments(sayMessage),0.f,0});
+          const bool thought = cfg.thoughtBubbles && best->type != 0; // NPC/server speech: thought cloud instead of comic card
+          chatBubbles.push_back({best->id,reinterpret_cast<std::uintptr_t>(best->object),want,sayMessage,hud::ParseBubbleSegments(sayMessage),0.f,0,thought,thought ? 4 : 0});
           lastSayChatColor = chatColor;
           {
             std::string rawHex;
