@@ -2269,6 +2269,7 @@ void ReleaseRingTextures();
 // Persist the windowed size to eqclient.ini [Gusto] so manual resizes
 // (adopted by the Alt+Enter desired-mode enforcement below) become
 // the next windowed toggle size. Fullscreen size stays primary-screen.
+static int g_desiredWindowed = -1; // -1 unknown, 0 fullscreen, 1 windowed (Alt+Enter)
 void SaveGustoWindowedSize(int w, int h) {
   const std::filesystem::path iniPath = SpellGameDirectory() / L"eqclient.ini";
   WritePrivateProfileStringW(L"Gusto", L"WindowedWidth", std::to_wstring(w).c_str(), iniPath.c_str());
@@ -2307,11 +2308,10 @@ LRESULT CALLBACK HudWndProc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp) {
   // User drags to other rects pass through and are adopted as the new
   // desired rect on WINDOWPOSCHANGED. Popup style sneaking back is
   // re-asserted to overlapped there (throttled, capped).
-  static int desiredWindowed = -1; // -1 unknown, 0 fullscreen, 1 windowed
   static int wposX = 0, wposY = 0, wposCx = 0, wposCy = 0;
   static ULONGLONG lastReassertTick = 0;
   static int reassertCount = 0;
-  if (message == WM_WINDOWPOSCHANGING && desiredWindowed == 1) {
+  if (message == WM_WINDOWPOSCHANGING && g_desiredWindowed == 1) {
     const LRESULT r = previousWndProc
         ? CallWindowProcW(previousWndProc, hwnd, message, wp, lp)
         : DefWindowProcW(hwnd, message, wp, lp);
@@ -2324,7 +2324,7 @@ LRESULT CALLBACK HudWndProc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp) {
     }
     return r;
   }
-  if (message == WM_WINDOWPOSCHANGED && desiredWindowed == 1) {
+  if (message == WM_WINDOWPOSCHANGED && g_desiredWindowed == 1) {
     const LRESULT r = previousWndProc
         ? CallWindowProcW(previousWndProc, hwnd, message, wp, lp)
         : DefWindowProcW(hwnd, message, wp, lp);
@@ -2413,20 +2413,20 @@ LRESULT CALLBACK HudWndProc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp) {
     // Direction from tracked desired state, not live style: during a
     // transition the style is popup while we are heading windowed, and
     // style-based direction toggled back to fullscreen (desync:
-    // desiredWindowed stuck 1 with fullscreen rect vars, 2026-12-24).
+    // g_desiredWindowed stuck 1 with fullscreen rect vars, 2026-12-24).
     static ULONGLONG lastToggleTick = 0;
     const ULONGLONG nowTickT = GetTickCount64();
     if (nowTickT - lastToggleTick < 600) return TRUE; // mid-transition press: ignore
     lastToggleTick = nowTickT;
-    const bool toWindowed = desiredWindowed == 1 ? false
-        : desiredWindowed == 0 ? true
+    const bool toWindowed = g_desiredWindowed == 1 ? false
+        : g_desiredWindowed == 0 ? true
         : fullscreenStyle;
     const int sw = GetSystemMetrics(SM_CXSCREEN), sh = GetSystemMetrics(SM_CYSCREEN);
     // Sync EQW's enable byte first (its WM_USER handler, synchronous
     // via SendMessage): EQW enforces that byte on WINDOWPOSCHANGING
     // and only handles WM_SIZE device resets in windowed state, so
     // without this the resize snaps back / never scales natively.
-    desiredWindowed = toWindowed ? 1 : 0;
+    g_desiredWindowed = toWindowed ? 1 : 0;
     reassertCount = 0;
     // Point EQ's res globals at the target client size BEFORE EQW's
     // handler runs: EQW derives its windowed rect from these globals
@@ -11575,6 +11575,27 @@ void DrawHudOverlay(IDirect3DDevice8 *device, void *render) {
   if (!InGame() || !device)
     return;
   TickNameplateOptions();
+  // Windowed mouse lock: confine the cursor to the EQ window (outer
+  // rect, so borders/titlebar stay grabbable) while windowed and
+  // foreground; released on Alt+Tab focus loss, re-acquired on return.
+  {
+    static bool cursorClipped = false;
+    static RECT cursorClipRect{};
+    RECT wantRect{};
+    const bool wantClip = g_desiredWindowed == 1 && window &&
+                          GetForegroundWindow() == window && GetWindowRect(window, &wantRect);
+    if (wantClip) {
+      if (!cursorClipped || wantRect.left != cursorClipRect.left || wantRect.top != cursorClipRect.top ||
+          wantRect.right != cursorClipRect.right || wantRect.bottom != cursorClipRect.bottom) {
+        ClipCursor(&wantRect);
+        cursorClipped = true;
+        cursorClipRect = wantRect;
+      }
+    } else if (cursorClipped) {
+      ClipCursor(nullptr);
+      cursorClipped = false;
+    }
+  }
   LootTickMainLoop();
   Guard guard;
   ++hudFrames;
