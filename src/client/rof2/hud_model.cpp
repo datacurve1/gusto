@@ -484,8 +484,9 @@ bool ParseSayChatLine(std::string_view text, std::string &speaker,
       return a == ',' || a == ':' || a == ' ' || a == '\t' || a == '\0';
     };
     if (tellVerb && startsWord("you")) return false;
-    static const char* kPre[] = {"to your party", "to the party", "to your raid", "to the raid",
-                                 "to your guild", "to the guild", "to you", "your party", "the party",
+    static const char* kPre[] = {"to your party", "to the party", "to your group", "to the group",
+                                 "to your raid", "to the raid", "to your guild", "to the guild", "to you",
+                                 "your party", "the party", "your group", "the group",
                                  "your raid", "the raid", "your guild", "the guild"};
     for (const char* pre : kPre) {
       if (startsWord(pre)) {
