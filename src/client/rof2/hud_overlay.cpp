@@ -2358,16 +2358,27 @@ LRESULT CALLBACK HudWndProc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp) {
     // WINDOWPOSCHANGING fix above, apply style here, and let the
     // handler force our rect after the chain has had its say.
     const LONG_PTR style = GetWindowLongPtrW(hwnd, GWL_STYLE);
-    const bool fullscreen = (style & WS_CAPTION) == 0;
+    const bool fullscreenStyle = (style & WS_CAPTION) == 0;
+    // Direction from tracked desired state, not live style: during a
+    // transition the style is popup while we are heading windowed, and
+    // style-based direction toggled back to fullscreen (desync:
+    // desiredWindowed stuck 1 with fullscreen rect vars, 2026-12-24).
+    static ULONGLONG lastToggleTick = 0;
+    const ULONGLONG nowTickT = GetTickCount64();
+    if (nowTickT - lastToggleTick < 600) return TRUE; // mid-transition press: ignore
+    lastToggleTick = nowTickT;
+    const bool toWindowed = desiredWindowed == 1 ? false
+        : desiredWindowed == 0 ? true
+        : fullscreenStyle;
     const int sw = GetSystemMetrics(SM_CXSCREEN), sh = GetSystemMetrics(SM_CYSCREEN);
     // Sync EQW's enable byte first (its WM_USER handler, synchronous
     // via SendMessage): EQW enforces that byte on WINDOWPOSCHANGING
     // and only handles WM_SIZE device resets in windowed state, so
     // without this the resize snaps back / never scales natively.
-    desiredWindowed = fullscreen ? 1 : 0;
+    desiredWindowed = toWindowed ? 1 : 0;
     reassertCount = 0;
-    SendMessageW(hwnd, WM_USER, fullscreen ? 0 : 1, 0);
-    if (!fullscreen) {
+    SendMessageW(hwnd, WM_USER, toWindowed ? 0 : 1, 0);
+    if (!toWindowed) {
       SaveGustoWindowedSize(wposCx, wposCy); // remember windowed size before going fullscreen
       wposX = 0; wposY = 0; wposCx = sw; wposCy = sh;
       // Style popup FIRST at the current (windowed) rect, then resize
