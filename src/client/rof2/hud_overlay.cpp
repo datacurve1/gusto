@@ -2268,10 +2268,6 @@ LRESULT CALLBACK HudWndProc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp) {
         ? CallWindowProcW(previousWndProc, hwnd, message, wp, lp)
         : DefWindowProcW(hwnd, message, wp, lp);
     WINDOWPOS* wpos = reinterpret_cast<WINDOWPOS*>(lp);
-    { std::ofstream f((SpellGameDirectory() / L"gusto-diaglog.txt"), std::ios::app);
-      if (f && wpos) f << "AltDiag wposchg afterChain tick=" << GetTickCount64()
-                       << " rect=" << wpos->x << "," << wpos->y << " " << wpos->cx << "x" << wpos->cy
-                       << " flags=0x" << std::hex << wpos->flags << std::dec << "\n"; }
     if (wpos) {
       wpos->x = wposX; wpos->y = wposY; wpos->cx = wposCx; wpos->cy = wposCy;
       wpos->flags &= ~(SWP_NOSIZE | SWP_NOMOVE);
@@ -2301,9 +2297,6 @@ LRESULT CALLBACK HudWndProc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp) {
     // handler force our rect after the chain has had its say.
     const LONG_PTR style = GetWindowLongPtrW(hwnd, GWL_STYLE);
     const bool fullscreen = (style & WS_CAPTION) == 0;
-    { std::ofstream f((SpellGameDirectory() / L"gusto-diaglog.txt"), std::ios::app);
-      if (f) f << "AltDiag toggle tick=" << GetTickCount64() << " msg=0x" << std::hex << message << std::dec
-               << " fullscreen=" << fullscreen << " style=0x" << std::hex << style << std::dec << "\n"; }
     const int sw = GetSystemMetrics(SM_CXSCREEN), sh = GetSystemMetrics(SM_CYSCREEN);
     if (!fullscreen) {
       wposX = 0; wposY = 0; wposCx = sw; wposCy = sh;
