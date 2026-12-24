@@ -433,7 +433,7 @@ struct ChatBubble {
   float ageMs = 0;
   int scroll = 0;
   bool cloud = false;
-  int zapKind = 0; // cloud only: 1 blue spell cast, 2 green /em emote, 3 red detrimental spell hit/effect on the victim
+  int zapKind = 0; // cloud only: 1 blue beneficial effect landing, 2 green /em emote, 3 red detrimental spell hit/effect on the victim
 };
 std::vector<ChatBubble> chatBubbles;
 struct HudSpawn {
@@ -3229,27 +3229,26 @@ const std::unordered_map<int,std::string>& SpellNames() {
   return names;
 }
 
-// Detrimental spell landing messages mined from spells_us/en.txt at runtime
-// (Beneficial flag field 71 == 0): field 6 = CastOnYou (victim sees it),
-// field 7 = CastOnOther suffix (observers see "<Victim><suffix>"). Covers
-// every detrimental spell's actual wear text (Root: "Your feet adhere to
-// the ground." / " adheres to the ground."), which phrase patterns miss.
-struct DetrimentalZapMessages {
+struct SpellZapMessages {
   bool loaded = false;
-  std::unordered_set<std::string> selfMsgs;
-  std::vector<std::string> otherSuffixes; // lowercased, longest first
+  std::unordered_set<std::string> detSelf, benSelf;
+  std::vector<std::string> detOther, benOther; // lowercased, longest first
 };
-const DetrimentalZapMessages& LoadDetrimentalZapMessages() {
-  static DetrimentalZapMessages msgs;
+const SpellZapMessages& LoadSpellZapMessages() {
+  static SpellZapMessages msgs;
   if (msgs.loaded) return msgs;
   auto trimEnd = [](std::string s) {
     while (!s.empty() && (s.back() == ' ' || s.back() == '\r' || s.back() == '\n')) s.pop_back();
     return s;
   };
-  auto finishSuffixes = [&](std::unordered_set<std::string>& set) {
-    msgs.otherSuffixes.assign(set.begin(), set.end());
-    std::sort(msgs.otherSuffixes.begin(), msgs.otherSuffixes.end(),
-              [](const std::string& a, const std::string& b) { return a.size() > b.size(); });
+  auto finishSuffixes = [&](std::unordered_set<std::string>& detSet, std::unordered_set<std::string>& benSet) {
+    auto conv = [](std::unordered_set<std::string>& set) {
+      std::vector<std::string> v(set.begin(), set.end());
+      std::sort(v.begin(), v.end(), [](const std::string& a, const std::string& b) { return a.size() > b.size(); });
+      return v;
+    };
+    msgs.detOther = conv(detSet);
+    msgs.benOther = conv(benSet);
   };
   for (const auto* fname : {"spells_us.txt", "spells_en.txt"}) {
     const auto path = SpellGameDirectory() / fname;
@@ -3257,7 +3256,7 @@ const DetrimentalZapMessages& LoadDetrimentalZapMessages() {
     if (ec || std::filesystem::file_size(path, ec) > 128 * 1024 * 1024) continue;
     std::ifstream input(path);
     if (!input) continue;
-    std::unordered_set<std::string> suffixSet;
+    std::unordered_set<std::string> detSuf, benSuf;
     for (std::string line; std::getline(input, line);) {
       std::vector<std::string> f;
       f.reserve(72);
@@ -3268,21 +3267,24 @@ const DetrimentalZapMessages& LoadDetrimentalZapMessages() {
         f.push_back(line.substr(pos, sep - pos));
         pos = sep + 1;
       }
-      if (f.size() <= 71 || f[71] != "0") continue; // Beneficial==0: detrimental only
+      if (f.size() <= 71 || (f[71] != "0" && f[71] != "1")) continue; // Beneficial flag
+      auto& selfSet = f[71] == "0" ? msgs.detSelf : msgs.benSelf;
+      auto& sufSet = f[71] == "0" ? detSuf : benSuf;
       if (f.size() > 6) {
         std::string m = trimEnd(hud::LowerAscii(f[6]));
-        if (!m.empty()) msgs.selfMsgs.insert(std::move(m));
+        if (!m.empty()) selfSet.insert(std::move(m));
       }
       if (f.size() > 7) {
         std::string m = trimEnd(hud::LowerAscii(f[7]));
-        if (m.size() > 3) suffixSet.insert(std::move(m));
+        if (m.size() > 3) sufSet.insert(std::move(m));
       }
     }
-    finishSuffixes(suffixSet);
+    finishSuffixes(detSuf, benSuf);
     msgs.loaded = true;
     return msgs;
   }
-  // Fallback: client SPELLMGR (SpellType@0x87==0; CastOnYou@0xE4, CastOnAnother@0xE8).
+  // Fallback: client SPELLMGR (SpellType@0x87: 0=detrimental, 1/2=beneficial;
+  // CastOnYou@0xE4, CastOnAnother@0xE8).
   void* mgr = nullptr;
   if (const auto ma = VA(0x805cb0, sizeof(void*))) Read(reinterpret_cast<void*>(ma), 0, mgr);
   if (!mgr) return msgs; // not ready yet; retry on a later chat line
@@ -3295,31 +3297,33 @@ const DetrimentalZapMessages& LoadDetrimentalZapMessages() {
     out = buf;
     return !out.empty();
   };
-  std::unordered_set<std::string> suffixSet;
+  std::unordered_set<std::string> detSuf, benSuf;
   for (int id = 1; id < 4000; ++id) {
     void* spell = ptrs[id];
     if (!spell) continue;
     BYTE type = 1;
-    if (!Read(spell, 0x87, type) || type != 0) continue;
+    if (!Read(spell, 0x87, type) || type > 2) continue;
+    auto& selfSet = type == 0 ? msgs.detSelf : msgs.benSelf;
+    auto& sufSet = type == 0 ? detSuf : benSuf;
     const char* p = nullptr;
     std::string s;
     if (Read(spell, 0xE4, p) && readStr(p, s)) {
       std::string m = trimEnd(hud::LowerAscii(s));
-      if (!m.empty()) msgs.selfMsgs.insert(std::move(m));
+      if (!m.empty()) selfSet.insert(std::move(m));
     }
     if (Read(spell, 0xE8, p) && readStr(p, s)) {
       std::string m = trimEnd(hud::LowerAscii(s));
-      if (m.size() > 3) suffixSet.insert(std::move(m));
+      if (m.size() > 3) sufSet.insert(std::move(m));
     }
   }
-  finishSuffixes(suffixSet);
+  finishSuffixes(detSuf, benSuf);
   msgs.loaded = true;
   return msgs;
 }
-// Match a chat line against detrimental CastOnYou/CastOnOther messages.
-// Returns the victim subject ("You" for self messages, else the name
-// prefix before the CastOnOther suffix).
-bool MatchDetrimentalSpellMessage(std::string_view text, std::string &subject) {
+// Match a chat line against CastOnYou/CastOnOther messages (detrimental or
+// beneficial). Returns the victim/recipient subject ("You" for self
+// messages, else the name prefix before the CastOnOther suffix).
+bool MatchSpellZapMessage(std::string_view text, std::string &subject, bool detrimental) {
   subject.clear();
   std::string_view t = text;
   while (!t.empty() && (t.front() == ' ' || t.front() == '\t')) t.remove_prefix(1);
@@ -3331,14 +3335,16 @@ bool MatchDetrimentalSpellMessage(std::string_view text, std::string &subject) {
   if (low.rfind("you resist", 0) == 0 || low.find(" says") != std::string::npos ||
       low.find(" tells") != std::string::npos)
     return false; // resists and quoted say/tell lines never zap
-  const auto& msgs = LoadDetrimentalZapMessages();
-  for (const auto& m : msgs.selfMsgs) {
+  const auto& msgs = LoadSpellZapMessages();
+  const auto& selfMsgs = detrimental ? msgs.detSelf : msgs.benSelf;
+  const auto& suffixes = detrimental ? msgs.detOther : msgs.benOther;
+  for (const auto& m : selfMsgs) {
     if (low.size() < m.size() || low.compare(0, m.size(), m) != 0) continue;
     if (low.size() > m.size() && low[m.size()] != ' ' && low[m.size()] != '.') continue;
     subject = "You";
     return true;
   }
-  for (const auto& sfx : msgs.otherSuffixes) {
+  for (const auto& sfx : suffixes) {
     if (low.size() <= sfx.size()) continue;
     if (low.compare(low.size() - sfx.size(), sfx.size(), sfx) != 0) continue;
     std::string subj(t.substr(0, t.size() - sfx.size()));
@@ -3349,6 +3355,12 @@ bool MatchDetrimentalSpellMessage(std::string_view text, std::string &subject) {
     return true;
   }
   return false;
+}
+bool MatchDetrimentalSpellMessage(std::string_view text, std::string &subject) {
+  return MatchSpellZapMessage(text, subject, true);
+}
+bool MatchBeneficialSpellMessage(std::string_view text, std::string &subject) {
+  return MatchSpellZapMessage(text, subject, false);
 }
 
 // Sample own buffs from GAMECHARINFO (Quarm): Buff[15] at +0x264 and
@@ -4375,7 +4387,7 @@ void DrawMenu(const D3DVIEWPORT8 &view) {
     adjust(std::string("Bubble color: ")+bubbleColorNames[BubbleColorIndex(cfg.bubbleColor)],222,223);
     adjust(std::string("Bubble font color: ")+bubbleFontColorNames[BubbleFontColorIndex(cfg.bubbleFontColor)],224,225);
     adjust("Emoticon size: "+std::to_string(int(cfg.emoticonScale*100))+"%",226,227);
-    row("Zap bubbles: spell casts",cfg.zapCasts,860);
+    row("Zap bubbles: beneficial effects",cfg.zapCasts,860);
     row("Zap bubbles: /em emotes",cfg.zapEmotes,861);
     row("Zap bubbles: detrimental hits/effects",cfg.zapDetrimental,862);
     adjust("Zap size: "+std::to_string(int(cfg.zapScale*100))+"%",863,864);
@@ -5802,7 +5814,7 @@ void DrawChatBubbles(void* render, const D3DVIEWPORT8& view) {
     // Zap (cloud) bubbles render as a Blender-generated starburst
     // (polygon, /tmp/opencode/make_zap.py) instead of the comic card:
     // white burst, drop shadow, pop-in, fades with bubble age. Border by
-    // zapKind: 1 blue = spell cast, 2 green = /em emote, 3 red = detrimental
+    // zapKind: 1 blue = beneficial effect, 2 green = /em emote, 3 red = detrimental
     // spell hit/effect on the victim. b.cloud still gates click-through hail/dialog.
     if (b.cloud) {
       static constexpr float zapPts[28][2] = {
@@ -12202,10 +12214,13 @@ void HudChatText(const char* text, int chatColor) {
   if(cfg.chatBubblesPlayers||cfg.chatBubblesNpcs){
     std::string saySpeaker, sayMessage;
     std::string detSubject;
-    const bool detHit = hud::ParseDetrimentalSpellHit(line, detSubject);
-    bool detEffect = !detHit && hud::ParseDetrimentalEffect(line, detSubject);
-    if (!detHit && !detEffect) detEffect = MatchDetrimentalSpellMessage(line, detSubject); // spell-specific CastOnYou/CastOnOther texts from spells_en.txt
-    if (cfg.zapDetrimental && (detHit || detEffect)) { // detrimental spell hit/effect: red-border zap over the victim's head
+    int detZapKind = 0; // 3 = detrimental landing (red), 1 = beneficial landing (blue)
+    if (hud::ParseDetrimentalSpellHit(line, detSubject) || hud::ParseDetrimentalEffect(line, detSubject) ||
+        MatchDetrimentalSpellMessage(line, detSubject))
+      detZapKind = 3;
+    else if (MatchBeneficialSpellMessage(line, detSubject))
+      detZapKind = 1;
+    if (detZapKind == 3 ? cfg.zapDetrimental : (detZapKind == 1 && cfg.zapCasts)) { // spell effect landing: colored zap over the recipient's head
       std::string_view dline = line;
       while (!dline.empty() && (dline.front() == ' ' || dline.front() == '\t')) dline.remove_prefix(1);
       if (!dline.empty() && dline.front() == '[') {
@@ -12236,7 +12251,7 @@ void HudChatText(const char* text, int chatColor) {
           const float d2 = hud::DistanceSq(e.position, localSelf->position);
           if (d2 <= bestD2) { bestD2 = d2; detTarget = &e; }
         }
-        if (!detTarget && (detEffect || dlow.find(" was hit by non-melee") != std::string::npos)) {
+        if (!detTarget && detZapKind != 0 && (dlow.rfind(hud::LowerAscii(detSubject), 0) == 0 || dlow.find(" was hit by non-melee") != std::string::npos)) {
           // Prefix match at line start (subject-first forms only; never
           // for caster-form hits, where the line starts with the caster).
           std::size_t bestLen = 0;
@@ -12260,7 +12275,7 @@ void HudChatText(const char* text, int chatColor) {
           std::string dkey = detBubbleKey(detTarget->name);
           std::erase_if(chatBubbles, [&](const ChatBubble& b) { return b.targetId == detTarget->id || b.speakerKey == dkey; });
           if (chatBubbles.size() >= 32) chatBubbles.erase(chatBubbles.begin());
-          chatBubbles.push_back({detTarget->id, reinterpret_cast<std::uintptr_t>(detTarget->object), dkey, std::string(dline), hud::ParseBubbleSegments(dline), 0.f, 0, true, 3});
+          chatBubbles.push_back({detTarget->id, reinterpret_cast<std::uintptr_t>(detTarget->object), dkey, std::string(dline), hud::ParseBubbleSegments(dline), 0.f, 0, true, detZapKind});
         }
       }
     } else if(hud::ParseSayChatLine(line,saySpeaker,sayMessage)){
@@ -12350,8 +12365,8 @@ void HudChatText(const char* text, int chatColor) {
           const bool typeOk = esp->type == 0 ? cfg.chatBubblesPlayers : cfg.chatBubblesNpcs;
           const bool isCastLine = elower.find("begins to cast") != std::string::npos ||
                                   elower.find("begin casting") != std::string::npos;
-          const int zapKind = isCastLine ? 1 : (chatColor == 263 || chatColor == 314) ? 2 : 1; // 1 blue cast, 2 green emote
-          const bool zapOn = zapKind == 2 ? cfg.zapEmotes : cfg.zapCasts;
+          const int zapKind = 2; // green /em emotes only in this branch; spell effects zap on landing (beneficial blue / detrimental red)
+          const bool zapOn = !isCastLine && (chatColor == 263 || chatColor == 314) && cfg.zapEmotes;
           if (!combat && !emsg.empty() && typeOk && zapOn) {
             std::string ekey = hud::LowerAscii(MercBaseName(esp->name));
             for (char& c : ekey) if (c == '_') c = ' ';
