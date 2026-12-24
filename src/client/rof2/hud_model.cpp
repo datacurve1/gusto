@@ -615,6 +615,24 @@ bool ParseDetrimentalEffect(std::string_view text, std::string &subject) {
   }
   return false;
 }
+bool IsServerWideSystemMessage(std::string_view text) {
+  std::string_view t = text;
+  while (!t.empty() && (t.front() == ' ' || t.front() == '\t')) t.remove_prefix(1);
+  if (!t.empty() && t.front() == '[') {
+    // Strip a leading timestamp bracket only ("[07:00:00 AM] ..."); the
+    // "[SYSTEM]" tag itself is also bracketed and must survive.
+    const auto close = t.find(']');
+    if (close != std::string_view::npos && close < 32) {
+      const std::string_view inner = t.substr(1, close - 1);
+      bool ts = inner.find(':') != std::string_view::npos;
+      for (char ch : inner)
+        if (!((ch >= '0' && ch <= '9') || ch == ':' || ch == ' ' || ch == 'A' || ch == 'P' || ch == 'M')) ts = false;
+      if (ts && close + 1 < t.size() && t[close + 1] == ' ') t.remove_prefix(close + 2);
+    }
+  }
+  if (LowerAscii(std::string(t)).find("message of the day") != std::string::npos) return false;
+  return t.size() >= 8 && t.compare(0, 8, "[SYSTEM]") == 0 && (t.size() == 8 || t[8] == ' ');
+}
 bool IsDetrimentalEffectOnYou(std::string_view text) {
   std::string subject;
   return ParseDetrimentalEffect(text, subject) && LowerAscii(subject) == "you";

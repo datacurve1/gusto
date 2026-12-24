@@ -293,7 +293,7 @@ struct Settings {
   float zapScale=1; // zap bubble size multiplier (fixed screen size, independent of bubbleScale/camera)
   bool zapCasts=true, zapEmotes=true, zapDetrimental=true; // per-kind zap toggles
   float zapOpacity=1; // zap/thought bubble opacity multiplier
-  bool thoughtBubbles=true; // NPC (server) speech as thought-cloud bubbles instead of comic cards
+  bool thoughtBubbles=true; // server-wide [SYSTEM] messages as thought clouds over you
   float emoticonScale=4; // :name: bubble image size relative to the text line (400% max by default)
   float bubbleDistance=200; // chat bubbles appear for speakers within this many units (20-300)
   std::uint32_t bubbleColor=0xffffff, bubbleFontColor=0x141414;
@@ -435,7 +435,7 @@ struct ChatBubble {
   float ageMs = 0;
   int scroll = 0;
   bool cloud = false;
-  int zapKind = 0; // cloud only: 1 blue beneficial effect landing, 2 green /em emote, 3 red detrimental spell hit/effect on the victim, 4 thought cloud (NPC/server speech)
+  int zapKind = 0; // cloud only: 1 blue beneficial effect landing, 2 green /em emote, 3 red detrimental spell hit/effect on the victim, 4 thought cloud (server-wide [SYSTEM] messages over you)
 };
 std::vector<ChatBubble> chatBubbles;
 struct HudSpawn {
@@ -4399,7 +4399,7 @@ void DrawMenu(const D3DVIEWPORT8 &view) {
     row("Zap bubbles: detrimental hits/effects",cfg.zapDetrimental,862);
     adjust("Zap size: "+std::to_string(int(cfg.zapScale*100))+"%",863,864);
     adjust("Zap opacity: "+std::to_string(int(cfg.zapOpacity*100))+"%",865,866);
-    row("Thought bubbles (NPC speech)",cfg.thoughtBubbles,867);
+    row("Thought bubbles (server-wide messages)",cfg.thoughtBubbles,867);
     row("Chat triggers",cfg.triggers,159);
     row("Auto-consent tells",cfg.autoConsent,176);
     row("Advanced chat window",cfg.advChat,300);
@@ -5825,9 +5825,9 @@ void DrawChatBubbles(void* render, const D3DVIEWPORT8& view) {
     // (polygon, /tmp/opencode/make_zap.py) instead of the comic card:
     // white burst, drop shadow, pop-in, fades with bubble age. Border by
     // zapKind: 1 blue = beneficial effect, 2 green = /em emote, 3 red = detrimental
-    // spell hit/effect on the victim, 4 = thought cloud (NPC/server speech). b.cloud still gates click-through hail/dialog.
+    // spell hit/effect on the victim, 4 = thought cloud (server-wide messages). b.cloud still gates click-through hail/dialog.
     if (b.cloud && b.zapKind == 4) {
-      // Thought bubble for NPC/server speech: Blender-generated bumpy
+      // Thought bubble for server-wide system messages over the local player: Blender-generated bumpy
       // superellipse cloud (white, slate border, drop shadow, pop-in)
       // with two small trailing bubbles descending toward the head.
       static constexpr float thoughtPts[56][2] = {
@@ -12286,7 +12286,30 @@ void HudChatText(const char* text, int chatColor) {
       detZapKind = 3;
     else if (MatchBeneficialSpellMessage(line, detSubject))
       detZapKind = 1;
-    if (detZapKind == 3 ? cfg.zapDetrimental : (detZapKind == 1 && cfg.zapCasts)) { // spell effect landing: colored zap over the recipient's head
+    const bool serverMsg = cfg.thoughtBubbles && cfg.chatBubblesPlayers && hud::IsServerWideSystemMessage(line);
+    if (serverMsg) { // server-wide system message: thought cloud over your own head
+      const HudSpawn* localSelf = nullptr;
+      for (const auto& e : hudSpawns) if (e.id == localId) { localSelf = &e; break; }
+      if (localSelf) {
+        std::string_view sline = line;
+        while (!sline.empty() && (sline.front() == ' ' || sline.front() == '\t')) sline.remove_prefix(1);
+        if (!sline.empty() && sline.front() == '[') {
+          const auto close = sline.find(']');
+          if (close != std::string_view::npos && close < 32) {
+            const std::string_view inner = sline.substr(1, close - 1);
+            bool ts = inner.find(':') != std::string_view::npos;
+            for (char ch : inner)
+              if (!((ch >= '0' && ch <= '9') || ch == ':' || ch == ' ' || ch == 'A' || ch == 'P' || ch == 'M')) ts = false;
+            if (ts && close + 1 < sline.size() && sline[close + 1] == ' ') sline.remove_prefix(close + 2);
+          }
+        }
+        std::string skey = hud::LowerAscii(MercBaseName(localSelf->name));
+        for (char& c : skey) if (c == '_') c = ' ';
+        std::erase_if(chatBubbles, [&](const ChatBubble& b) { return b.targetId == localSelf->id || b.speakerKey == skey; });
+        if (chatBubbles.size() >= 32) chatBubbles.erase(chatBubbles.begin());
+        chatBubbles.push_back({localSelf->id, reinterpret_cast<std::uintptr_t>(localSelf->object), skey, std::string(sline), hud::ParseBubbleSegments(sline), 0.f, 0, true, 4});
+      }
+    } else if (detZapKind == 3 ? cfg.zapDetrimental : (detZapKind == 1 && cfg.zapCasts)) { // spell effect landing: colored zap over the recipient's head
       std::string_view dline = line;
       while (!dline.empty() && (dline.front() == ' ' || dline.front() == '\t')) dline.remove_prefix(1);
       if (!dline.empty() && dline.front() == '[') {
@@ -12378,8 +12401,7 @@ void HudChatText(const char* text, int chatColor) {
         if(best&&((best->type==0&&cfg.chatBubblesPlayers)||(best->type!=0&&cfg.chatBubblesNpcs))){
           std::erase_if(chatBubbles,[&](const ChatBubble& b){return b.targetId==best->id||b.speakerKey==want;});
           if(chatBubbles.size()>=32)chatBubbles.erase(chatBubbles.begin());
-          const bool thought = cfg.thoughtBubbles && best->type != 0; // NPC/server speech: thought cloud instead of comic card
-          chatBubbles.push_back({best->id,reinterpret_cast<std::uintptr_t>(best->object),want,sayMessage,hud::ParseBubbleSegments(sayMessage),0.f,0,thought,thought ? 4 : 0});
+          chatBubbles.push_back({best->id,reinterpret_cast<std::uintptr_t>(best->object),want,sayMessage,hud::ParseBubbleSegments(sayMessage),0.f,0});
           lastSayChatColor = chatColor;
           {
             std::string rawHex;

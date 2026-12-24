@@ -216,6 +216,11 @@ int main() {
       Check(ParseDetrimentalEffect("Your skin steams and melts as poison rains down on you.  You have taken 9 points of damage.",subj)&&subj=="You","self poison body-part subject You");
       Check(!ParseDetrimentalEffect("Yemic tells the group, 'Rhino is rooted'",subj),"quoted rooted in tell is not an effect");
       Check(!ParseDetrimentalEffect("Lord Inquisitor Seru was burned.",subj),"spell-specific wear text is not classified");
+      Check(IsServerWideSystemMessage("[SYSTEM] The server will shut down in 30 minutes."),"system broadcast");
+      Check(IsServerWideSystemMessage("[07:00:00 AM] [SYSTEM] The server will shut down in 30 minutes."),"stamped system broadcast");
+      Check(!IsServerWideSystemMessage("MESSAGE OF THE DAY: Welcome to Project Quarm!"),"server MOTD excluded");
+      Check(!IsServerWideSystemMessage("Guild Message of the Day: raid at 8pm"),"guild MOTD excluded");
+      Check(!IsServerWideSystemMessage("Dongru says, '[SYSTEM]The server will shut down'"),"quoted system tag excluded");
     }
     Check(!ParseSayChatLine("Bob tells you, 'x'",sp,msg),"tell-to-you is not say");
     {

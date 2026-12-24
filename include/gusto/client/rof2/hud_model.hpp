@@ -95,6 +95,10 @@ bool IsDetrimentalEffectOnYou(std::string_view text);
 // message ("A gorgon is entangled by roots.", "You are stunned!", ...).
 bool ParseDetrimentalSpellHit(std::string_view text, std::string &victim);
 bool ParseDetrimentalEffect(std::string_view text, std::string &subject);
+// True for server-wide broadcast lines ("[SYSTEM] The server will shut
+// down in 30 minutes..."), stamped or not. MOTD lines (server or guild)
+// are excluded.
+bool IsServerWideSystemMessage(std::string_view text);
 bool ParseSayChatLine(std::string_view text, std::string &speaker,
                       std::string &message);
 struct ChatBubbleSegment {
