@@ -152,7 +152,8 @@ void __fastcall GrpSetClassColorHook(void*, int, int, DWORD); // Zeal ui_group C
 extern void(__fastcall* originalRaidSetClassColor)(void*, int, int, DWORD);
 void GrpTick(); // Zeal ui_group InitUI defaults cache
 void GrpHandleColors(bool logError);
-void BkTick(); // Zeal ui_bank money display polling
+void BkTick(); // Zeal ui_bank ChangeButton cache (ui_bank click hook below)
+void BkInstallChangeButtonHook(); // Zeal ui_bank ChangeButton LButtonDown vtable patch
 void HbTick(); // Zeal ui_hotbutton render tick
 void __fastcall HbDoHotButtonHook(void*, int, int, int);
 void __fastcall HbSetCheckHook(void*, int, int);
@@ -8256,6 +8257,7 @@ bool InstallHudHooks(HMODULE module, const ValidatedClient &validation) {
     { const BYTE nop2[2]={0x90,0x90}; ZealWriteGameBytes(0x55B4A1,nop2,2); ZealWriteGameBytes(0x525aaa,nop2,2); ZealWriteGameBytes(0x525ab1,nop2,2); } // Zeal character_select explore-mode patches
     IdInstallVtableHooks(); // Zeal item_display alt-click routing + mouseover InvSlot vtable patches
     UiInspectInstallVtablePatch(); // Zeal ui_inspect alt-click item view on inspect slots
+    BkInstallChangeButtonHook(); // Zeal ui_bank ChangeButton click -> money label refresh
     installRuntime(0x423640,5,reinterpret_cast<void*>(&IdSetItemHook),reinterpret_cast<void**>(&originalSetItem)); // Zeal item_display SetItem (len5: stolen mov excludes the rel32 EH call at +5, which CopyEntryInstructions cannot relocate)
     installRuntime(0x425957,9,reinterpret_cast<void*>(&IdSetSpellHook),reinterpret_cast<void**>(&originalSetSpell)); // Zeal item_display SetSpell
     CdInitSnapshots(); // snapshot eqw trampoline bytes behind SetItem/SetSpell originals (stale-guard)
@@ -15706,9 +15708,9 @@ bool GrpHandleCommand(const std::vector<std::string>& args) {
 }
 
 // ---- Zeal ui_bank.cpp port (bank window money display fix) ----
-// Zeal hooks the ChangeButton's LButtonDown via a custom vtable clone;
-// Gusto instead polls the money tuple while the bank is visible and
-// reapplies the same label updates when it changes (same end result).
+// Zeal hooks the ChangeButton's LButtonDown via a custom vtable clone
+// and calls change() once per click; Gusto patches the shared
+// CButtonWnd vtable slot scoped to that button (see BkTick below).
 void BkSetMoney(void* wnd, int which, int amount) {
   if (!wnd) return;
   const auto a = VA(0x404aec, 5);
@@ -15765,23 +15767,70 @@ void BkChange() {
     BkSetInvMoney(inv, 3, -1);
   }
 }
-void BkTick() {
-  static bool valid = false;
-  static DWORD last[6] = {};
-  void* bank = ZealWindowPtr(0x63d654);
-  void* ci = SsCharInfo();
-  if (!bank || !ci || !IdByteAt(bank, 0x50)) {
-    valid = false;
-    return;
+// 0x404aec is CBankWnd::OnMoneyButton: with a positive amount it calls
+// CEverquestMoveMoney (a real transfer), with -1 it opens the quantity
+// popup. Zeal calls BkChange() exactly once per ChangeButton click.
+// The previous Gusto polling port called it whenever the money tuple
+// changed -- but each call itself moves money, so the tuple kept
+// changing and the poller re-fired forever: the character endlessly
+// deposited/withdrew at the banker until the server kicked the client
+// for the packet flood (2026-12-24 00:13 disconnect). Fire only from
+// the ChangeButton click, like Zeal: shared CButtonWnd vtable slot
+// +0x34 (HandleLButtonDown) scoped to the bank's ChangeButton child.
+using BkDownFn = int(__fastcall*)(void*, int, int, int, unsigned int);
+BkDownFn g_bkOrigDown = nullptr;
+BkDownFn g_bkOrigDownExtra = nullptr;
+void* g_bkExtraVtable = nullptr;
+void* g_bkChangeButton = nullptr;
+bool BkIsChangeButton(void* wnd) {
+  if (!wnd) return false;
+  if (wnd == g_bkChangeButton) return true;
+  void* bank = ZealWindowPtr(0x63d654); // Windows->Bank
+  if (!bank) return false;
+  for (void* parent = SsReadPtrAt(wnd, 0x1c); parent; parent = SsReadPtrAt(parent, 0x1c)) {
+    if (parent == bank) return SsGetChildItem(bank, "ChangeButton") == wnd;
   }
-  const DWORD cur[6] = {IdDwordAt(ci, 0xb7c), IdDwordAt(ci, 0xb80), IdDwordAt(ci, 0xb84),
-                        IdDwordAt(ci, 0xb6c), IdDwordAt(ci, 0xb70), IdDwordAt(ci, 0xb74)};
-  bool changed = !valid;
-  for (int i = 0; i < 6; ++i) changed = changed || cur[i] != last[i];
-  if (!changed) return;
-  for (int i = 0; i < 6; ++i) last[i] = cur[i];
-  valid = true;
-  BkChange();
+  return false;
+}
+int __fastcall BkChangeButtonDownHook(void* pWnd, int unused, int x, int y, unsigned int flag) {
+  BkDownFn orig = g_bkOrigDown;
+  if (pWnd && SsReadPtrAt(pWnd, 0) == g_bkExtraVtable) orig = g_bkOrigDownExtra;
+  const int rval = orig ? orig(pWnd, unused, x, y, flag) : 0;
+  if (BkIsChangeButton(pWnd)) BkChange();
+  return rval;
+}
+void BkPatchButtonVtable(void* vtbl, BkDownFn* origSlot) {
+  if (!vtbl || !origSlot) return;
+  void* cur = SsReadPtrAt(vtbl, 0x34);
+  if (cur == reinterpret_cast<void*>(&BkChangeButtonDownHook)) return;
+  *origSlot = reinterpret_cast<BkDownFn>(cur);
+  SsWriteVTableSlot(vtbl, 0x34, reinterpret_cast<void*>(&BkChangeButtonDownHook));
+}
+void BkInstallChangeButtonHook() {
+  const auto va = VA(0x5eaf00, 0x38); // CButtonWnd default vtable (Zeal ui_bank)
+  if (!va) return;
+  void* vtbl = reinterpret_cast<void*>(va);
+  if (SsReadPtrAt(vtbl, 0x34) == reinterpret_cast<void*>(&BkChangeButtonDownHook)) return;
+  BkPatchButtonVtable(vtbl, &g_bkOrigDown);
+}
+void BkTick() {
+  // Cache the ChangeButton instance (skin/zone can recreate it) and
+  // patch its vtable too if it is not the shared CButtonWnd one.
+  static ULONGLONG lastCheck = 0;
+  void* bank = ZealWindowPtr(0x63d654); // Windows->Bank
+  if (!bank) return;
+  const ULONGLONG now = GetTickCount64();
+  if (now - lastCheck < 500) return;
+  lastCheck = now;
+  void* btn = SsGetChildItem(bank, "ChangeButton");
+  if (!btn) return;
+  g_bkChangeButton = btn;
+  void* vtbl = SsReadPtrAt(btn, 0);
+  const auto va = VA(0x5eaf00, 0x38);
+  if (vtbl && va && vtbl != reinterpret_cast<void*>(va) && vtbl != g_bkExtraVtable) {
+    BkPatchButtonVtable(vtbl, &g_bkOrigDownExtra);
+    g_bkExtraVtable = vtbl;
+  }
 }
 
 // ---- Zeal ui_hotbutton.cpp port (/timer visual press hold) ----
