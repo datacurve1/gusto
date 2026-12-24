@@ -2486,15 +2486,18 @@ LRESULT CALLBACK HudWndProc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp) {
       // Wine/KWin do not redraw frame extents after a style change
       // until the window moves (border appears only on drag, 2026-12-24).
       // A 1px nudge out and back forces the frame redraw.
-      // Size-changing nudge (move-only was coalesced/ignored by Wine):
-      // -1px width and back with FRAMECHANGED so Wine recalculates and
-      // sends frame extents, then force a frame redraw.
-      SetWindowPos(hwnd, HWND_NOTOPMOST, wposX, wposY, wposCx - 1, wposCy,
-                   SWP_FRAMECHANGED | SWP_SHOWWINDOW);
-      Sleep(50);
-      SetWindowPos(hwnd, HWND_NOTOPMOST, wposX, wposY, wposCx, wposCy,
-                   SWP_FRAMECHANGED | SWP_SHOWWINDOW);
-      RedrawWindow(hwnd, nullptr, nullptr, RDW_FRAME | RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_UPDATENOW);
+      // Net displacement (not out-and-back): Wine only sends updated
+      // _NET_FRAME_EXTENTS when KWin actually moves the window (user
+      // drags / external XMoveWindow both proved this; +-1px nudges
+      // coalesce to nothing). Move +24px permanently -- adopt stores
+      // the displaced rect, only size is persisted to ini.
+      {
+        const int dx = (wposX + 24 + wposCx <= sw) ? 24 : -24;
+        const int dy = (wposY + 24 + wposCy <= sh) ? 24 : -24;
+        SetWindowPos(hwnd, HWND_NOTOPMOST, wposX + dx, wposY + dy, wposCx, wposCy,
+                     SWP_FRAMECHANGED | SWP_SHOWWINDOW);
+        wposX += dx; wposY += dy;
+      }
     }
     return TRUE;
   }
