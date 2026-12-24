@@ -2355,6 +2355,11 @@ LRESULT CALLBACK HudWndProc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp) {
             SetWindowLongPtrW(hwnd, GWL_STYLE,
                               WS_OVERLAPPEDWINDOW | WS_VISIBLE | WS_CLIPCHILDREN | WS_CLIPSIBLINGS);
             SetWindowPos(hwnd, HWND_NOTOPMOST, wposX, wposY, wposCx, wposCy, SWP_FRAMECHANGED | SWP_SHOWWINDOW);
+            SetWindowPos(hwnd, HWND_NOTOPMOST, wposX + 1, wposY, wposCx, wposCy,
+                         SWP_NOSIZE | SWP_NOZORDER | SWP_SHOWWINDOW);
+            Sleep(50);
+            SetWindowPos(hwnd, HWND_NOTOPMOST, wposX, wposY, wposCx, wposCy,
+                         SWP_NOSIZE | SWP_NOZORDER | SWP_SHOWWINDOW);
           }
         }
       } else {
@@ -2481,6 +2486,7 @@ LRESULT CALLBACK HudWndProc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp) {
       // A 1px nudge out and back forces the frame redraw.
       SetWindowPos(hwnd, HWND_NOTOPMOST, wposX + 1, wposY, wposCx, wposCy,
                    SWP_NOSIZE | SWP_NOZORDER | SWP_SHOWWINDOW);
+      Sleep(50); // separate X11 configure batch so Wine actually sends the move
       SetWindowPos(hwnd, HWND_NOTOPMOST, wposX, wposY, wposCx, wposCy,
                    SWP_NOSIZE | SWP_NOZORDER | SWP_SHOWWINDOW);
     }
