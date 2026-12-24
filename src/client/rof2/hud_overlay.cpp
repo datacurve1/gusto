@@ -2475,6 +2475,15 @@ LRESULT CALLBACK HudWndProc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp) {
       SetWindowLongPtrW(hwnd, GWL_STYLE,
                         WS_OVERLAPPEDWINDOW | WS_VISIBLE | WS_CLIPCHILDREN | WS_CLIPSIBLINGS);
     }
+    if (toWindowed) {
+      // Wine/KWin do not redraw frame extents after a style change
+      // until the window moves (border appears only on drag, 2026-12-24).
+      // A 1px nudge out and back forces the frame redraw.
+      SetWindowPos(hwnd, HWND_NOTOPMOST, wposX + 1, wposY, wposCx, wposCy,
+                   SWP_NOSIZE | SWP_NOZORDER | SWP_SHOWWINDOW);
+      SetWindowPos(hwnd, HWND_NOTOPMOST, wposX, wposY, wposCx, wposCy,
+                   SWP_NOSIZE | SWP_NOZORDER | SWP_SHOWWINDOW);
+    }
     return TRUE;
   }
   bool consumed = false, arrowCursor = false;
