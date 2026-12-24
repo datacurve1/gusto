@@ -11582,8 +11582,13 @@ void DrawHudOverlay(IDirect3DDevice8 *device, void *render) {
     static bool cursorClipped = false;
     static RECT cursorClipRect{};
     RECT wantRect{};
-    const bool wantClip = g_desiredWindowed == 1 && window &&
-                          GetForegroundWindow() == window && GetWindowRect(window, &wantRect);
+    // Root ancestor (top-level EQ window), not the device focus child:
+    // clipping to the child inset the lock ~frame-width inside the
+    // visible window ("smaller square", 2026-12-24).
+    HWND rootWin = window ? GetAncestor(window, GA_ROOT) : nullptr;
+    if (!rootWin) rootWin = window;
+    const bool wantClip = g_desiredWindowed == 1 && rootWin &&
+                          GetForegroundWindow() == rootWin && GetWindowRect(rootWin, &wantRect);
     if (wantClip) {
       if (!cursorClipped || wantRect.left != cursorClipRect.left || wantRect.top != cursorClipRect.top ||
           wantRect.right != cursorClipRect.right || wantRect.bottom != cursorClipRect.bottom) {
