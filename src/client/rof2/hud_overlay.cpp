@@ -3412,13 +3412,13 @@ void CaptureBuffs(void* charInfo){
   }
   if(!localBuffs.empty())(void)SpellNames();
 }
-struct LevelUpFx { std::uint32_t targetId = 0; std::uintptr_t identity = 0; std::uint64_t born = 0; };
+struct LevelUpFx { std::uint32_t targetId = 0; std::uintptr_t identity = 0; std::uint64_t born = 0; bool down = false; };
 std::vector<LevelUpFx> levelUpFx;
-void QueueLevelUpFx(const HudSpawn& e, std::uint64_t now) {
+void QueueLevelUpFx(const HudSpawn& e, std::uint64_t now, bool down = false) {
   if (!cfg.levelUpText) return;
   std::erase_if(levelUpFx, [&](const LevelUpFx& f) { return f.targetId == e.id; });
   if (levelUpFx.size() >= 16) levelUpFx.erase(levelUpFx.begin());
-  levelUpFx.push_back({e.id, reinterpret_cast<std::uintptr_t>(e.object), now});
+  levelUpFx.push_back({e.id, reinterpret_cast<std::uintptr_t>(e.object), now, down});
 }
 void RefreshHudSpawns(ULONGLONG now) {
   if (spawnTick && now-spawnTick<ULONGLONG(Tuning().spawnRefreshMs)) return;
@@ -3547,10 +3547,10 @@ void RefreshHudSpawns(ULONGLONG now) {
         e.prevSampledAt=pit->second.sampledAt;
         e.hasPrev=true;
       }
-      if (cfg.levelUpText && e.type == 0) { // any player's level increase since last snapshot
+      if (cfg.levelUpText && e.type == 0) { // any player's level change since last snapshot (up gold / down blue)
         const auto pit2 = prevById.find(e.id);
-        if (pit2 != prevById.end() && pit2->second.sampledAt && pit2->second.level > 0 && e.level > pit2->second.level)
-          QueueLevelUpFx(e, now);
+        if (pit2 != prevById.end() && pit2->second.sampledAt && pit2->second.level > 0 && e.level != pit2->second.level)
+          QueueLevelUpFx(e, now, e.level < pit2->second.level);
       }
       hudSpawns.push_back(e);
     }
@@ -4450,7 +4450,7 @@ void DrawMenu(const D3DVIEWPORT8 &view) {
     adjust("Tell sound: "+cfg.tellSoundName,171,172);
     row("Invite sound",cfg.inviteSound,175);
     adjust("Invite sound: "+cfg.inviteSoundName,173,174);
-    row("LEVEL UP! 3D text (swaps Ding!)",cfg.levelUpText,870);
+    row("LEVEL UP!/DOWN! 3D text (swaps Ding!)",cfg.levelUpText,870);
   } else if (menuPage==2) {
     row("Health bars",cfg.hpBars,44); row("Mana bars",cfg.manaBars,45);
     row("Stamina / endurance bars",cfg.staminaBars,46);
@@ -8971,7 +8971,7 @@ void DrawAdvChatWindow(const D3DVIEWPORT8& view); // fwd for world-pass chat lay
 void DrawLevelUpTexts(IDirect3DDevice8* device, const D3DMATRIX& vp, hud::Point camera, std::uint64_t now, DWORD outerSaved) {
   // LEVEL UP! gold bevelled letters (Blender mesh, levelup_art.hpp), drawn
   // like life_fx ghosts/jesters: billboarded world-space triangle soup in
-  // the world pass, depth-tested, slowly rising and fading over ~3.5s.
+  // the world pass, depth-tested, slowly rising (LEVEL DOWN! blue, sinking) and fading over ~3.5s.
   if (!cfg.levelUpText || !device) return;
   std::erase_if(levelUpFx, [&](const LevelUpFx& f) { return now >= f.born && now - f.born >= 3500; });
   if (levelUpFx.empty()) return;
@@ -8998,7 +8998,7 @@ void DrawLevelUpTexts(IDirect3DDevice8* device, const D3DMATRIX& vp, hud::Point 
   device->SetRenderState(D3DRS_VERTEXBLEND, D3DVBF_DISABLE); device->SetRenderState(D3DRS_INDEXEDVERTEXBLENDENABLE, FALSE);
   device->SetRenderState(D3DRS_FILLMODE, D3DFILL_SOLID); device->SetRenderState(D3DRS_ZBIAS, 0);
   std::vector<levelup_art::Vertex> vertices;
-  vertices.reserve(levelup_art::Letters.size());
+  vertices.reserve(std::max(levelup_art::Letters.size(), levelup_art::LettersDown.size()));
   for (const auto& fx : levelUpFx) {
     const HudSpawn* spawn = nullptr;
     for (const auto& e : hudSpawns) if (e.id == fx.targetId && reinterpret_cast<std::uintptr_t>(e.object) == fx.identity) { spawn = &e; break; }
@@ -9015,11 +9015,14 @@ void DrawLevelUpTexts(IDirect3DDevice8* device, const D3DMATRIX& vp, hud::Point 
     float length = std::hypot(dx, dy);
     if (!std::isfinite(length) || length < .01f) { dx = 0; dy = -1; length = 1; }
     const float frontX = dx / length, frontY = dy / length, rightX = -frontY, rightY = frontX;
-    const float rise = 2.2f * (float(age) / 3500.f);
+    const float rise = (fx.down ? -1.8f : 2.2f) * (float(age) / 3500.f); // up rises, down sinks
     const float base = spawn->position.z + spawn->height + 1.2f + rise;
     const std::uint32_t alphaBits = std::uint32_t(opacity * 255.f) << 24;
+    const levelup_art::Vertex* letters = fx.down ? levelup_art::LettersDown.data() : levelup_art::Letters.data();
+    const std::size_t letterCount = fx.down ? levelup_art::LettersDown.size() : levelup_art::Letters.size();
     vertices.clear();
-    for (const auto& v : levelup_art::Letters) {
+    for (std::size_t li = 0; li < letterCount; ++li) {
+      const auto& v = letters[li];
       const float x = v.x * scale, y = v.y * scale;
       vertices.push_back({spawn->position.x + rightX * x - frontX * y,
                           spawn->position.y + rightY * x - frontY * y,
@@ -12385,7 +12388,9 @@ void HudChatText(const char* text, int chatColor) {
   if(cfg.tellSound&&tellLike)PlayTellSound();
   if(cfg.inviteSound&&isInvite)PlayInviteSound();
   if (cfg.levelUpText && line.find("You have gained a level!") != std::string_view::npos) {
-    for (const auto& e : hudSpawns) if (e.id == localId) { QueueLevelUpFx(e, GetTickCount64()); break; }
+    for (const auto& e : hudSpawns) if (e.id == localId) { QueueLevelUpFx(e, GetTickCount64(), false); break; }
+  } else if (cfg.levelUpText && line.find("You LOST a level!") != std::string_view::npos) {
+    for (const auto& e : hudSpawns) if (e.id == localId) { QueueLevelUpFx(e, GetTickCount64(), true); break; }
   }
   if(cfg.chatBubblesPlayers||cfg.chatBubblesNpcs){
     std::string saySpeaker, sayMessage;
