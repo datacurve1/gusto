@@ -12002,6 +12002,10 @@ void HudChatText(const char* text, int chatColor) {
   QeCaptureLine(text, chatColor); // QuarmChar-Exporter server-reply capture (raw lines)
   if (XtellRecentInvalidCmd(text)) return; // game rejects the xtell-shaped command; omit entirely
   if (CfShouldSuppressText(text, chatColor)) return; // Zeal chatfilter suppression
+  if (std::strstr(text, "cast a spell") != nullptr || std::strstr(text, "begin to cast") != nullptr) {
+    std::ofstream f((SpellGameDirectory() / L"gusto-diaglog.txt"), std::ios::app);
+    if (f) f << "CastDiag color=" << chatColor << " line=" << std::string(text).substr(0, 80) << "\n";
+  }
   std::string aiReplaced;
   if (AiTryAutoInvite(text, chatColor, aiReplaced)) {
     text = aiReplaced.c_str();
