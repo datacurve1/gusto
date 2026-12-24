@@ -385,6 +385,26 @@ bool PollMousePoint(POINT& out) {
   if (!hudPollTick || GetTickCount64() - hudPollTick >= 100) return false;
   if (hudPollX < -64 || hudPollY < -64 || hudPollX > 32766 || hudPollY > 32766) return false;
   out = {hudPollX, hudPollY};
+  // EQ accumulators live in res-global space (0x798564/68), not viewport
+  // space. They coincide at fullscreen, but windowed toggles rewrite the
+  // res globals, after which raw poll coords overshoot the backbuffer
+  // viewport and hover/click tracking breaks. Map res->viewport when
+  // they diverge; fall back to the Win32 cursor if still out of bounds.
+  if (hudViewW > 0 && hudViewH > 0) {
+    int resX = 0, resY = 0;
+    SIZE_T gotR = 0;
+    ReadProcessMemory(GetCurrentProcess(), reinterpret_cast<const void*>(0x798564), &resX, sizeof(resX), &gotR);
+    if (gotR != sizeof(resX)) resX = 0;
+    gotR = 0;
+    ReadProcessMemory(GetCurrentProcess(), reinterpret_cast<const void*>(0x798568), &resY, sizeof(resY), &gotR);
+    if (gotR != sizeof(resY)) resY = 0;
+    if (resX > 0 && resY > 0) {
+      out.x = LONG(out.x * hudViewW / float(resX));
+      out.y = LONG(out.y * hudViewH / float(resY));
+    }
+    if (out.x < -64 || out.y < -64 || out.x > LONG(hudViewW) + 64 || out.y > LONG(hudViewH) + 64)
+      return false;
+  }
   return true;
 }
 void CurrentHudMousePoint(POINT& out) {
