@@ -2298,6 +2298,11 @@ LRESULT CALLBACK HudWndProc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp) {
     const LONG_PTR style = GetWindowLongPtrW(hwnd, GWL_STYLE);
     const bool fullscreen = (style & WS_CAPTION) == 0;
     const int sw = GetSystemMetrics(SM_CXSCREEN), sh = GetSystemMetrics(SM_CYSCREEN);
+    // Sync EQW's enable byte first (its WM_USER handler, synchronous
+    // via SendMessage): EQW enforces that byte on WINDOWPOSCHANGING
+    // and only handles WM_SIZE device resets in windowed state, so
+    // without this the resize snaps back / never scales natively.
+    SendMessageW(hwnd, WM_USER, fullscreen ? 0 : 1, 0);
     if (!fullscreen) {
       wposX = 0; wposY = 0; wposCx = sw; wposCy = sh;
       wposArm = true; // before the calls below: they synchronously enter WINDOWPOSCHANGING
