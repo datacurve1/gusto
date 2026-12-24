@@ -9206,7 +9206,7 @@ void DrawSpellCritImpacts(IDirect3DDevice8* device, const D3DMATRIX& vp, hud::Po
   // in from the caster's side, then bursts into a semi-spherical explosion
   // dome + debris chunks at the victim. Billboarded world pass like life fx.
   if (!cfg.critImpact || !device) return;
-  std::erase_if(spellCritFx, [&](const SpellCritFx& f) { return now >= f.born && now - f.born >= 950; });
+  std::erase_if(spellCritFx, [&](const SpellCritFx& f) { return now >= f.born && now - f.born >= 1250; });
   if (spellCritFx.empty()) return;
   for (const auto& row : vp.m) for (float f : row) if (!std::isfinite(f)) return;
   DWORD saved = outerSaved;
@@ -9241,7 +9241,7 @@ void DrawSpellCritImpacts(IDirect3DDevice8* device, const D3DMATRIX& vp, hud::Po
     if (!ReadActorFields(spawn->object, actorFields)) continue;
     const hud::Point& anchor = actorFields.position; // raw actor space (matches vp/camera)
     const std::uint64_t age = now >= fx.born ? now - fx.born : 0;
-    if (age >= 950) continue;
+    if (age >= 1250) continue;
     float dx = camera.x - anchor.x, dy = camera.y - anchor.y;
     float length = std::hypot(dx, dy);
     if (!std::isfinite(length) || length < .01f) { dx = 0; dy = -1; length = 1; }
@@ -9250,12 +9250,12 @@ void DrawSpellCritImpacts(IDirect3DDevice8* device, const D3DMATRIX& vp, hud::Po
     float vx = px - fx.srcPos.x, vy = py - fx.srcPos.y;
     const float vlen = std::hypot(vx, vy);
     if (!std::isfinite(vlen) || vlen < .01f) { vx = -frontX; vy = -frontY; } else { vx /= vlen; vy /= vlen; }
-    if (age < 180) {
-      const float u = float(age) / 180.f;
+    if (age < 450) {
+      const float u = float(age) / 450.f;
       const float ue = u * u;
-      const float sx = px - vx * 3.4f, sy = py - vy * 3.4f, sz = pz + 3.4f;
+      const float sx = px - vx * 4.5f, sy = py - vy * 4.5f, sz = pz + 1.8f; // shallow diagonal approach from the caster side
       const float ax = sx + (px - sx) * ue, ay = sy + (py - sy) * ue, az = sz + (pz - sz) * ue;
-      const float spin = float(age) * 0.02f, cs = std::cos(spin), sn = std::sin(spin);
+      const float spin = float(age) * 0.012f, cs = std::cos(spin), sn = std::sin(spin);
       const float S = 0.95f;
       for (const auto& v : spellcrit_art::Asteroid) {
         const float lx = v.x * S, ly = v.y * S, lz = v.z * S;
@@ -9263,15 +9263,16 @@ void DrawSpellCritImpacts(IDirect3DDevice8* device, const D3DMATRIX& vp, hud::Po
         verts.push_back({ax + rightX * lx - frontX * ry, ay + rightY * lx - frontY * ry, az + rz, v.color});
       }
     }
-    const std::int64_t lt = std::int64_t(age) - 180;
-    if (lt >= 0 && lt < 770) {
-      const float eu = float(lt) / 770.f;
+    const std::int64_t lt = std::int64_t(age) - 450;
+    if (lt >= 0 && lt < 800) {
+      const float eu = float(lt) / 800.f;
       const float fade = (1.f - eu) * (1.f - eu);
       const float domeScale = (0.6f + 2.1f * std::min(1.f, float(lt) / 300.f)) * (1.f - 0.25f * eu);
-      const float dcz = anchor.z + spawn->height * 0.38f; // dome centered mid-body so it covers the target
+      const float dcz = anchor.z; // dome rises from the ground at the victim's feet
+      const float domeH = (1.5f + 8.5f * std::min(1.f, float(lt) / 350.f)) * (1.f - 0.2f * eu); // grows to ~10 units high
       const std::uint32_t domeAlpha = std::uint32_t(fade * 255.f) << 24;
       for (const auto& v : spellcrit_art::Dome) {
-        const float lx = v.x * domeScale, ly = v.y * domeScale, lz = v.z * domeScale * 0.75f;
+        const float lx = v.x * domeScale, ly = v.y * domeScale, lz = v.z * domeH;
         verts.push_back({px + rightX * lx - frontX * ly, py + rightY * lx - frontY * ly, dcz + lz, domeAlpha | (v.color & 0xffffffu)});
       }
       std::uint32_t rng = fx.seed ? fx.seed : 1u;
