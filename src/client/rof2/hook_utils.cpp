@@ -77,52 +77,6 @@ namespace gusto::client::rof2
                    length <= regionEnd - start;
         }
 
-        bool SnapshotContainsOnlyKnownThreads(
-            DWORD processId,
-            const std::vector<ThreadHandle>& threads)
-        {
-            HANDLE snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
-
-            if (snapshot == INVALID_HANDLE_VALUE)
-                return false;
-
-            THREADENTRY32 entry{};
-            entry.dwSize = sizeof(entry);
-
-            bool valid = true;
-
-            if (Thread32First(snapshot, &entry))
-            {
-                do
-                {
-                    if (entry.th32OwnerProcessID != processId ||
-                        entry.th32ThreadID == GetCurrentThreadId())
-                        continue;
-
-                    const bool known = std::any_of(
-                        threads.begin(), threads.end(),
-                        [&](const ThreadHandle& thread)
-                        {
-                            return thread.id == entry.th32ThreadID;
-                        });
-
-                    if (!known)
-                    {
-                        valid = false;
-                        break;
-                    }
-                }
-                while (Thread32Next(snapshot, &entry));
-            }
-            else
-            {
-                valid = false;
-            }
-
-            CloseHandle(snapshot);
-            return valid;
-        }
-
         void ResumeThreads(std::vector<ThreadHandle>& threads)
         {
             for (auto it = threads.rbegin(); it != threads.rend(); ++it)
@@ -144,6 +98,7 @@ namespace gusto::client::rof2
         {
             const DWORD processId = GetCurrentProcessId();
             const DWORD currentThread = GetCurrentThreadId();
+            threads.reserve(64);
 
             HANDLE snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
 
@@ -193,8 +148,12 @@ namespace gusto::client::rof2
                 thread.suspended = true;
             }
 
-            if (!SnapshotContainsOnlyKnownThreads(processId, threads))
-                return false;
+            // No second Toolhelp snapshot here: CreateToolhelp32Snapshot
+            // allocates from the process heap, and with all threads now
+            // suspended (main may hold the heap lock mid-malloc during
+            // display init) that deadlocks the installer against the
+            // suspended main thread -- the recurring login black screens
+            // (2026-12-24). The EIP check below is the guard that matters.
 
             for (const auto& thread : threads)
             {
