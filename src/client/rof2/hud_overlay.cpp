@@ -2256,21 +2256,55 @@ LRESULT CALLBACK HudWndProc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp) {
   // state block and ring textures on WINDOWPOSCHANGING/Alt+Enter). On this
   // DXVK wrapper those releases during the mode change crash the client;
   // held MANAGED resources survive Reset fine.
-  // Alt+Enter rect enforcement: while armed (set by the SYSKEYDOWN
-  // branch below), forward WM_WINDOWPOSCHANGING down the chain first
-  // (EQW/EQ rewrite the rect to fullscreen there), then overwrite the
-  // shared WINDOWPOS fields -- the system applies the struct as left
-  // by the outermost proc, so ours wins. Disarmed on WINDOWPOSCHANGED.
-  static bool wposArm = false;
+  // Desired-mode rect enforcement (Alt+Enter branch below): while
+  // windowed is desired, forward WM_WINDOWPOSCHANGING down the chain
+  // first (EQW/EQ rewrite fullscreen rects there -- including delayed
+  // reassertion after device resets), then overwrite the shared
+  // WINDOWPOS fields if they forced the fullscreen rect: the system
+  // applies the struct as left by the outermost proc, so ours wins.
+  // User drags to other rects pass through and are adopted as the new
+  // desired rect on WINDOWPOSCHANGED. Popup style sneaking back is
+  // re-asserted to overlapped there (throttled, capped).
+  static int desiredWindowed = -1; // -1 unknown, 0 fullscreen, 1 windowed
   static int wposX = 0, wposY = 0, wposCx = 0, wposCy = 0;
-  if (message == WM_WINDOWPOSCHANGING && wposArm) {
+  static ULONGLONG lastReassertTick = 0;
+  static int reassertCount = 0;
+  if (message == WM_WINDOWPOSCHANGING && desiredWindowed == 1) {
     const LRESULT r = previousWndProc
         ? CallWindowProcW(previousWndProc, hwnd, message, wp, lp)
         : DefWindowProcW(hwnd, message, wp, lp);
     WINDOWPOS* wpos = reinterpret_cast<WINDOWPOS*>(lp);
-    if (wpos) {
+    const int swH = GetSystemMetrics(SM_CXSCREEN), shH = GetSystemMetrics(SM_CYSCREEN);
+    if (wpos && wpos->x == 0 && wpos->y == 0 && wpos->cx == swH && wpos->cy == shH &&
+        !(wpos->flags & SWP_NOMOVE) && !(wpos->flags & SWP_NOSIZE)) {
       wpos->x = wposX; wpos->y = wposY; wpos->cx = wposCx; wpos->cy = wposCy;
       wpos->flags &= ~(SWP_NOSIZE | SWP_NOMOVE);
+    }
+    return r;
+  }
+  if (message == WM_WINDOWPOSCHANGED && desiredWindowed == 1) {
+    const LRESULT r = previousWndProc
+        ? CallWindowProcW(previousWndProc, hwnd, message, wp, lp)
+        : DefWindowProcW(hwnd, message, wp, lp);
+    const LONG_PTR styleNow = GetWindowLongPtrW(hwnd, GWL_STYLE);
+    RECT wr{};
+    if (GetWindowRect(hwnd, &wr)) {
+      const int swH = GetSystemMetrics(SM_CXSCREEN), shH = GetSystemMetrics(SM_CYSCREEN);
+      const bool fsRect = wr.left == 0 && wr.top == 0 && (wr.right - wr.left) == swH &&
+                          (wr.bottom - wr.top) == shH;
+      if ((styleNow & WS_CAPTION) == 0 || fsRect) {
+        const ULONGLONG nowTick = GetTickCount64();
+        if (nowTick - lastReassertTick >= 250 && reassertCount < 60) {
+          lastReassertTick = nowTick; ++reassertCount;
+          SetWindowLongPtrW(hwnd, GWL_EXSTYLE, GetWindowLongPtrW(hwnd, GWL_EXSTYLE) | WS_EX_APPWINDOW);
+          SetWindowLongPtrW(hwnd, GWL_STYLE,
+                            WS_OVERLAPPEDWINDOW | WS_VISIBLE | WS_CLIPCHILDREN | WS_CLIPSIBLINGS);
+          SetWindowPos(hwnd, HWND_NOTOPMOST, wposX, wposY, wposCx, wposCy, SWP_FRAMECHANGED | SWP_SHOWWINDOW);
+        }
+      } else {
+        wposX = wr.left; wposY = wr.top; wposCx = wr.right - wr.left; wposCy = wr.bottom - wr.top;
+        reassertCount = 0;
+      }
     }
     return r;
   }
@@ -2291,7 +2325,7 @@ LRESULT CALLBACK HudWndProc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp) {
   // records its byte while management is disabled.)
   // Bit 30 of lParam = previous key state: ignore autorepeat downs
   // (holding Alt+Enter strobed the toggle at repeat rate, 2026-12-24).
-  if ((message == WM_SYSKEYDOWN ||
+  if (InGame() && (message == WM_SYSKEYDOWN ||
        (message == WM_KEYDOWN && (GetAsyncKeyState(VK_MENU) & 0x8000))) && wp == VK_RETURN &&
       !(lp & (1u << 30))) {
     // EQW/EQ rewrite the rect to fullscreen during WM_WINDOWPOSCHANGING,
@@ -2305,10 +2339,11 @@ LRESULT CALLBACK HudWndProc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp) {
     // via SendMessage): EQW enforces that byte on WINDOWPOSCHANGING
     // and only handles WM_SIZE device resets in windowed state, so
     // without this the resize snaps back / never scales natively.
+    desiredWindowed = fullscreen ? 1 : 0;
+    reassertCount = 0;
     SendMessageW(hwnd, WM_USER, fullscreen ? 0 : 1, 0);
     if (!fullscreen) {
       wposX = 0; wposY = 0; wposCx = sw; wposCy = sh;
-      wposArm = true; // before the calls below: they synchronously enter WINDOWPOSCHANGING
       SetWindowLongPtrW(hwnd, GWL_EXSTYLE, GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & ~WS_EX_APPWINDOW);
       SetWindowLongPtrW(hwnd, GWL_STYLE, WS_POPUP | WS_VISIBLE | WS_CLIPCHILDREN | WS_CLIPSIBLINGS);
       SetWindowPos(hwnd, HWND_TOPMOST, wposX, wposY, wposCx, wposCy, SWP_FRAMECHANGED | SWP_SHOWWINDOW);
@@ -2326,13 +2361,11 @@ LRESULT CALLBACK HudWndProc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp) {
         winH = std::clamp(winH, 480, std::max(480, sh));
       }
       wposX = (sw - winW) / 2; wposY = (sh - winH) / 2; wposCx = winW; wposCy = winH;
-      wposArm = true;
       SetWindowLongPtrW(hwnd, GWL_EXSTYLE, GetWindowLongPtrW(hwnd, GWL_EXSTYLE) | WS_EX_APPWINDOW);
       SetWindowLongPtrW(hwnd, GWL_STYLE,
                         WS_OVERLAPPEDWINDOW | WS_VISIBLE | WS_CLIPCHILDREN | WS_CLIPSIBLINGS);
       SetWindowPos(hwnd, HWND_NOTOPMOST, wposX, wposY, wposCx, wposCy, SWP_FRAMECHANGED | SWP_SHOWWINDOW);
     }
-    wposArm = false; // both synchronous WINDOWPOSCHANGINGs are done
     return TRUE;
   }
   bool consumed = false, arrowCursor = false;
