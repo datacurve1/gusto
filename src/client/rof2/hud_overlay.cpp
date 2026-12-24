@@ -3351,6 +3351,7 @@ bool MatchSpellZapMessage(std::string_view text, std::string &subject, bool detr
     while (!subj.empty() && subj.front() == ' ') subj.erase(subj.begin());
     while (!subj.empty() && subj.back() == ' ') subj.pop_back();
     if (subj.empty()) continue;
+    if (hud::LowerAscii(subj).rfind("your ", 0) == 0) { subject = "You"; return true; }
     subject = subj;
     return true;
   }
@@ -12232,9 +12233,21 @@ void HudChatText(const char* text, int chatColor) {
       for (const auto& e : hudSpawns) if (e.id == localId) { localSelf = &e; break; }
       const HudSpawn* detTarget = nullptr;
       auto detBubbleKey = [](std::string_view n) {
+        // Client stripName semantics: Entity names carry numeric suffixes
+        // ("a_diaku_death_knight001") and apostrophe suffixes; drop digits,
+        // stop at an apostrophe, underscores become spaces.
         std::string k = hud::LowerAscii(MercBaseName(n));
-        for (char& c : k) if (c == '_') c = ' ';
-        return k;
+        std::string out;
+        for (char c : k) {
+          if (static_cast<unsigned char>(c) == 39) break; // apostrophe
+          if (c == '_') c = ' ';
+          if (c >= '0' && c <= '9') continue;
+          out += c;
+        }
+        while (!out.empty() && out.back() == ' ') out.pop_back();
+        std::size_t b = 0;
+        while (b < out.size() && out[b] == ' ') ++b;
+        return out.substr(b);
       };
       if (localSelf && hud::LowerAscii(detSubject) == "you") {
         detTarget = localSelf;
@@ -12256,9 +12269,7 @@ void HudChatText(const char* text, int chatColor) {
           // for caster-form hits, where the line starts with the caster).
           std::size_t bestLen = 0;
           for (const auto& e : hudSpawns) {
-            std::string chatName = MercBaseName(e.name);
-            for (char& c : chatName) if (c == '_') c = ' ';
-            const std::string low = hud::LowerAscii(chatName);
+            const std::string low = detBubbleKey(e.name);
             if (low.size() >= dlow.size() || dlow.compare(0, low.size(), low) != 0) continue;
             if (dlow[low.size()] != ' ') continue;
             if (low.size() <= bestLen) continue;
@@ -12268,6 +12279,7 @@ void HudChatText(const char* text, int chatColor) {
           }
         }
       }
+
       if (detTarget && localSelf) {
         const bool typeOk = detTarget->type == 0 ? cfg.chatBubblesPlayers : cfg.chatBubblesNpcs;
         const float dd2 = hud::DistanceSq(detTarget->position, localSelf->position);
