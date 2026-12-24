@@ -2311,7 +2311,11 @@ LRESULT CALLBACK HudWndProc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp) {
         g_chatRaised = false;
       occludedClick = !g_chatRaised && inChat && inOcc;
     }
-    if (message == WM_SETCURSOR && LOWORD(lp)==HTCLIENT && OwnedPoint(x,y) && !ExpandedMapSuppressesCursor()) {
+    // Consume WM_SETCURSOR over the whole screen while the settings menu
+    // or expanded map is open, matching the overlay osCursor condition:
+    // unconsumed, the game's handler blanks the cursor on every move
+    // event outside the menu rect (arrow vanishes there, 2026-12-24).
+    if (message == WM_SETCURSOR && LOWORD(lp)==HTCLIENT && (menu || fullMap || OwnedPoint(x,y)) && !ExpandedMapSuppressesCursor()) {
       arrowCursor=true;
       consumed=true;
     } else if (message == WM_MOUSEWHEEL) {
