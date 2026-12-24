@@ -1805,6 +1805,15 @@ bool HudPointInOccluders(float x, float y) {
     if (x >= o.l && x <= o.r && y >= o.t && y <= o.b) return true;
   return false;
 }
+// True when rect (screen space) overlaps any visible native UI window.
+// World-pass bars write depth, so native UI sprites would otherwise
+// depth-test behind them and bars would visually sit on top of windows;
+ // culling the bar where a native window covers it keeps bars behind UI.
+bool HudRectBlockedByNativeUI(const std::vector<HudOccRect>& occ, float l, float t, float r, float b) {
+  for (const auto& o : occ)
+    if (l < o.r && r > o.l && t < o.b && b > o.t) return true;
+  return false;
+}
 bool OwnedPoint(float x, float y) {
   if (MapHit(x, y))
     return true;
@@ -3608,6 +3617,7 @@ void DrawOverheadBars(void *render,const D3DVIEWPORT8& view,const PlayerSnapshot
         return kept++>=tuning.maxBarStacks;});
     }
   }
+  const std::vector<HudOccRect> occRects = HudNativeOccluderRects(); // native UI windows: HP bars never paint over them
   // Draw depth-tested bars (NPC/pet) first, then player bars:
   // Canvas::Depth flushes the vertex buffer on every switch, and raw
   // spawn order interleaves the two constantly in a crowd.
@@ -3651,6 +3661,10 @@ void DrawOverheadBars(void *render,const D3DVIEWPORT8& view,const PlayerSnapshot
       }
     }
     y-=lift*s;
+    {
+      const float halfW = (std::max({cfg.barWidths[hpResource], cfg.barWidths[1], cfg.barWidths[2]}) * s) / 2 + 3 * s;
+      if (HudRectBlockedByNativeUI(occRects, x - halfW, y, x + halfW, y + stack * s)) return; // behind a native UI window
+    }
     auto bar=[&](int resource,bool enabled,int value,int maximum,std::uint32_t color) {
       const float w=cfg.barWidths[resource]*s,h=cfg.barHeights[resource]*s;
       const float ratio=hud::ResourceRatio(value,maximum);
@@ -4521,6 +4535,7 @@ void DrawAssistBar(void *render,const D3DVIEWPORT8& view,const PlayerSnapshot& p
   const float s=cfg.scale,w=210*s,h=34*s;
   const float x=cfg.assistX>=0?cfg.assistX:view.Width/2-w/2;
   const float y=cfg.assistY>=0?cfg.assistY:64*s;
+  if (HudRectBlockedByNativeUI(HudNativeOccluderRects(), x-2*s, y-2*s, x+w+2*s, y+h+2*s)) return; // never over native UI windows
   // Zeal CallbackRender: ToT:/HitBy: label, white within anim range else light red.
   const float dx=spawn->position.x-player.x,dy=spawn->position.y-player.y;
   const std::uint32_t color=std::hypot(dx,dy)<=135?0xffffffffu:0xffff8080u;
@@ -4553,6 +4568,7 @@ std::string RaidDisplayName(std::string_view name){
 void DrawRaidBars(const D3DVIEWPORT8& view){
   if(!cfg.raidBars)return;
   const float s=cfg.scale;
+  const std::vector<HudOccRect> occRects = HudNativeOccluderRects(); // native UI windows: HP bar rows never paint over them
   {
     const float gx=cfg.raidBarX-2*s, gy=std::max(0.f,cfg.raidBarY-16*s);
     canvas.Rect(gx,gy,18*s,14*s,0x99000000);
@@ -4616,6 +4632,7 @@ void DrawRaidBars(const D3DVIEWPORT8& view){
       ratio=r>=0?r:0;
       color=ratio>=.5f?0xff35d85b:ratio>=.25f?0xffffd45e:0xffff5555;
     }
+    if (HudRectBlockedByNativeUI(occRects, x-2*s, y-1*s, x+colW-2*s, y+rowH-1*s)) { advance(); continue; } // behind a native UI window
     canvas.Rect(x-2*s,y-1*s,colW-4*s,rowH-2*s,0x99000000);
     std::uint32_t nameColor=m.self?Accent:TextColor;
     if(m.afk&&npOpts.playerStatusColors&&pal.status[2])nameColor=pal.status[2];
