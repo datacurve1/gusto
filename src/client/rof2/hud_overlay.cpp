@@ -15269,10 +15269,33 @@ void GvHandleItemPickup(int fromSlot) {
     Read(bag, std::size_t(0xe4 + bagSlot * 4), g_giveWaitItem);
   }
 }
+bool CdOriginalCallable(const void* p, const char* what) {
+  // Rare-path detour originals: a trampoline page that lost its execute
+  // mapping faulted the whole process at first instruction fetch
+  // (2026-12-24 MoveMoney crash, fault at trampoline base 0x02161000).
+  // Validate before calling through; log and skip degradation instead.
+  bool ok = false;
+  if (p) {
+    MEMORY_BASIC_INFORMATION mbi{};
+    if (VirtualQuery(p, &mbi, sizeof(mbi)) && mbi.State == MEM_COMMIT &&
+        (mbi.Protect & (PAGE_EXECUTE | PAGE_EXECUTE_READ | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY)))
+      ok = true;
+    else {
+      std::ofstream f((SpellGameDirectory() / L"gusto-diaglog.txt"), std::ios::app);
+      if (f) f << "CdOriginalCallable FAIL " << what << " p=" << p << " state=" << mbi.State
+               << " protect=0x" << std::hex << mbi.Protect << std::dec << "\n";
+    }
+  } else {
+    std::ofstream f((SpellGameDirectory() / L"gusto-diaglog.txt"), std::ios::app);
+    if (f) f << "CdOriginalCallable NULL " << what << "\n";
+  }
+  return ok;
+}
 void __fastcall GvQtyPickupItemHook(void* qtyWnd, int unused) {
   void* ci = SsCharInfo();
   const bool emptyCursor = ci && !BdCursorItem(ci);
-  if (originalQtyPickupItem) originalQtyPickupItem(qtyWnd, unused);
+  if (CdOriginalCallable(reinterpret_cast<const void*>(originalQtyPickupItem), "QtyPickup"))
+    originalQtyPickupItem(qtyWnd, unused);
   if (ci && emptyCursor && BdCursorItem(ci)) GvHandleItemInCursor();
 }
 void __fastcall GvMoveItemHook(void* mgr, int unused, int fromSlot, int toSlot, int printError, int unknown) {
@@ -15287,7 +15310,9 @@ void __fastcall GvMoveItemHook(void* mgr, int unused, int fromSlot, int toSlot, 
 }
 int __fastcall GvMoveMoneyHook(void* game, int unused, int src, int dest, int srcType, int dstType, int amount,
                                char doCheck) {
-  const int result = originalMoveMoney ? originalMoveMoney(game, unused, src, dest, srcType, dstType, amount, doCheck) : 0;
+  const int result = CdOriginalCallable(reinterpret_cast<const void*>(originalMoveMoney), "MoveMoney")
+                         ? originalMoveMoney(game, unused, src, dest, srcType, dstType, amount, doCheck)
+                         : 0;
   if (result && src == 0 && dest == 3 && amount != 0 && GvLogTrade()) {
     if (srcType >= 0 && srcType <= 3) {
       const char* what = srcType == 0 ? "pp" : srcType == 1 ? "gp" : srcType == 2 ? "sp" : "cp";
@@ -17037,7 +17062,8 @@ void __fastcall OfGameCampHook(void* gameObj, int unused) {
     { Guard guard; pfOnCamp = cfg.popFlagsOnCamp; }
     if (InGame() && !noSlash() && pfOnCamp) OfExportPopflags("", false);
   }
-  if (originalGameCamp) originalGameCamp(gameObj, unused);
+  if (CdOriginalCallable(reinterpret_cast<const void*>(originalGameCamp), "GameCamp"))
+    originalGameCamp(gameObj, unused);
 }
 bool OfHandleCommand(const std::vector<std::string>& args) {
   // args = tokens after /outputfile (or /output, /out)
