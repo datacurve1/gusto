@@ -2306,22 +2306,25 @@ LRESULT CALLBACK HudWndProc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp) {
     if (!fullscreen) {
       wposX = 0; wposY = 0; wposCx = sw; wposCy = sh;
       wposArm = true; // before the calls below: they synchronously enter WINDOWPOSCHANGING
+      SetWindowLongPtrW(hwnd, GWL_EXSTYLE, GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & ~WS_EX_APPWINDOW);
       SetWindowLongPtrW(hwnd, GWL_STYLE, WS_POPUP | WS_VISIBLE | WS_CLIPCHILDREN | WS_CLIPSIBLINGS);
       SetWindowPos(hwnd, HWND_TOPMOST, wposX, wposY, wposCx, wposCy, SWP_FRAMECHANGED | SWP_SHOWWINDOW);
     } else {
-      // Windowed size from eqclient.ini [VideoMode] (fallback 800x600),
-      // clamped to the screen. Note [VideoMode] is also EQ's startup
-      // render resolution, so changing it changes both.
+      // Windowed size from eqclient.ini [Gusto] WindowedWidth/Height
+      // (fallback 800x600), clamped to the screen. Not [VideoMode]:
+      // that is EQ's fullscreen render res, which made "windowed"
+      // the same 1920x1080 (KWin kept it fullscreen: no Alt+Tab).
       int winW = 800, winH = 600;
       {
         const std::filesystem::path iniPath = SpellGameDirectory() / L"eqclient.ini";
-        winW = GetPrivateProfileIntW(L"VideoMode", L"Width", winW, iniPath.c_str());
-        winH = GetPrivateProfileIntW(L"VideoMode", L"Height", winH, iniPath.c_str());
+        winW = GetPrivateProfileIntW(L"Gusto", L"WindowedWidth", winW, iniPath.c_str());
+        winH = GetPrivateProfileIntW(L"Gusto", L"WindowedHeight", winH, iniPath.c_str());
         winW = std::clamp(winW, 640, std::max(640, sw));
         winH = std::clamp(winH, 480, std::max(480, sh));
       }
       wposX = (sw - winW) / 2; wposY = (sh - winH) / 2; wposCx = winW; wposCy = winH;
       wposArm = true;
+      SetWindowLongPtrW(hwnd, GWL_EXSTYLE, GetWindowLongPtrW(hwnd, GWL_EXSTYLE) | WS_EX_APPWINDOW);
       SetWindowLongPtrW(hwnd, GWL_STYLE,
                         WS_OVERLAPPEDWINDOW | WS_VISIBLE | WS_CLIPCHILDREN | WS_CLIPSIBLINGS);
       SetWindowPos(hwnd, HWND_NOTOPMOST, wposX, wposY, wposCx, wposCy, SWP_FRAMECHANGED | SWP_SHOWWINDOW);
