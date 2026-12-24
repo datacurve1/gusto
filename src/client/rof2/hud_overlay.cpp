@@ -2254,6 +2254,20 @@ void SaveGustoWindowedSize(int w, int h) {
   WritePrivateProfileStringW(L"Gusto", L"WindowedWidth", std::to_wstring(w).c_str(), iniPath.c_str());
   WritePrivateProfileStringW(L"Gusto", L"WindowedHeight", std::to_wstring(h).c_str(), iniPath.c_str());
 }
+// Point EQ res globals + EQW's cached expected size at a target
+// client/outer size. EQW's handler only reapplies geometry on byte
+// CHANGE, and its proc syncs the byte from rect-vs-cache mismatches;
+// with a stale 1920 cache every windowed resize flipped byte=1 and
+// snapped back to fullscreen (2026-12-24). Cache layout in eqw.dll:
+// +0x1414c = width, +0x14148 = height (from its apply function).
+void WriteEqSizeGlobals(int outerW, int outerH, int clientW, int clientH) {
+  if (const auto a = VA(0x798564, 4)) *reinterpret_cast<int*>(a) = clientW;
+  if (const auto a = VA(0x798568, 4)) *reinterpret_cast<int*>(a) = clientH;
+  if (HMODULE eqw = GetModuleHandleA("eqw.dll")) {
+    *reinterpret_cast<int*>((BYTE*)eqw + 0x1414c) = outerW;
+    *reinterpret_cast<int*>((BYTE*)eqw + 0x14148) = outerH;
+  }
+}
 LRESULT CALLBACK HudWndProc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp) {
   // EQ resets its D3D device on window resize/fullscreen toggles, and
   // native D3D9 refuses Reset while Gusto holds the atlas texture or the
@@ -2327,10 +2341,8 @@ LRESULT CALLBACK HudWndProc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp) {
           // this EQ stays in fullscreen-mode handling and the scene
           // does not scale with manual resizes (2026-12-24).
           RECT crNow{};
-          if (GetClientRect(hwnd, &crNow)) {
-            if (const auto a = VA(0x798564, 4)) *reinterpret_cast<int*>(a) = crNow.right - crNow.left;
-            if (const auto a = VA(0x798568, 4)) *reinterpret_cast<int*>(a) = crNow.bottom - crNow.top;
-          }
+          if (GetClientRect(hwnd, &crNow))
+            WriteEqSizeGlobals(wposCx, wposCy, crNow.right - crNow.left, crNow.bottom - crNow.top);
           SendMessageW(hwnd, WM_USER, 0, 0);
           SendMessageW(hwnd, 0x4645, 0x4645, 0);
         }
@@ -2406,8 +2418,7 @@ LRESULT CALLBACK HudWndProc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp) {
         if (cliW < 320) cliW = 320;
         if (cliH < 240) cliH = 240;
       }
-      if (const auto a = VA(0x798564, 4)) *reinterpret_cast<int*>(a) = cliW;
-      if (const auto a = VA(0x798568, 4)) *reinterpret_cast<int*>(a) = cliH;
+      WriteEqSizeGlobals(toWindowed ? winW : sw, toWindowed ? winH : sh, cliW, cliH);
     }
     SendMessageW(hwnd, WM_USER, toWindowed ? 0 : 1, 0);
     if (!toWindowed) {
