@@ -12002,10 +12002,6 @@ void HudChatText(const char* text, int chatColor) {
   QeCaptureLine(text, chatColor); // QuarmChar-Exporter server-reply capture (raw lines)
   if (XtellRecentInvalidCmd(text)) return; // game rejects the xtell-shaped command; omit entirely
   if (CfShouldSuppressText(text, chatColor)) return; // Zeal chatfilter suppression
-  if (std::strstr(text, "cast a spell") != nullptr || std::strstr(text, "begin to cast") != nullptr) {
-    std::ofstream f((SpellGameDirectory() / L"gusto-diaglog.txt"), std::ios::app);
-    if (f) f << "CastDiag color=" << chatColor << " line=" << std::string(text).substr(0, 80) << "\n";
-  }
   std::string aiReplaced;
   if (AiTryAutoInvite(text, chatColor, aiReplaced)) {
     text = aiReplaced.c_str();
@@ -12093,7 +12089,9 @@ void HudChatText(const char* text, int chatColor) {
         } else {
         }
       }
-    } else if (chatColor == 263 || chatColor == 314 || chatColor == 264) { // emotes + spell casts: zap bubbles never for gsay/raid/guild
+    } else if (chatColor == 263 || chatColor == 314 || chatColor == 264 ||
+               line.find("begins to cast a spell") != std::string_view::npos ||
+               line.find("begin casting") != std::string_view::npos) { // emotes + spell casts: zap bubbles never for gsay/raid/guild
       bool emoteDone = false;
       const HudSpawn* local2 = nullptr;
       for (const auto& e : hudSpawns) if (e.id == localId) { local2 = &e; break; }
@@ -12120,7 +12118,7 @@ void HudChatText(const char* text, int chatColor) {
           espD2 = hud::DistanceSq(e.position, local2->position);
           espChatName = chatName;
         }
-        if (!esp && elower.rfind("you begin to cast", 0) == 0) {
+        if (!esp && elower.rfind("you begin cast", 0) == 0) { // "You begin casting <spell>."
           esp = local2; espLen = 3; espD2 = 0.f; // own casts: "You begin to cast a spell."
         }
         if (esp && espD2 <= cfg.bubbleDistance*cfg.bubbleDistance) {
