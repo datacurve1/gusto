@@ -12089,7 +12089,7 @@ void HudChatText(const char* text, int chatColor) {
         } else {
         }
       }
-    } else if (chatColor == 263 || chatColor == 314) { // true emotes only: zap bubbles never for gsay/raid/guild
+    } else if (chatColor == 263 || chatColor == 314 || chatColor == 264) { // emotes + spell casts: zap bubbles never for gsay/raid/guild
       bool emoteDone = false;
       const HudSpawn* local2 = nullptr;
       for (const auto& e : hudSpawns) if (e.id == localId) { local2 = &e; break; }
@@ -12115,6 +12115,9 @@ void HudChatText(const char* text, int chatColor) {
           esp = &e; espLen = low.size();
           espD2 = hud::DistanceSq(e.position, local2->position);
           espChatName = chatName;
+        }
+        if (!esp && elower.rfind("you begin to cast", 0) == 0) {
+          esp = local2; espLen = 3; espD2 = 0.f; // own casts: "You begin to cast a spell."
         }
         if (esp && espD2 <= cfg.bubbleDistance*cfg.bubbleDistance) {
           std::string_view emsg = eline.substr(espLen + 1);
