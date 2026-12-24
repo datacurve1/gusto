@@ -2246,6 +2246,14 @@ void CancelHudInput(UINT message) {
   dragging = ownedLeft = ownedRight = false;
 }
 void ReleaseRingTextures();
+// Persist the windowed size to eqclient.ini [Gusto] so manual resizes
+// (adopted by the Alt+Enter desired-mode enforcement below) become
+// the next windowed toggle size. Fullscreen size stays primary-screen.
+void SaveGustoWindowedSize(int w, int h) {
+  const std::filesystem::path iniPath = SpellGameDirectory() / L"eqclient.ini";
+  WritePrivateProfileStringW(L"Gusto", L"WindowedWidth", std::to_wstring(w).c_str(), iniPath.c_str());
+  WritePrivateProfileStringW(L"Gusto", L"WindowedHeight", std::to_wstring(h).c_str(), iniPath.c_str());
+}
 LRESULT CALLBACK HudWndProc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp) {
   // EQ resets its D3D device on window resize/fullscreen toggles, and
   // native D3D9 refuses Reset while Gusto holds the atlas texture or the
@@ -2304,6 +2312,16 @@ LRESULT CALLBACK HudWndProc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp) {
       } else {
         wposX = wr.left; wposY = wr.top; wposCx = wr.right - wr.left; wposCy = wr.bottom - wr.top;
         reassertCount = 0;
+        // Persist manual resizes (debounced: drags emit many events).
+        static ULONGLONG lastWinSaveTick = 0;
+        static int lastSavedW = 0, lastSavedH = 0;
+        const ULONGLONG nowTick2 = GetTickCount64();
+        const int dw = wposCx > lastSavedW ? wposCx - lastSavedW : lastSavedW - wposCx;
+        const int dh = wposCy > lastSavedH ? wposCy - lastSavedH : lastSavedH - wposCy;
+        if ((dw >= 4 || dh >= 4) && nowTick2 - lastWinSaveTick >= 400) {
+          lastWinSaveTick = nowTick2; lastSavedW = wposCx; lastSavedH = wposCy;
+          SaveGustoWindowedSize(wposCx, wposCy);
+        }
       }
     }
     return r;
@@ -2343,6 +2361,7 @@ LRESULT CALLBACK HudWndProc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp) {
     reassertCount = 0;
     SendMessageW(hwnd, WM_USER, fullscreen ? 0 : 1, 0);
     if (!fullscreen) {
+      SaveGustoWindowedSize(wposCx, wposCy); // remember windowed size before going fullscreen
       wposX = 0; wposY = 0; wposCx = sw; wposCy = sh;
       SetWindowLongPtrW(hwnd, GWL_EXSTYLE, GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & ~WS_EX_APPWINDOW);
       SetWindowLongPtrW(hwnd, GWL_STYLE, WS_POPUP | WS_VISIBLE | WS_CLIPCHILDREN | WS_CLIPSIBLINGS);
