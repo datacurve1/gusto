@@ -12089,7 +12089,7 @@ void HudChatText(const char* text, int chatColor) {
         } else {
         }
       }
-    } else {
+    } else if (chatColor == 263 || chatColor == 314) { // true emotes only: zap bubbles never for gsay/raid/guild
       bool emoteDone = false;
       const HudSpawn* local2 = nullptr;
       for (const auto& e : hudSpawns) if (e.id == localId) { local2 = &e; break; }

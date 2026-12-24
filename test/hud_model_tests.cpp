@@ -171,6 +171,11 @@ int main() {
     Check(!ParseSayChatLine("no speech here",sp,msg),"plain line rejected");
     Check(ParseSayChatLine("You say, 'Hail, guard'",sp,msg)&&sp=="You"&&msg=="Hail, guard","own say line parses");
     Check(ParseSayChatLine("Priest of Discord says 'Ah, another'",sp,msg)&&sp=="Priest of Discord"&&msg=="Ah, another","npc say without comma parses");
+    Check(ParseSayChatLine("Bob tells your party, 'pull'",sp,msg)&&sp=="Bob"&&msg=="pull","party tells parses clean");
+    Check(ParseSayChatLine("Bob tells your raid, 'go'",sp,msg)&&sp=="Bob"&&msg=="go","raid tells parses clean");
+    Check(ParseSayChatLine("Bob says to your guild, 'hi'",sp,msg)&&sp=="Bob"&&msg=="hi","guild says parses clean");
+    Check(ParseSayChatLine("You tell your party, 'pull'",sp,msg)&&sp=="You"&&msg=="pull","own party tell parses clean");
+    Check(!ParseSayChatLine("Bob tells you, 'x'",sp,msg),"tell-to-you is not say");
     {
       const std::string body56(56,'0');
       const std::string m1 = std::string("look ") + '\x12' + body56 + "Cool Sword" + '\x12' + " please";

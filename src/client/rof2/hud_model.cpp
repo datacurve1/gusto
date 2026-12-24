@@ -424,14 +424,28 @@ bool ParseSayChatLine(std::string_view text, std::string &speaker,
   }
   auto pos = t.find(" says");
   std::size_t verbLen = 5;
+  bool tellVerb = false;
+  if (pos == std::string_view::npos) {
+    // TAKP group/raid/guild lines read "Bob tells your party, '...'"
+    // (and own "You tell your party, '...'"): treat like "says to ...".
+    pos = t.find(" tells");
+    verbLen = 6;
+    tellVerb = pos != std::string_view::npos;
+  }
   if (pos == std::string_view::npos) {
     // Own lines read "You say, '...'" (singular verb).
     pos = t.find(" say");
     verbLen = 4;
-    if (pos != std::string_view::npos) {
-      const char after = pos + verbLen < t.size() ? t[pos + verbLen] : '\0';
-      if (after != ',' && after != ':' && after != ' ' && after != '\t') return false;
-    }
+    tellVerb = false;
+  }
+  if (pos == std::string_view::npos) {
+    pos = t.find(" tell");
+    verbLen = 5;
+    tellVerb = pos != std::string_view::npos;
+  }
+  if (pos != std::string_view::npos) {
+    const char after = pos + verbLen < t.size() ? t[pos + verbLen] : '\0';
+    if (after != ',' && after != ':' && after != ' ' && after != '\t') return false;
   }
   if (pos == std::string_view::npos || pos == 0 || pos > 255) return false;
   const std::string_view raw = t.substr(0, pos);
@@ -457,6 +471,32 @@ bool ParseSayChatLine(std::string_view text, std::string &speaker,
   while (!rest.empty() && (rest.front() == ' ' || rest.front() == '\t' ||
                             rest.front() == ',' || rest.front() == ':'))
     rest.remove_prefix(1);
+  {
+    // Strip channel preambles ("to your party", "your raid", ...) so the
+    // bubble shows the message only. "tells you" lines are tells, not
+    // say bubbles: reject those for tell-verbs (2026-12-24: they were
+    // falling through to the emote/zap branch).
+    const std::string lowRest = LowerAscii(std::string(rest));
+    auto startsWord = [&](const char* w) {
+      const std::size_t n = std::string_view(w).size();
+      if (lowRest.size() < n || lowRest.compare(0, n, w) != 0) return false;
+      const char a = lowRest.size() > n ? lowRest[n] : '\0';
+      return a == ',' || a == ':' || a == ' ' || a == '\t' || a == '\0';
+    };
+    if (tellVerb && startsWord("you")) return false;
+    static const char* kPre[] = {"to your party", "to the party", "to your raid", "to the raid",
+                                 "to your guild", "to the guild", "to you", "your party", "the party",
+                                 "your raid", "the raid", "your guild", "the guild"};
+    for (const char* pre : kPre) {
+      if (startsWord(pre)) {
+        rest.remove_prefix(std::string_view(pre).size());
+        break;
+      }
+    }
+    while (!rest.empty() && (rest.front() == ' ' || rest.front() == '\t' ||
+                              rest.front() == ',' || rest.front() == ':'))
+      rest.remove_prefix(1);
+  }
   if (rest.size() >= 2 && rest.front() == '\'' && rest.back() == '\'')
     rest = rest.substr(1, rest.size() - 2);
   if (rest.empty()) return false;
