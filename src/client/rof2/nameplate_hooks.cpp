@@ -170,6 +170,14 @@ namespace gusto::client::rof2
             static void* lastTarget=nullptr;
             static ULONGLONG lastSeen=0;
             if (!self) return false;
+            // >>Name<< is for NPC attack targets only. The Quarm
+            // IsAttackingTargetNpc has no type check (the RoF2 one
+            // required kNpcType), so targeting a group member with the
+            // autoattack byte still set bracketed PCs, and player
+            // sprites are rarely re-invoked to strip it afterwards
+            // (2026-12-24: >> << stuck on group members not attacked).
+            BYTE bracketType=255; SIZE_T gotType=0;
+            if (!ReadProcessMemory(GetCurrentProcess(),static_cast<const BYTE*>(self)+kCharacterTypeOffset,&bracketType,sizeof(bracketType),&gotType) || gotType!=sizeof(bracketType) || bracketType!=kNpcType) return false;
             if (IsAttackingTargetNpc(self)) { lastTarget=self; lastSeen=GetTickCount64(); return true; }
             if (lastTarget==self && (GetTickCount64()-lastSeen<=3000)) return true;
             // Stay bracketed while combat with this target is recent: the
