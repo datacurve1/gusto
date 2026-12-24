@@ -1979,6 +1979,7 @@ void Action(int a) {
   if(a==141){menuPage=9;return;}
   if(a==142){menuPage=10;return;}
   if(a==143){menuPage=11;return;}
+  if(a==144){menuPage=12;return;}
   if (a>=100 && a<108) { menuPage=a-100; return; }
   if(a==500||a==501){colorGroup=(colorGroup+(a==500?2:1))%3;return;}
   if(a==595){SetNameplatePalettes(hud::DefaultNameplatePalettes());Save();return;}
@@ -4374,14 +4375,14 @@ void DrawMenu(const D3DVIEWPORT8 &view) {
   canvas.Text(x+menuW-24*s,y+10*s,"X",Danger,1,s);
   buttons.push_back({x+menuW-36*s,y,36*s,36*s,3});
   y+=40*s;
-  const char* pages[]={"Map","Combat","Bars","Nameplates","Camera","Tags","Death / FD","Pipes","Chat","Colors","Misc.","Misc.2"};
-  for (int i=0;i<12;++i) {
+  const char* pages[]={"Map","Combat","Bars","Nameplates","Camera","Tags","Death / FD","Pipes","Chat","Colors","Misc.","Misc.2","Misc.3"};
+  for (int i=0;i<13;++i) {
     float bx=x+10*s+(i%4)*90*s,by=y+(i/4)*29*s;
     canvas.Rect(bx,by,86*s,25*s,menuPage==i?0xff2b4059:0xff202936);
     canvas.Text(bx+6*s,by+5*s,pages[i],menuPage==i?Accent:TextColor,0,s);
-    buttons.push_back({bx,by,86*s,25*s,i==8?140:i==9?141:i==10?142:i==11?143:100+i});
+    buttons.push_back({bx,by,86*s,25*s,i==8?140:i==9?141:i==10?142:i==11?143:i==12?144:100+i});
   }
-  y+=100*s;
+  y+=129*s; // 4 tab rows (13 tabs incl. Misc.3)
   auto row=[&](const char* label,bool on,int action) {
     canvas.Rect(x+14*s,y+3*s,13*s,13*s,on?Accent:0xff2e394c);
     canvas.Text(x+36*s,y,label,TextColor,0,s);
@@ -4448,19 +4449,6 @@ void DrawMenu(const D3DVIEWPORT8 &view) {
     adjust(std::string("Chat timestamps: ")+(cfg.chatTimestamps==0?"off":cfg.chatTimestamps==1?"long":cfg.chatTimestamps==2?"short":"short+secs"),157,158);
     adjust(std::string("Abbreviated chat: ")+(cfg.abbrevChat==0?"off":cfg.abbrevChat==1?"chat only":"chat+log"),160,161);
     row("Class tags in chat",cfg.classChatColors,162);
-    row("Player chat bubbles",cfg.chatBubblesPlayers,216);
-    row("NPC chat bubbles",cfg.chatBubblesNpcs,217);
-    adjust("Bubble size: "+std::to_string(int(cfg.bubbleScale*100))+"%",220,221);
-    adjust("Bubble distance: "+std::to_string(int(cfg.bubbleDistance))+" units",218,219);
-    adjust(std::string("Bubble color: ")+bubbleColorNames[BubbleColorIndex(cfg.bubbleColor)],222,223);
-    adjust(std::string("Bubble font color: ")+bubbleFontColorNames[BubbleFontColorIndex(cfg.bubbleFontColor)],224,225);
-    adjust("Emoticon size: "+std::to_string(int(cfg.emoticonScale*100))+"%",226,227);
-    row("Zap bubbles: beneficial effects",cfg.zapCasts,860);
-    row("Zap bubbles: /em emotes",cfg.zapEmotes,861);
-    row("Zap bubbles: detrimental hits/effects",cfg.zapDetrimental,862);
-    adjust("Zap size: "+std::to_string(int(cfg.zapScale*100))+"%",863,864);
-    adjust("Zap opacity: "+std::to_string(int(cfg.zapOpacity*100))+"%",865,866);
-    row("Thought bubbles (server-wide messages)",cfg.thoughtBubbles,867);
     row("Chat triggers",cfg.triggers,159);
     row("Auto-consent tells",cfg.autoConsent,176);
     row("Advanced chat window",cfg.advChat,300);
@@ -4642,6 +4630,22 @@ void DrawMenu(const D3DVIEWPORT8 &view) {
     adjust("Output file format: "+std::to_string(cfg.exportFormat),364,365);
     row("Extended nameplates (/shownames raid)",cfg.nameplateExtended,370);
     adjust("Raid shownames (0=normal): "+std::to_string(cfg.raidShownames),371,372);
+  } else if (menuPage==12) {
+    header("Chat bubbles");
+    row("Player chat bubbles",cfg.chatBubblesPlayers,216);
+    row("NPC chat bubbles",cfg.chatBubblesNpcs,217);
+    adjust("Bubble size: "+std::to_string(int(cfg.bubbleScale*100))+"%",220,221);
+    adjust("Bubble distance: "+std::to_string(int(cfg.bubbleDistance))+" units",218,219);
+    adjust(std::string("Bubble color: ")+bubbleColorNames[BubbleColorIndex(cfg.bubbleColor)],222,223);
+    adjust(std::string("Bubble font color: ")+bubbleFontColorNames[BubbleFontColorIndex(cfg.bubbleFontColor)],224,225);
+    adjust("Emoticon size: "+std::to_string(int(cfg.emoticonScale*100))+"%",226,227);
+    header("Zap & thought bubbles");
+    row("Zap bubbles: beneficial effects",cfg.zapCasts,860);
+    row("Zap bubbles: /em emotes",cfg.zapEmotes,861);
+    row("Zap bubbles: detrimental hits/effects",cfg.zapDetrimental,862);
+    adjust("Zap size: "+std::to_string(int(cfg.zapScale*100))+"%",863,864);
+    adjust("Zap opacity: "+std::to_string(int(cfg.zapOpacity*100))+"%",865,866);
+    row("Thought bubbles (server-wide messages)",cfg.thoughtBubbles,867);
   }
 }
 
