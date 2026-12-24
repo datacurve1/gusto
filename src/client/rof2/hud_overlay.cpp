@@ -17,6 +17,7 @@
 #include "gusto/client/rof2/levelup_art.hpp"
 #include "gusto/client/rof2/crit_art.hpp"
 #include "gusto/client/rof2/spellcrit_art.hpp"
+#include "gusto/client/rof2/dizzy_art.hpp"
 #include "gusto/client/rof2/named_pipe.hpp"
 #include "gusto/client/rof2/hud_external_map.hpp"
 #include "gusto/client/rof2/nameplate_hooks.hpp"
@@ -299,6 +300,7 @@ struct Settings {
   bool thoughtBubbles=true; // server-wide [SYSTEM] messages as thought clouds over you
   int levelTextMode=1; // level text: 0=off, 1=DING! for self levels (default; others LEVEL UP!), 2=LEVEL UP! for all
   bool critImpact=true; // white anime impact stars on the victim of a critical melee hit
+  bool dizzy=true; // cartoon canaries+stars circling the head of a stunned player/NPC
   float emoticonScale=4; // :name: bubble image size relative to the text line (400% max by default)
   float bubbleDistance=200; // chat bubbles appear for speakers within this many units (20-300)
   std::uint32_t bubbleColor=0xffffff, bubbleFontColor=0x141414;
@@ -666,7 +668,7 @@ void Save() {
   put(L"ChatAbbrev",cfg.abbrevChat); put(L"ClassChatColors",cfg.classChatColors);
   put(L"ChatBubbles",cfg.chatBubblesPlayers||cfg.chatBubblesNpcs);
   put(L"ChatBubblesPlayers",cfg.chatBubblesPlayers); put(L"ChatBubblesNpcs",cfg.chatBubblesNpcs);
-  put(L"BubbleScale",cfg.bubbleScale); put(L"ZapScale",cfg.zapScale); put(L"ZapCasts",cfg.zapCasts); put(L"ZapEmotes",cfg.zapEmotes); put(L"ZapDetrimental",cfg.zapDetrimental); put(L"ZapOpacity",cfg.zapOpacity); put(L"ThoughtBubbles",cfg.thoughtBubbles); put(L"LevelTextMode",cfg.levelTextMode); put(L"CritImpact",cfg.critImpact);
+  put(L"BubbleScale",cfg.bubbleScale); put(L"ZapScale",cfg.zapScale); put(L"ZapCasts",cfg.zapCasts); put(L"ZapEmotes",cfg.zapEmotes); put(L"ZapDetrimental",cfg.zapDetrimental); put(L"ZapOpacity",cfg.zapOpacity); put(L"ThoughtBubbles",cfg.thoughtBubbles); put(L"LevelTextMode",cfg.levelTextMode); put(L"CritImpact",cfg.critImpact); put(L"DizzyFx",cfg.dizzy);
   put(L"EmoticonScale",cfg.emoticonScale);
   put(L"BubbleDistance",int(cfg.bubbleDistance));
   put(L"BubbleColor",cfg.bubbleColor&0xffffffu); put(L"BubbleFontColor",cfg.bubbleFontColor&0xffffffu);
@@ -840,6 +842,7 @@ void Load() {
   cfg.zapOpacity=number(L"ZapOpacity",1,.1f,1.f); cfg.thoughtBubbles=get(L"ThoughtBubbles",1)!=0;
   { const int lm=int(get(L"LevelTextMode",-1)); if (lm>=0) cfg.levelTextMode=std::clamp(lm,0,2); else if (get(L"LevelUpText",0)!=0) cfg.levelTextMode=2; } // legacy bool migration
   cfg.critImpact=get(L"CritImpact",1)!=0;
+  cfg.dizzy=get(L"DizzyFx",1)!=0;
   cfg.emoticonScale=number(L"EmoticonScale",4.f,.25f,4.f);
   cfg.bubbleDistance=number(L"BubbleDistance",200.f,20.f,300.f);
   cfg.bubbleColor=0xff000000u|(std::uint32_t(get(L"BubbleColor",0xffffff))&0xffffffu);
@@ -2112,6 +2115,7 @@ void Action(int a) {
   case 871: cfg.levelTextMode=std::max(0,cfg.levelTextMode-1); break;
   case 872: cfg.levelTextMode=std::min(2,cfg.levelTextMode+1); break;
   case 875: cfg.critImpact=!cfg.critImpact; break;
+  case 876: cfg.dizzy=!cfg.dizzy; break;
   case 176: cfg.autoConsent=!cfg.autoConsent;break;
   case 300: cfg.advChat=!cfg.advChat; if(cfg.advChat)advChatScroll=0; else { AdvSetFocus(false); AdvUpdateSuppress(false); if (advOtherChatHidden) { RestoreOtherChatWindow(); advOtherChatHidden=false; } } break;
   case 301: cfg.advChat=false; AdvSetFocus(false); if (advOtherChatHidden) { RestoreOtherChatWindow(); advOtherChatHidden=false; } break;
@@ -4432,6 +4436,7 @@ void DrawMenu(const D3DVIEWPORT8 &view) {
     row("Custom buff panel",cfg.buffPanel,274);
     adjust(std::string("Level text: ")+(cfg.levelTextMode==0?"off":cfg.levelTextMode==1?"DING!":"LEVEL UP!"),871,872);
     row("Critical hit impacts (melee + spell)",cfg.critImpact,875);
+    row("Dizzy birds/stars on stun",cfg.dizzy,876);
     row("Spell recast timers",cfg.recastTimers,270);
     row("Recast timers left-aligned",cfg.recastLeftAlign,271);
     canvas.Text(x+14*s,y+12*s,"Green healing uses received HP changes.",TextColor,0,s); y+=26*s;
@@ -6130,6 +6135,14 @@ void DrawEffects(void *render, const D3DVIEWPORT8 &viewport, ULONGLONG now) {
 // to Gusto toggles: mine always, toMe needs cfg.self, others need cfg.others).
 using ReportHitFn=void(__fastcall*)(int,int,void*,char,int);
 ReportHitFn originalReportHit=nullptr;
+struct DizzyFx { std::uint32_t targetId = 0; std::uintptr_t identity = 0; std::uint64_t born = 0; std::uint32_t seed = 0; };
+std::vector<DizzyFx> dizzyFx;
+void QueueDizzyFx(std::uint32_t target, std::uintptr_t identity, std::uint64_t now) {
+  if (!cfg.dizzy || !target) return;
+  std::erase_if(dizzyFx, [&](const DizzyFx& f) { return f.targetId == target; });
+  if (dizzyFx.size() >= 24) dizzyFx.erase(dizzyFx.begin());
+  dizzyFx.push_back({target, identity, now, std::uint32_t(now) ^ (target * 2654435761u)});
+}
 struct CritFx { std::uint32_t targetId = 0; std::uintptr_t identity = 0; std::uint64_t born = 0; std::uint32_t seed = 0; };
 std::vector<CritFx> critFx;
 void QueueCritImpact(std::uint32_t target, std::uint64_t now) {
@@ -7700,7 +7713,7 @@ std::vector<std::string> ZealCommandMatches(const std::string& prefix){
       if(!name.empty()&&ZealStartsWithCi(name,prefix)&&(localized.empty()||name!=localized))result.push_back(name);
     }
   }
-  static const char* kGustoCommands[]={"/gusto","/assistbar","/raidbars","/targetring","/timestamp","/triggers","/abbreviatedchat","/classchatcolors","/ct","/tag","/pipe","/pipedelay","/pipeverbose","/pipespells","/pipeconsider","/camera","/map","/minimap","/fcd","/drag","/sit","/autoaaswitch","/buffpos","/testlevel","/testcrit","/helptarget","/resetexp","/targetprevious","/tellconsent","/replyconsent","/consentclerics","/consentmonks","/consentrogues","/melody","/mel","/stopsong","/ctjoin","/spelleffects","/spellfx","/autofire","/af","/bandolier","/band","/bd","/singleclick","/sortgroup","/sg","/timer","/zealinput","/autoconsent","/classicclasses","/autoraidinvite","/optchat","/raidmove","/raidpromote","/raidmoves","/cc","/ari","/rm","/rp","/outputfile","/output","/out","#export","/export"};
+  static const char* kGustoCommands[]={"/gusto","/assistbar","/raidbars","/targetring","/timestamp","/triggers","/abbreviatedchat","/classchatcolors","/ct","/tag","/pipe","/pipedelay","/pipeverbose","/pipespells","/pipeconsider","/camera","/map","/minimap","/fcd","/drag","/sit","/autoaaswitch","/buffpos","/testlevel","/testcrit","/teststun","/helptarget","/resetexp","/targetprevious","/tellconsent","/replyconsent","/consentclerics","/consentmonks","/consentrogues","/melody","/mel","/stopsong","/ctjoin","/spelleffects","/spellfx","/autofire","/af","/bandolier","/band","/bd","/singleclick","/sortgroup","/sg","/timer","/zealinput","/autoconsent","/classicclasses","/autoraidinvite","/optchat","/raidmove","/raidpromote","/raidmoves","/cc","/ari","/rm","/rp","/outputfile","/output","/out","#export","/export"};
   for(const char* c:kGustoCommands)
     if(ZealStartsWithCi(c,prefix)&&std::find(result.begin(),result.end(),c)==result.end())result.push_back(c);
   return result;
@@ -9301,6 +9314,91 @@ void DrawSpellCritImpacts(IDirect3DDevice8* device, const D3DMATRIX& vp, hud::Po
   if (ownSaved) device->ApplyStateBlock(saved);
   if (transforms) { device->SetTransform(D3DTS_WORLD, &world); device->SetTransform(D3DTS_VIEW, &view); device->SetTransform(D3DTS_PROJECTION, &projection); }
 }
+void DrawDizzyFx(IDirect3DDevice8* device, const D3DMATRIX& vp, hud::Point camera, std::uint64_t now, DWORD outerSaved) {
+  // Stunned victim: cartoon canaries (Blender mesh, dizzy_art.hpp) and
+  // stars circling the head, billboarded/orbiting in the world pass.
+  if (!cfg.dizzy || !device) return;
+  std::erase_if(dizzyFx, [&](const DizzyFx& f) { return now >= f.born && now - f.born >= 2600; });
+  if (dizzyFx.empty()) return;
+  for (const auto& row : vp.m) for (float f : row) if (!std::isfinite(f)) return;
+  DWORD saved = outerSaved;
+  bool ownSaved = false;
+  if (!saved) { saved = CaptureDeviceStateBlock(device); if (!saved) return; ownSaved = true; }
+  D3DMATRIX world{}, view{}, projection{}, identity{};
+  const bool transforms = SUCCEEDED(device->GetTransform(D3DTS_WORLD, &world)) &&
+      SUCCEEDED(device->GetTransform(D3DTS_VIEW, &view)) && SUCCEEDED(device->GetTransform(D3DTS_PROJECTION, &projection));
+  for (int i = 0; i < 4; ++i) identity.m[i][i] = 1;
+  device->SetVertexShader(D3DFVF_XYZ | D3DFVF_DIFFUSE); device->SetPixelShader(0);
+  device->SetTransform(D3DTS_WORLD, &identity); device->SetTransform(D3DTS_VIEW, &identity); device->SetTransform(D3DTS_PROJECTION, &vp);
+  device->SetTexture(0, nullptr);
+  device->SetTextureStageState(0, D3DTSS_COLOROP, D3DTOP_SELECTARG1); device->SetTextureStageState(0, D3DTSS_COLORARG1, D3DTA_DIFFUSE);
+  device->SetTextureStageState(0, D3DTSS_ALPHAOP, D3DTOP_SELECTARG1); device->SetTextureStageState(0, D3DTSS_ALPHAARG1, D3DTA_DIFFUSE);
+  device->SetTextureStageState(1, D3DTSS_COLOROP, D3DTOP_DISABLE);
+  device->SetRenderState(D3DRS_LIGHTING, FALSE); device->SetRenderState(D3DRS_FOGENABLE, FALSE);
+  device->SetRenderState(D3DRS_CULLMODE, D3DCULL_NONE);
+  device->SetRenderState(D3DRS_ALPHABLENDENABLE, TRUE); device->SetRenderState(D3DRS_SRCBLEND, D3DBLEND_SRCALPHA);
+  device->SetRenderState(D3DRS_DESTBLEND, D3DBLEND_INVSRCALPHA); device->SetRenderState(D3DRS_BLENDOP, D3DBLENDOP_ADD);
+  device->SetRenderState(D3DRS_ZENABLE, TRUE); device->SetRenderState(D3DRS_ZWRITEENABLE, FALSE);
+  device->SetRenderState(D3DRS_ZFUNC, D3DCMP_LESSEQUAL); device->SetRenderState(D3DRS_STENCILENABLE, FALSE);
+  device->SetRenderState(D3DRS_VERTEXBLEND, D3DVBF_DISABLE); device->SetRenderState(D3DRS_INDEXEDVERTEXBLENDENABLE, FALSE);
+  device->SetRenderState(D3DRS_FILLMODE, D3DFILL_SOLID); device->SetRenderState(D3DRS_ZBIAS, 0);
+  struct DV { float x, y, z; std::uint32_t color; };
+  std::vector<DV> verts;
+  verts.reserve(4096);
+  for (const auto& fx : dizzyFx) {
+    const HudSpawn* spawn = nullptr;
+    for (const auto& e : hudSpawns) if (e.id == fx.targetId && reinterpret_cast<std::uintptr_t>(e.object) == fx.identity) { spawn = &e; break; }
+    if (!spawn) continue;
+    ActorFields actorFields;
+    if (!ReadActorFields(spawn->object, actorFields)) continue;
+    const hud::Point& anchor = actorFields.position; // raw actor space (matches vp/camera)
+    const std::uint64_t age = now >= fx.born ? now - fx.born : 0;
+    if (age >= 2600) continue;
+    const float fade = age < 2100 ? 1.f : std::clamp(float(2600 - age) / 500.f, 0.f, 1.f);
+    if (fade <= 0.f) continue;
+    float dx = camera.x - anchor.x, dy = camera.y - anchor.y;
+    float length = std::hypot(dx, dy);
+    if (!std::isfinite(length) || length < .01f) { dx = 0; dy = -1; length = 1; }
+    const float frontX = dx / length, frontY = dy / length, rightX = -frontY, rightY = frontX;
+    const float cz0 = anchor.z + spawn->height + 0.5f;
+    const float phase0 = float(fx.seed % 628u) / 100.f;
+    const std::uint32_t aBits = std::uint32_t(fade * 255.f) << 24;
+    for (int k = 0; k < 7; ++k) {
+      const bool isBird = (k % 2 == 0);
+      const float th = phase0 + float(k) * 0.8976f + float(age) * 0.0022f;
+      const float bob = std::sin(float(age) * 0.01f + float(k) * 1.7f) * 0.07f;
+      const float cx = anchor.x + std::cos(th) * 1.05f;
+      const float cy = anchor.y + std::sin(th) * 1.05f;
+      const float cz = cz0 + bob;
+      if (isBird) {
+        const float tx = -std::sin(th), ty = std::cos(th); // tangent (flight direction)
+        const float sxv = -ty, syv = tx; // side = up x tangent (inward)
+        const float roll = std::sin(float(age) * 0.02f + float(k) * 1.3f) * 0.25f;
+        const float cr = std::cos(roll), sr = std::sin(roll);
+        const float BS = 0.42f;
+        for (const auto& v : dizzy_art::Canary) {
+          const float horiz = v.y * BS, vert = v.z * BS;
+          const float sideOff = horiz * cr - vert * sr;
+          const float upOff = horiz * sr + vert * cr;
+          verts.push_back({cx + tx * v.x * BS + sxv * sideOff, cy + ty * v.x * BS + syv * sideOff, cz + upOff, aBits | (v.color & 0xffffffu)});
+        }
+      } else {
+        const float rotA = th * 0.5f + float(age) * 0.004f;
+        const float cs = std::cos(rotA), sn = std::sin(rotA);
+        const float SS = 0.38f;
+        const std::uint32_t scol = aBits | 0xfff0aau;
+        for (const auto& v : crit_art::ImpactStar) {
+          const float rx = (v.x * cs - v.z * sn) * SS, rz = (v.x * sn + v.z * cs) * SS;
+          verts.push_back({cx + rightX * rx, cy + rightY * rx, cz + rz, scol});
+        }
+      }
+    }
+  }
+  if (!verts.empty())
+    device->DrawPrimitiveUP(D3DPT_TRIANGLELIST, UINT(verts.size() / 3), verts.data(), sizeof(DV));
+  if (ownSaved) device->ApplyStateBlock(saved);
+  if (transforms) { device->SetTransform(D3DTS_WORLD, &world); device->SetTransform(D3DTS_VIEW, &view); device->SetTransform(D3DTS_PROJECTION, &projection); }
+}
 void DrawHudQuarmWorldPass(IDirect3DDevice8* device) {
   // Inside the game's scene (from the BeginScene hook): depth-tested
   // world elements draw against the scene depth buffer.
@@ -9325,6 +9423,7 @@ void DrawHudQuarmWorldPass(IDirect3DDevice8* device) {
     DrawLevelUpTexts(device, g_viewProj, camera, GetTickCount64(), saved);
     DrawCritImpacts(device, g_viewProj, camera, GetTickCount64(), saved);
     DrawSpellCritImpacts(device, g_viewProj, camera, GetTickCount64(), saved);
+    DrawDizzyFx(device, g_viewProj, camera, GetTickCount64(), saved);
   }
   DrawHudWorldBars(device,saved);
   DrawChatBubbles(device, view);
@@ -12678,6 +12777,8 @@ void HudChatText(const char* text, int chatColor) {
   } else if (cfg.levelTextMode != 0 && line.find("You LOST a level!") != std::string_view::npos) {
     for (const auto& e : hudSpawns) if (e.id == localId) { QueueLevelUpFx(e, GetTickCount64(), 1); break; }
   }
+  if (line.find("You are unstunned.") != std::string_view::npos)
+    std::erase_if(dizzyFx, [&](const DizzyFx& f) { return f.targetId == localId; });
   if (cfg.critImpact) { // true crits (eqstr 1023 melee / 428+1040 spell): victim = your target for your crits, attacker's recent victim otherwise
     std::string critAttacker;
     bool spellCrit = false;
@@ -12824,6 +12925,11 @@ void HudChatText(const char* text, int chatColor) {
           std::erase_if(chatBubbles, [&](const ChatBubble& b) { return b.targetId == detTarget->id || b.speakerKey == dkey; });
           if (chatBubbles.size() >= 32) chatBubbles.erase(chatBubbles.begin());
           chatBubbles.push_back({detTarget->id, reinterpret_cast<std::uintptr_t>(detTarget->object), dkey, std::string(dline), hud::ParseBubbleSegments(dline), 0.f, 0, true, detZapKind});
+          if (detZapKind == 3) {
+            const std::string lowLine = hud::LowerAscii(std::string(line));
+            if (lowLine.find("stun") != std::string::npos && lowLine.find("unstunned") == std::string::npos && lowLine.find("no longer") == std::string::npos)
+              QueueDizzyFx(detTarget->id, reinterpret_cast<std::uintptr_t>(detTarget->object), GetTickCount64()); // stunned victim: circling canaries/stars
+          }
         }
       }
     } else if(hud::ParseSayChatLine(line,saySpeaker,sayMessage)){
@@ -22018,6 +22124,20 @@ bool HandleHudCommand(std::string_view text, std::string &reply) {
           }
         } else reply="No target/self spawn found for crit test";
         cfg.critImpact=savedCrit;
+        return true;
+      }
+      if(cmd=="/teststun"||(root&&sub=="teststun")){
+        const bool savedDizzy=cfg.dizzy; cfg.dizzy=true;
+        const HudSpawn* victim=nullptr;
+        void* tgt=GetClientState()?GetClientState()->GetTarget():nullptr;
+        std::uint16_t tid=0;
+        if(tgt&&Read(tgt,0x94,tid)) for(const auto& e:hudSpawns) if(e.id==tid){victim=&e;break;}
+        if(!victim) for(const auto& e:hudSpawns) if(e.id==localId){victim=&e;break;}
+        if(victim){
+          QueueDizzyFx(victim->id, reinterpret_cast<std::uintptr_t>(victim->object), GetTickCount64());
+          reply="Dizzy test on "+std::string(victim->name);
+        } else reply="No target/self spawn found for dizzy test";
+        cfg.dizzy=savedDizzy;
         return true;
       }
       if(cmd=="/sit"||(root&&sub=="sit")){
