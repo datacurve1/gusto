@@ -2271,7 +2271,15 @@ LRESULT CALLBACK HudWndProc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp) {
   // window style (WS_CAPTION) so the first press syncs EQW's internal
   // byte with the visible state. Consume the keystroke. Win32 style
   // toggle remains as fallback when eqw.dll is absent.
-  if (message == WM_SYSKEYDOWN && wp == VK_RETURN) {
+  // TEMP DIAG (2026-12-24 Alt+Enter dead): log Return key messages.
+  if ((message == WM_SYSKEYDOWN || message == WM_KEYDOWN) && wp == VK_RETURN) {
+    std::ofstream f((SpellGameDirectory() / L"gusto-diaglog.txt"), std::ios::app);
+    if (f) f << "AltEnterDiag msg=0x" << std::hex << message << std::dec
+             << " altDown=" << ((GetAsyncKeyState(VK_MENU) & 0x8000) != 0)
+             << " style=0x" << std::hex << GetWindowLongPtrW(hwnd, GWL_STYLE) << std::dec << "\n";
+  }
+  if ((message == WM_SYSKEYDOWN ||
+       (message == WM_KEYDOWN && (GetAsyncKeyState(VK_MENU) & 0x8000))) && wp == VK_RETURN) {
     const LONG_PTR style = GetWindowLongPtrW(hwnd, GWL_STYLE);
     const bool fullscreen = (style & WS_CAPTION) == 0;
     static void(__stdcall* eqwSetFs)(int) = nullptr;
@@ -2282,7 +2290,23 @@ LRESULT CALLBACK HudWndProc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp) {
         eqwSetFs = reinterpret_cast<void(__stdcall*)(int)>(GetProcAddress(eqw, "SetEnableFullScreen"));
     }
     if (eqwSetFs) {
+      static int (*eqwGetFs)() = nullptr;
+      static bool getTried = false;
+      if (!getTried) {
+        getTried = true;
+        if (HMODULE eqw = GetModuleHandleA("eqw.dll"))
+          eqwGetFs = reinterpret_cast<int(*)()>(GetProcAddress(eqw, "GetEnableFullScreen"));
+      }
+      {
+        std::ofstream f((SpellGameDirectory() / L"gusto-diaglog.txt"), std::ios::app);
+        if (f) f << "AltEnterDiag setFs=" << (fullscreen ? 0 : 1)
+                 << " getBefore=" << (eqwGetFs ? eqwGetFs() : -99) << "\n";
+      }
       eqwSetFs(fullscreen ? 0 : 1);
+      {
+        std::ofstream f((SpellGameDirectory() / L"gusto-diaglog.txt"), std::ios::app);
+        if (f) f << "AltEnterDiag getAfter=" << (eqwGetFs ? eqwGetFs() : -99) << "\n";
+      }
       return TRUE;
     }
     const int sw = GetSystemMetrics(SM_CXSCREEN), sh = GetSystemMetrics(SM_CYSCREEN);
