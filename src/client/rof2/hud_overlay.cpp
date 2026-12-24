@@ -9118,7 +9118,7 @@ void DrawCritImpacts(IDirect3DDevice8* device, const D3DMATRIX& vp, hud::Point c
   // star mesh (crit_art.hpp), billboarded in the world pass like life fx /
   // level letters, black outline copy behind a white star, quick pop+fade.
   if (!cfg.critImpact || !device) return;
-  std::erase_if(critFx, [&](const CritFx& f) { return now >= f.born && now - f.born >= 700; });
+  std::erase_if(critFx, [&](const CritFx& f) { return now >= f.born && now - f.born >= 950; });
   if (critFx.empty()) return;
   for (const auto& row : vp.m) for (float f : row) if (!std::isfinite(f)) return;
   DWORD saved = outerSaved;
@@ -9144,8 +9144,8 @@ void DrawCritImpacts(IDirect3DDevice8* device, const D3DMATRIX& vp, hud::Point c
   device->SetRenderState(D3DRS_FILLMODE, D3DFILL_SOLID); device->SetRenderState(D3DRS_ZBIAS, 0);
   struct DV { float x, y, z; std::uint32_t color; };
   std::vector<DV> blackVerts, whiteVerts;
-  blackVerts.reserve(3 * 126);
-  whiteVerts.reserve(3 * 126);
+  blackVerts.reserve(6 * 126);
+  whiteVerts.reserve(6 * 126);
   for (const auto& fx : critFx) {
     const HudSpawn* spawn = nullptr;
     for (const auto& e : hudSpawns) if (e.id == fx.targetId && reinterpret_cast<std::uintptr_t>(e.object) == fx.identity) { spawn = &e; break; }
@@ -9154,20 +9154,19 @@ void DrawCritImpacts(IDirect3DDevice8* device, const D3DMATRIX& vp, hud::Point c
     if (!ReadActorFields(spawn->object, actorFields)) continue;
     const hud::Point& anchor = actorFields.position; // raw actor space (matches vp/camera)
     const std::uint64_t age = now >= fx.born ? now - fx.born : 0;
-    if (age >= 700) continue;
+    if (age >= 950) continue;
     float dx = camera.x - anchor.x, dy = camera.y - anchor.y;
     float length = std::hypot(dx, dy);
     if (!std::isfinite(length) || length < .01f) { dx = 0; dy = -1; length = 1; }
     const float frontX = dx / length, frontY = dy / length, rightX = -frontY, rightY = frontX;
-    const float chestZ = anchor.z + spawn->height * 0.62f;
     std::uint32_t rng = fx.seed ? fx.seed : 1u;
     auto rnd = [&]() { rng = rng * 1664525u + 1013904223u; return float(rng >> 8) / 16777216.f; };
-    for (int si = 0; si < 3; ++si) {
-      const float offX = (rnd() - 0.5f) * 1.3f;
-      const float offZ = (rnd() - 0.5f) * 1.1f;
+    for (int si = 0; si < 6; ++si) {
+      const float offX = (rnd() - 0.5f) * 1.8f;
+      const float starZ = anchor.z + spawn->height * (0.12f + rnd() * 0.85f); // knees-to-head spread
       const float rot0 = rnd() * 6.2831853f;
-      const float sizeMul = 0.85f + rnd() * 0.5f;
-      const std::int64_t localAge = std::int64_t(age) - si * 90;
+      const float sizeMul = 0.8f + rnd() * 0.7f;
+      const std::int64_t localAge = std::int64_t(age) - si * 50;
       if (localAge < 0 || localAge >= 650) continue;
       const float la = float(localAge);
       const float pop = std::min(1.f, la / 70.f);
@@ -9179,7 +9178,7 @@ void DrawCritImpacts(IDirect3DDevice8* device, const D3DMATRIX& vp, hud::Point c
       const float cs = std::cos(rot), sn = std::sin(rot);
       const float cx = anchor.x + rightX * offX;
       const float cy = anchor.y + rightY * offX;
-      const float cz = chestZ + offZ;
+      const float cz = starZ;
       const std::uint32_t aBits = std::uint32_t(alpha * 255.f) << 24;
       for (int pass = 0; pass < 2; ++pass) {
         const bool outline = pass == 0;
@@ -9251,28 +9250,29 @@ void DrawSpellCritImpacts(IDirect3DDevice8* device, const D3DMATRIX& vp, hud::Po
     float vx = px - fx.srcPos.x, vy = py - fx.srcPos.y;
     const float vlen = std::hypot(vx, vy);
     if (!std::isfinite(vlen) || vlen < .01f) { vx = -frontX; vy = -frontY; } else { vx /= vlen; vy /= vlen; }
-    if (age < 420) {
-      const float u = float(age) / 420.f;
-      const float ue = u * u * (3.f - 2.f * u);
-      const float sx = px - vx * 2.4f, sy = py - vy * 2.4f, sz = pz + 2.6f;
+    if (age < 180) {
+      const float u = float(age) / 180.f;
+      const float ue = u * u;
+      const float sx = px - vx * 3.4f, sy = py - vy * 3.4f, sz = pz + 3.4f;
       const float ax = sx + (px - sx) * ue, ay = sy + (py - sy) * ue, az = sz + (pz - sz) * ue;
-      const float spin = float(age) * 0.01f, cs = std::cos(spin), sn = std::sin(spin);
-      const float S = 0.55f;
+      const float spin = float(age) * 0.02f, cs = std::cos(spin), sn = std::sin(spin);
+      const float S = 0.95f;
       for (const auto& v : spellcrit_art::Asteroid) {
         const float lx = v.x * S, ly = v.y * S, lz = v.z * S;
         const float ry = ly * cs - lz * sn, rz = ly * sn + lz * cs;
         verts.push_back({ax + rightX * lx - frontX * ry, ay + rightY * lx - frontY * ry, az + rz, v.color});
       }
     }
-    const std::int64_t lt = std::int64_t(age) - 420;
-    if (lt >= 0 && lt < 530) {
-      const float eu = float(lt) / 530.f;
+    const std::int64_t lt = std::int64_t(age) - 180;
+    if (lt >= 0 && lt < 770) {
+      const float eu = float(lt) / 770.f;
       const float fade = (1.f - eu) * (1.f - eu);
-      const float domeScale = (0.45f + 1.35f * std::min(1.f, float(lt) / 260.f)) * (1.f - 0.25f * eu);
+      const float domeScale = (0.6f + 2.1f * std::min(1.f, float(lt) / 300.f)) * (1.f - 0.25f * eu);
+      const float dcz = anchor.z + spawn->height * 0.38f; // dome centered mid-body so it covers the target
       const std::uint32_t domeAlpha = std::uint32_t(fade * 255.f) << 24;
       for (const auto& v : spellcrit_art::Dome) {
         const float lx = v.x * domeScale, ly = v.y * domeScale, lz = v.z * domeScale * 0.75f;
-        verts.push_back({px + rightX * lx - frontX * ly, py + rightY * lx - frontY * ly, pz + lz, domeAlpha | (v.color & 0xffffffu)});
+        verts.push_back({px + rightX * lx - frontX * ly, py + rightY * lx - frontY * ly, dcz + lz, domeAlpha | (v.color & 0xffffffu)});
       }
       std::uint32_t rng = fx.seed ? fx.seed : 1u;
       auto rnd = [&]() { rng = rng * 1664525u + 1013904223u; return float(rng >> 8) / 16777216.f; };
