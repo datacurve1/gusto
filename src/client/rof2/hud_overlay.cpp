@@ -5077,7 +5077,7 @@ void DrawBuffTimers(const D3DVIEWPORT8& view) {
     }
     return shown;
   };
-  const int own=drawList(localBuffs,cfg.buffY,8);
+  const int own=drawList(localBuffs,cfg.buffY,30); // every captured slot (15 beneficial + 15 more), not just the 8 shortest
   if(own>0)
     buttons.push_back({cfg.buffX-2*s,cfg.buffY-2*s,234*s,
                        float(own)*13*s+10*s,190});
