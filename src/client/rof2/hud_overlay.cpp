@@ -8263,7 +8263,7 @@ bool InstallHudHooks(HMODULE module, const ValidatedClient &validation) {
     installRuntime(0x4cb510,10,reinterpret_cast<void*>(&MelodyStopCastHook),reinterpret_cast<void**>(&originalStopCast)); // Zeal melody StopCast
     installRuntime(0x550efe,5,reinterpret_cast<void*>(&GsGetStringHook),reinterpret_cast<void**>(&originalGetString)); // Zeal game_str GetString (len5: stolen pushes exclude rel32 call)
     installRuntime(0x42f65a,16,reinterpret_cast<void*>(&GvQtyPickupItemHook),reinterpret_cast<void**>(&originalQtyPickupItem)); // Zeal npc_give QtyPickupItem (len16 excludes rel32)
-    installRuntime(0x530fd3,16,reinterpret_cast<void*>(&GvMoveMoneyHook),reinterpret_cast<void**>(&originalMoveMoney)); // Zeal npc_give CEverquestMoveMoney (len16 excludes rel32 je)
+    installRuntime(0x530fd3,13,reinterpret_cast<void*>(&GvMoveMoneyHook),reinterpret_cast<void**>(&originalMoveMoney)); // Zeal npc_give CEverquestMoveMoney (len13: through push edi; je rel32 starts at +13)
     installRuntime(0x422b1c,16,reinterpret_cast<void*>(&GvMoveItemHook),reinterpret_cast<void**>(&originalInvSlotMoveItem)); // Zeal npc_give CInvSlotMgrMoveItem (len16)
     installRuntime(0x422804,12,reinterpret_cast<void*>(&EqRButtonUpHook),reinterpret_cast<void**>(&originalInvSlotRButtonUp)); // Zeal equip_item CInvSlot_HandleRButtonUp (len12 excludes rel32 jne)
     installRuntime(0x431af5,7,reinterpret_cast<void*>(&GrpSetClassColorHook),reinterpret_cast<void**>(&originalRaidSetClassColor)); // Zeal ui_group CRaidWnd_SetClassColor (len7 excludes rel8 je)
