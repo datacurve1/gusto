@@ -9,8 +9,6 @@
 #include "gusto/client/rof2/initialization.hpp"
 
 #include <windows.h>
-#include <fstream>
-#include <filesystem>
 
 #include <algorithm>
 #include <atomic>
@@ -786,13 +784,29 @@ namespace gusto::client::rof2
                     // owner-line dedup below still recognizes the caption.
                     std::string body=hud::StripTagText(
                         std::string_view(outputText,length),tag);
+                    // The vtable setter's actor pointer is not the
+                    // target+0x84 ActorInfo (matches virtually never
+                    // fires), so out-of-scope setter refreshes wrote
+                    // unbracketed text over our >> << between state-set
+                    // rewrites -- steady vanish/reappear mid-fight
+                    // (2026-12-24 dag-write diag). Fall back to matching
+                    // the current target by spawn name (+0x01).
+                    bool nameMatches=false;
+                    if (target && !matches) {
+                        std::array<char,31> tname{};
+                        if (ReadValue(static_cast<const BYTE*>(target)+0x01,tname)) {
+                            tname.back()='\0';
+                            const char* end=std::find(tname.begin(),tname.end(),'\0');
+                            nameMatches = body==std::string(tname.data(), std::size_t(end-tname.data()));
+                        }
+                    }
                     void* contextActor=nullptr; BYTE contextType=255;
                     if (currentNameSpawn &&
                         ReadValue(static_cast<const BYTE*>(currentNameSpawn)+kPlayerActorOffset,contextActor) && contextActor==actor &&
                         ReadValue(static_cast<const BYTE*>(currentNameSpawn)+kCharacterTypeOffset,contextType) && contextType==1)
                         body=hud::PetNameplate(body,PetOwnerFor(currentNameSpawn));
                     body=hud::StripMercSuffix(body);
-                    const bool atkEval=matches && BracketsAttacking(target);
+                    const bool atkEval=(matches || nameMatches) && BracketsAttacking(target);
                     formatted=hud::AttackNameplate(body,attackBrackets && atkEval);
                     replacement=formatted.c_str();
                 }
@@ -1113,42 +1127,6 @@ namespace gusto::client::rof2
             (std::uint32_t(color.green) << 8) | color.blue;
     }
 
-    // TEMP DIAG (2026-12-24 brackets vanish/reappear steadily): detour
-    // ChangeDagStringSprite to catch whoever rewrites the current
-    // target's name text without brackets. Remove after diagnosis.
-    extern "C" USHORT NTAPI RtlCaptureStackBackTrace(ULONG FramesToSkip, ULONG FramesToCapture, PVOID* BackTrace, PULONG BackTraceHash);
-    using ChangeDagDiagFn = int(__thiscall*)(void*, void*, int, const char*);
-    ChangeDagDiagFn g_origChangeDag = nullptr;
-    int __thiscall ChangeDagDiagHook(void* self, void* dag, int fontTexture, const char* text) {
-        const auto* stD = GetClientState();
-        void* target = stD ? stD->GetTarget() : nullptr;
-        if (target && dag && text) {
-            void* ai = nullptr; void* tdag = nullptr;
-            if (ReadValue(static_cast<const BYTE*>(target)+0x84, ai) && ai &&
-                ReadValue(static_cast<const BYTE*>(ai)+0x288, tdag) && tdag==dag) {
-                const bool bracketed = text[0]=='>' && text[1]=='>';
-                HMODULE mod=nullptr;
-                if (GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS|GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
-                                       reinterpret_cast<LPCWSTR>(&ChangeDagDiagHook), &mod) && mod) {
-                  wchar_t pathBuf[MAX_PATH]{};
-                  if (GetModuleFileNameW(mod, pathBuf, MAX_PATH)) {
-                    std::filesystem::path dir=std::filesystem::path(pathBuf).parent_path();
-                    std::ofstream f((dir / L"gusto-diaglog.txt"), std::ios::app);
-                    void* frames[2]{};
-                    RtlCaptureStackBackTrace(1, 2, frames, nullptr); // frames[0] = caller of this hook
-                    std::size_t txtLen = 0;
-                    while (txtLen < 48 && text[txtLen]) ++txtLen;
-                    if (f) f << "DagWrite tick=" << GetTickCount64()
-                             << " caller=" << frames[0]
-                             << " bracketed=" << bracketed
-                             << " text=" << std::string(text, txtLen) << "\n";
-                  }
-                }
-            }
-        }
-        return g_origChangeDag ? g_origChangeDag(self, dag, fontTexture, text) : 0;
-    }
-
     bool InstallNameplateHooks(
         HMODULE module,
         const ValidatedClient& validation)
@@ -1197,25 +1175,6 @@ namespace gusto::client::rof2
             &tint))
             return false;
         g_originalTint = reinterpret_cast<SetNameSpriteTintFn>(tint);
-
-        // TEMP DIAG: ChangeDagStringSprite detour (non-fatal if it fails;
-        // E9-aware steal like the hud_overlay runtime installs).
-        {
-            BYTE dagBytes[13]{};
-            if (runtimeBytes(0x4B0AA8, sizeof(dagBytes), dagBytes)) {
-                void* dagOrig = nullptr;
-                const std::size_t dagLen = dagBytes[0]==0xE9 ? 5 : sizeof(dagBytes);
-                if (InstallDetour(
-                    module, validation,
-                    0x4B0AA8,
-                    dagBytes, dagLen,
-                    reinterpret_cast<const void*>(&ChangeDagDiagHook),
-                    &dagOrig))
-                    g_origChangeDag = reinterpret_cast<ChangeDagDiagFn>(dagOrig);
-            }
-        }
-        // ChangeBoneStringSprite/AutoAttack setter hooks are RoF2-only
-        // (stage 5 remainder); their globals stay null and callers guard.
 
         InterlockedExchange(&g_installed, 1);
         return true;
