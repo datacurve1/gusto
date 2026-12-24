@@ -17,8 +17,6 @@
 #include <unordered_map>
 #include <array>
 #include <vector>
-#include <fstream>
-#include <filesystem>
 #include <cstdint>
 #include <climits>
 #include <cstdio>
@@ -94,19 +92,6 @@ namespace gusto::client::rof2
         }
 
         bool IsAttackingTargetNpc(void* self);
-        // TEMP DIAG writer shared by bracket hooks (remove after diagnosis).
-        void DiagBracketLine(ULONGLONG tick, const char* tag, const void* self, int id) {
-            HMODULE mod=nullptr;
-            if (GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS|GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
-                                   reinterpret_cast<LPCWSTR>(&DiagBracketLine), &mod) && mod) {
-              wchar_t pathBuf[MAX_PATH]{};
-              if (GetModuleFileNameW(mod, pathBuf, MAX_PATH)) {
-                std::filesystem::path dir=std::filesystem::path(pathBuf).parent_path();
-                std::ofstream f((dir / L"gusto-diaglog.txt"), std::ios::app);
-                if (f) f << tag << " tick=" << tick << " self=" << self << " id=" << id;
-              }
-            }
-        }
         bool BracketsAttacking(void* self);
         std::atomic_bool conColors{true}, pinkTarget{true}, attackBrackets{true}, attackFlash{true};
         std::atomic_bool targetBlink{true}, targetBlinkAttackOnly{false};
@@ -179,7 +164,7 @@ namespace gusto::client::rof2
         {
             // Bracket display debounces the raw autoattack byte: it can
             // drop between swings (and reads can transiently fail), which
-            // blinked >>Name<< in and out. Brackets stick for 1.5s after
+            // blinked >>Name<< in and out. Brackets stick for 8s after
             // the last attacking read on the same target; tint/flash
             // paths keep using the raw byte (Zeal semantics there).
             static void* lastTarget=nullptr;
@@ -197,40 +182,14 @@ namespace gusto::client::rof2
             const bool isNpc=typeRead && bracketType==kNpcType;
             bool atk=false;
             if (isNpc && IsAttackingTargetNpc(self)) { lastTarget=self; lastSeen=nowB; atk=true; }
-            const bool deb=isNpc && lastTarget==self && (nowB-lastSeen<=3000);
+            const bool deb=isNpc && lastTarget==self && (nowB-lastSeen<=8000);
             // Stay bracketed while combat with this target is recent: the
             // autoattack byte drops between swings (slow weapons), which
             // made >>Name<< vanish and reappear every swing cycle.
             std::uint16_t id16=0;SIZE_T got=0;
             const bool idRead=ReadProcessMemory(GetCurrentProcess(),static_cast<const BYTE*>(self)+0x94,&id16,sizeof(id16),&got)!=0 && got==sizeof(id16);
-            const bool rec=isNpc && idRead && HudRecentCombat(id16,6000);
+            const bool rec=isNpc && idRead && HudRecentCombat(id16,12000);
             const bool result=isNpc && (atk || deb || rec);
-            // TEMP DIAG (2026-12-24 brackets vanish mid-fight): log result
-            // transitions per spawn with the deciding path, plus strip
-            // events logged by the setter hooks below (StripDiag).
-            // Remove after diagnosis.
-            {
-              static std::unordered_map<void*,bool> diagLast;
-              auto it=diagLast.find(self);
-              if (it==diagLast.end() || it->second!=result) {
-                if (diagLast.size()>4096) diagLast.clear();
-                diagLast[self]=result;
-                DiagBracketLine(nowB, "BracketDiag", self, idRead?int(id16):-1);
-                HMODULE mod=nullptr;
-                if (GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS|GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
-                                       reinterpret_cast<LPCWSTR>(&BracketsAttacking), &mod) && mod) {
-                  wchar_t pathBuf[MAX_PATH]{};
-                  if (GetModuleFileNameW(mod, pathBuf, MAX_PATH)) {
-                    std::filesystem::path dir=std::filesystem::path(pathBuf).parent_path();
-                    std::ofstream f((dir / L"gusto-diaglog.txt"), std::ios::app);
-                    if (f) f << " id=" << (idRead?int(id16):-1) << " type=" << int(bracketType)
-                             << " typeRead=" << typeRead << " atk=" << atk
-                             << " deb=" << deb << " debAge=" << (lastTarget==self?static_cast<long long>(nowB-lastSeen):-1)
-                             << " rec=" << rec << " result=" << result << "\n";
-                  }
-                }
-              }
-            }
             return result;
         }
         void __fastcall ActorNameSetterHook(
@@ -749,42 +708,25 @@ namespace gusto::client::rof2
             // after combat until the sprite text regenerated).
             if (!entity || !show || !attackBrackets.load()) return result;
             const bool attacking = BracketsAttacking(entity);
-            auto diagBail = [&](const char* why) {
-                const auto* stB = GetClientState();
-                if (attacking && stB && stB->GetTarget()==entity) {
-                    DiagBracketLine(GetTickCount64(),"RewriteBail",entity,-1);
-                    HMODULE mod=nullptr;
-                    if (GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS|GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
-                                           reinterpret_cast<LPCWSTR>(&DiagBracketLine), &mod) && mod) {
-                      wchar_t pathBuf[MAX_PATH]{};
-                      if (GetModuleFileNameW(mod, pathBuf, MAX_PATH)) {
-                        std::filesystem::path dir=std::filesystem::path(pathBuf).parent_path();
-                        std::ofstream f((dir / L"gusto-diaglog.txt"), std::ios::app);
-                        if (f) f << " why=" << why << "\n";
-                      }
-                    }
-                }
-                return result;
-            };
-            if (!IsReadableRange(entity, addresses::PlayerClientReferenceSize)) return diagBail("range");
+            if (!IsReadableRange(entity, addresses::PlayerClientReferenceSize)) return result;
             const auto* entityBytes = static_cast<const BYTE*>(entity);
             void* actorInfo = nullptr;
-            if (!ReadValue(entityBytes + 0x84, actorInfo) || !actorInfo) return diagBail("actorInfo");
+            if (!ReadValue(entityBytes + 0x84, actorInfo) || !actorInfo) return result;
             void* dag = nullptr;
-            if (!ReadValue(static_cast<const BYTE*>(actorInfo) + 0x288, dag) || !dag) return diagBail("dag");
+            if (!ReadValue(static_cast<const BYTE*>(actorInfo) + 0x288, dag) || !dag) return result;
             void* sprite = nullptr;
-            if (!ReadValue(static_cast<const BYTE*>(dag) + 0x8, sprite) || !sprite) return diagBail("sprite");
+            if (!ReadValue(static_cast<const BYTE*>(dag) + 0x8, sprite) || !sprite) return result;
             std::uint32_t magic = 0;
-            if (!ReadValue(static_cast<const BYTE*>(sprite), magic) || magic != 0x51) return diagBail("magic");
+            if (!ReadValue(static_cast<const BYTE*>(sprite), magic) || magic != 0x51) return result;
             int fontTexture = 0, worldStarted = 0;
-            if (!ReadValue(static_cast<const BYTE*>(self) + 0x2ca4, worldStarted) || !worldStarted) return diagBail("worldFont");
-            if (!ReadValue(static_cast<const BYTE*>(self) + 0x2e08, fontTexture) || !fontTexture) return diagBail("curText");
+            if (!ReadValue(static_cast<const BYTE*>(self) + 0x2ca4, worldStarted) || !worldStarted) return result;
+            if (!ReadValue(static_cast<const BYTE*>(self) + 0x2e08, fontTexture) || !fontTexture) return result;
             const char* curText = nullptr;
             std::uint32_t curLen = 0;
-            if (!ReadValue(static_cast<const BYTE*>(sprite) + 0x18, curText) || !curText) return diagBail("curLen");
-            if (!ReadValue(static_cast<const BYTE*>(sprite) + 0x1c, curLen)) return diagBail("lenMismatch");
+            if (!ReadValue(static_cast<const BYTE*>(sprite) + 0x18, curText) || !curText) return result;
+            if (!ReadValue(static_cast<const BYTE*>(sprite) + 0x1c, curLen)) return result;
             std::size_t checkedLen = 0;
-            if (!ReadableStringLength(curText, 480, checkedLen) || checkedLen != curLen) return diagBail("changeAddr");
+            if (!ReadableStringLength(curText, 480, checkedLen) || checkedLen != curLen) return result;
             const std::string bracketed = hud::AttackNameplate(std::string(curText, curLen), attacking);
             if (bracketed == std::string_view(curText, curLen)) return result;
             const auto changeAddr = ResolvePreferredVA(g_module, 0x4B0AA8, 1);
@@ -851,46 +793,6 @@ namespace gusto::client::rof2
                     const bool atkEval=matches && BracketsAttacking(target);
                     formatted=hud::AttackNameplate(body,attackBrackets && atkEval);
                     replacement=formatted.c_str();
-                    // TEMP DIAG: setter identity when the scoped spawn is
-                    // the current target (actor vs targetActor equality).
-                    if (currentNameSpawn && target && currentNameSpawn==target) {
-                        DiagBracketLine(GetTickCount64(),"SetterId",actor,-1);
-                        HMODULE mod=nullptr;
-                        if (GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS|GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
-                                               reinterpret_cast<LPCWSTR>(&DiagBracketLine), &mod) && mod) {
-                          wchar_t pathBuf[MAX_PATH]{};
-                          if (GetModuleFileNameW(mod, pathBuf, MAX_PATH)) {
-                            std::filesystem::path dir=std::filesystem::path(pathBuf).parent_path();
-                            std::ofstream f((dir / L"gusto-diaglog.txt"), std::ios::app);
-                            if (f) f << " actorEqTargetActor=" << (targetActor==actor)
-                                     << " actorEqContext=" << (contextActor==actor)
-                                     << " matches=" << matches << " atkEval=" << atkEval
-                                     << " bodyBracketed=" << (body.rfind(">>",0)==0) << "\n";
-                          }
-                        }
-                    }
-                    // TEMP DIAG: setter writes for the target's actor (or the
-                    // scoped spawn's actor) that strip brackets.
-                    if ((target && targetActor==actor) || (currentNameSpawn && contextActor==actor)) {
-                        const bool wouldAtk=target?BracketsAttacking(target):false;
-                        if (!(attackBrackets && atkEval)) {
-                            const ULONGLONG nowD=GetTickCount64();
-                            DiagBracketLine(nowD,"StripDiag-Setter",actor,-1);
-                            HMODULE mod=nullptr;
-                            if (GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS|GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
-                                                   reinterpret_cast<LPCWSTR>(&DiagBracketLine), &mod) && mod) {
-                              wchar_t pathBuf[MAX_PATH]{};
-                              if (GetModuleFileNameW(mod, pathBuf, MAX_PATH)) {
-                                std::filesystem::path dir=std::filesystem::path(pathBuf).parent_path();
-                                std::ofstream f((dir / L"gusto-diaglog.txt"), std::ios::app);
-                                if (f) f << " bone=" << arg1 << " matches=" << matches
-                                         << " atkEval=" << atkEval << " wouldAtk=" << wouldAtk
-                                         << " scopedIsTarget=" << (currentNameSpawn&&currentNameSpawn==target)
-                                         << " bodyBracketed=" << (body.rfind(">>",0)==0) << "\n";
-                              }
-                            }
-                        }
-                    }
                 }
             }
 
@@ -1025,25 +927,7 @@ namespace gusto::client::rof2
             const auto original=g_originalChangeBoneStringSprite;
             if (!original) return;
             NameplateScope scope(self);
-            if (bone!=kNameSpriteBone || !text) {
-                // TEMP DIAG: unbracketed passthrough writes for the target.
-                const auto* stD=GetClientState();
-                if (stD && stD->GetTarget()==self && bone!=kNameSpriteBone) {
-                    const ULONGLONG nowD=GetTickCount64();
-                    DiagBracketLine(nowD,"StripDiag-BonePass",self,-1);
-                    HMODULE mod=nullptr;
-                    if (GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS|GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
-                                           reinterpret_cast<LPCWSTR>(&DiagBracketLine), &mod) && mod) {
-                      wchar_t pathBuf[MAX_PATH]{};
-                      if (GetModuleFileNameW(mod, pathBuf, MAX_PATH)) {
-                        std::filesystem::path dir=std::filesystem::path(pathBuf).parent_path();
-                        std::ofstream f((dir / L"gusto-diaglog.txt"), std::ios::app);
-                        if (f) f << " bone=" << bone << " textNull=" << (text==nullptr) << "\n";
-                      }
-                    }
-                }
-                original(self,bone,text); return;
-            }
+            if (bone!=kNameSpriteBone || !text) { original(self,bone,text); return; }
             std::size_t length=0;
             if (!ReadableStringLength(text,480,length)) { original(self,bone,text); return; }
             BYTE type=255;
