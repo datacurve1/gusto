@@ -3228,6 +3228,129 @@ const std::unordered_map<int,std::string>& SpellNames() {
   if(!names.empty())loaded=true;
   return names;
 }
+
+// Detrimental spell landing messages mined from spells_us/en.txt at runtime
+// (Beneficial flag field 71 == 0): field 6 = CastOnYou (victim sees it),
+// field 7 = CastOnOther suffix (observers see "<Victim><suffix>"). Covers
+// every detrimental spell's actual wear text (Root: "Your feet adhere to
+// the ground." / " adheres to the ground."), which phrase patterns miss.
+struct DetrimentalZapMessages {
+  bool loaded = false;
+  std::unordered_set<std::string> selfMsgs;
+  std::vector<std::string> otherSuffixes; // lowercased, longest first
+};
+const DetrimentalZapMessages& LoadDetrimentalZapMessages() {
+  static DetrimentalZapMessages msgs;
+  if (msgs.loaded) return msgs;
+  auto trimEnd = [](std::string s) {
+    while (!s.empty() && (s.back() == ' ' || s.back() == '\r' || s.back() == '\n')) s.pop_back();
+    return s;
+  };
+  auto finishSuffixes = [&](std::unordered_set<std::string>& set) {
+    msgs.otherSuffixes.assign(set.begin(), set.end());
+    std::sort(msgs.otherSuffixes.begin(), msgs.otherSuffixes.end(),
+              [](const std::string& a, const std::string& b) { return a.size() > b.size(); });
+  };
+  for (const auto* fname : {"spells_us.txt", "spells_en.txt"}) {
+    const auto path = SpellGameDirectory() / fname;
+    std::error_code ec;
+    if (ec || std::filesystem::file_size(path, ec) > 128 * 1024 * 1024) continue;
+    std::ifstream input(path);
+    if (!input) continue;
+    std::unordered_set<std::string> suffixSet;
+    for (std::string line; std::getline(input, line);) {
+      std::vector<std::string> f;
+      f.reserve(72);
+      std::size_t pos = 0;
+      while (f.size() <= 71) {
+        const auto sep = line.find('^', pos);
+        if (sep == std::string::npos) { f.push_back(line.substr(pos)); break; }
+        f.push_back(line.substr(pos, sep - pos));
+        pos = sep + 1;
+      }
+      if (f.size() <= 71 || f[71] != "0") continue; // Beneficial==0: detrimental only
+      if (f.size() > 6) {
+        std::string m = trimEnd(hud::LowerAscii(f[6]));
+        if (!m.empty()) msgs.selfMsgs.insert(std::move(m));
+      }
+      if (f.size() > 7) {
+        std::string m = trimEnd(hud::LowerAscii(f[7]));
+        if (m.size() > 3) suffixSet.insert(std::move(m));
+      }
+    }
+    finishSuffixes(suffixSet);
+    msgs.loaded = true;
+    return msgs;
+  }
+  // Fallback: client SPELLMGR (SpellType@0x87==0; CastOnYou@0xE4, CastOnAnother@0xE8).
+  void* mgr = nullptr;
+  if (const auto ma = VA(0x805cb0, sizeof(void*))) Read(reinterpret_cast<void*>(ma), 0, mgr);
+  if (!mgr) return msgs; // not ready yet; retry on a later chat line
+  std::array<void*, 4000> ptrs{};
+  if (!Read(mgr, 0, ptrs)) return msgs;
+  auto readStr = [](const char* p, std::string& out) {
+    if (!p) return false;
+    char buf[192]{};
+    if (!Read(p, 0, buf)) return false;
+    out = buf;
+    return !out.empty();
+  };
+  std::unordered_set<std::string> suffixSet;
+  for (int id = 1; id < 4000; ++id) {
+    void* spell = ptrs[id];
+    if (!spell) continue;
+    BYTE type = 1;
+    if (!Read(spell, 0x87, type) || type != 0) continue;
+    const char* p = nullptr;
+    std::string s;
+    if (Read(spell, 0xE4, p) && readStr(p, s)) {
+      std::string m = trimEnd(hud::LowerAscii(s));
+      if (!m.empty()) msgs.selfMsgs.insert(std::move(m));
+    }
+    if (Read(spell, 0xE8, p) && readStr(p, s)) {
+      std::string m = trimEnd(hud::LowerAscii(s));
+      if (m.size() > 3) suffixSet.insert(std::move(m));
+    }
+  }
+  finishSuffixes(suffixSet);
+  msgs.loaded = true;
+  return msgs;
+}
+// Match a chat line against detrimental CastOnYou/CastOnOther messages.
+// Returns the victim subject ("You" for self messages, else the name
+// prefix before the CastOnOther suffix).
+bool MatchDetrimentalSpellMessage(std::string_view text, std::string &subject) {
+  subject.clear();
+  std::string_view t = text;
+  while (!t.empty() && (t.front() == ' ' || t.front() == '\t')) t.remove_prefix(1);
+  if (!t.empty() && t.front() == '[') {
+    const auto close = t.find("] ");
+    if (close != std::string_view::npos && close < 32) t.remove_prefix(close + 2);
+  }
+  const std::string low = hud::LowerAscii(std::string(t));
+  if (low.rfind("you resist", 0) == 0 || low.find(" says") != std::string::npos ||
+      low.find(" tells") != std::string::npos)
+    return false; // resists and quoted say/tell lines never zap
+  const auto& msgs = LoadDetrimentalZapMessages();
+  for (const auto& m : msgs.selfMsgs) {
+    if (low.size() < m.size() || low.compare(0, m.size(), m) != 0) continue;
+    if (low.size() > m.size() && low[m.size()] != ' ' && low[m.size()] != '.') continue;
+    subject = "You";
+    return true;
+  }
+  for (const auto& sfx : msgs.otherSuffixes) {
+    if (low.size() <= sfx.size()) continue;
+    if (low.compare(low.size() - sfx.size(), sfx.size(), sfx) != 0) continue;
+    std::string subj(t.substr(0, t.size() - sfx.size()));
+    while (!subj.empty() && subj.front() == ' ') subj.erase(subj.begin());
+    while (!subj.empty() && subj.back() == ' ') subj.pop_back();
+    if (subj.empty()) continue;
+    subject = subj;
+    return true;
+  }
+  return false;
+}
+
 // Sample own buffs from GAMECHARINFO (Quarm): Buff[15] at +0x264 and
 // BuffsExt[15] at +0xDF2, _GAMEBUFFINFO size 0x0A (SpellId WORD+4, Ticks
 // WORD+6 in 6-second units; active iff SpellId != 0xFFFF). One checked
@@ -12080,7 +12203,8 @@ void HudChatText(const char* text, int chatColor) {
     std::string saySpeaker, sayMessage;
     std::string detSubject;
     const bool detHit = hud::ParseDetrimentalSpellHit(line, detSubject);
-    const bool detEffect = !detHit && hud::ParseDetrimentalEffect(line, detSubject);
+    bool detEffect = !detHit && hud::ParseDetrimentalEffect(line, detSubject);
+    if (!detHit && !detEffect) detEffect = MatchDetrimentalSpellMessage(line, detSubject); // spell-specific CastOnYou/CastOnOther texts from spells_en.txt
     if (cfg.zapDetrimental && (detHit || detEffect)) { // detrimental spell hit/effect: red-border zap over the victim's head
       std::string_view dline = line;
       while (!dline.empty() && (dline.front() == ' ' || dline.front() == '\t')) dline.remove_prefix(1);
