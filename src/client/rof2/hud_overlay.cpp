@@ -8972,6 +8972,7 @@ void DrawLevelUpTexts(IDirect3DDevice8* device, const D3DMATRIX& vp, hud::Point 
   // LEVEL UP! gold bevelled letters (Blender mesh, levelup_art.hpp), drawn
   // like life_fx ghosts/jesters: billboarded world-space triangle soup in
   // the world pass, depth-tested, slowly rising (LEVEL DOWN! blue, sinking) and fading over ~3.5s.
+  // LEVEL UP! also emits gold sparkle particles (the "ding" shine) around the letters.
   if (!cfg.levelUpText || !device) return;
   std::erase_if(levelUpFx, [&](const LevelUpFx& f) { return now >= f.born && now - f.born >= 3500; });
   if (levelUpFx.empty()) return;
@@ -9029,6 +9030,43 @@ void DrawLevelUpTexts(IDirect3DDevice8* device, const D3DMATRIX& vp, hud::Point 
                           base + v.z * scale, alphaBits | (v.color & 0xffffffu)});
     }
     device->DrawPrimitiveUP(D3DPT_TRIANGLELIST, UINT(vertices.size() / 3), vertices.data(), sizeof(levelup_art::Vertex));
+    if (!fx.down && opacity > 0.f) {
+      // Gold sparkle particles around the rising letters: deterministic
+      // per-effect drift + twinkle, drawn as small diamond billboards.
+      std::vector<levelup_art::Vertex> sparks;
+      sparks.reserve(36 * 6);
+      std::uint32_t rng = std::uint32_t(fx.born) ^ (fx.targetId * 2654435761u) ^ 0x9e3779b9u;
+      auto rnd = [&]() { rng = rng * 1664525u + 1013904223u; return float(rng >> 8) / 16777216.f; };
+      const float tt = float(age) / 3500.f;
+      for (int pi = 0; pi < 36; ++pi) {
+        const float lx = (rnd() - 0.5f) * 3.6f;
+        const float ly = (rnd() - 0.5f) * 0.4f;
+        const float lz = rnd() * 1.5f;
+        const float speed = 0.8f + rnd() * 0.9f;
+        const float phase = rnd() * 6.2831853f;
+        const float tw = 0.5f + 0.5f * std::sin(float(age) * 0.012f * speed + phase);
+        const float sa = opacity * (0.15f + 0.85f * tw * tw);
+        if (sa <= 0.02f) continue;
+        const float half = (0.05f + rnd() * 0.09f) * pop * (0.6f + 0.4f * tw);
+        const float ex = lx * (1.f + 0.15f * tt);
+        const float cx = spawn->position.x + rightX * ex - frontX * ly;
+        const float cy = spawn->position.y + rightY * ex - frontY * ly;
+        const float cz = base + lz + tt * 1.2f;
+        const std::uint32_t scol = (std::uint32_t(sa * 255.f) << 24) | (rnd() > 0.7f ? 0xfff0beu : 0xffd76eu);
+        const float tx = cx, ty = cy, tz = cz + half;
+        const float bx2 = cx, by2 = cy, bz2 = cz - half;
+        const float rx2 = cx + rightX * half, ry2 = cy + rightY * half;
+        const float lx2 = cx - rightX * half, ly2 = cy - rightY * half;
+        sparks.push_back({tx, ty, tz, scol});
+        sparks.push_back({rx2, ry2, cz, scol});
+        sparks.push_back({bx2, by2, bz2, scol});
+        sparks.push_back({tx, ty, tz, scol});
+        sparks.push_back({bx2, by2, bz2, scol});
+        sparks.push_back({lx2, ly2, cz, scol});
+      }
+      if (!sparks.empty())
+        device->DrawPrimitiveUP(D3DPT_TRIANGLELIST, UINT(sparks.size() / 3), sparks.data(), sizeof(levelup_art::Vertex));
+    }
   }
   if (ownSaved) device->ApplyStateBlock(saved);
   if (transforms) { device->SetTransform(D3DTS_WORLD, &world); device->SetTransform(D3DTS_VIEW, &view); device->SetTransform(D3DTS_PROJECTION, &projection); }
