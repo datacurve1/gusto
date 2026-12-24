@@ -2228,7 +2228,7 @@ void Action(int a) {
   case 210:case 211:barEdit=(barEdit+(a==210?3:1))%4;break;
   case 213:case 214:cfg.npcHpColor=barColors[(std::max(0,BarColorIndex(cfg.npcHpColor))+(a==213?8:1))%9];break;
   case 212:cfg.barRpg=!cfg.barRpg;break;
-  case 215:cfg.playerBarsOverlay=!cfg.playerBarsOverlay;break;
+  case 215:break; // player bars always Under UI now (see DrawOverheadBars)
   case 200:case 201:cfg.barWidths[barEdit]=std::clamp(cfg.barWidths[barEdit]+(a==200?-4.f:4.f),24.f,160.f);break;
   case 202:case 203:cfg.barHeights[barEdit]=std::clamp(cfg.barHeights[barEdit]+(a==202?-1.f:1.f),2.f,16.f);break;
   case 204:case 205:case 206:case 207:case 208:case 209:{
@@ -3494,6 +3494,11 @@ bool NpcModelVisible(const HudSpawn& spawn,const ActorFields& actor,const NpcVis
 }
 void DrawOverheadBars(void *render,const D3DVIEWPORT8& view,const PlayerSnapshot& player,int pass=0,const NpcVisibilityContext* fixtureVisibility=nullptr) {
   if (!cfg.hpBars && !cfg.manaBars && !cfg.staminaBars) return;
+  // All overhead bars draw in the world pass (pass 1), behind native UI
+  // and Gusto Chat. The former player-bars overlay pass (pass 2, after
+  // UI) is retired per user request (2026-12-24); cfg.playerBarsOverlay
+  // is kept only for ini compatibility.
+  if (pass == 2) return;
   D3DMATRIX vp{};
   vp=g_viewProj; if(!g_viewProjValid) return;
   auto state=GetClientState();
@@ -3549,12 +3554,7 @@ void DrawOverheadBars(void *render,const D3DVIEWPORT8& view,const PlayerSnapshot
   candidates.clear();
   const Point playerPos{player.x,player.y,player.z};
   for (const auto &e:hudSpawns) {
-    // Pass 1 is the world pass (before native labels/UI), pass 2 is the
-    // overlay pass (after UI). Player bars follow the layer setting;
-    // NPC/pet bars always stay in the world pass. Pass 0 draws everything.
-    if((pass==1 && e.type==0 && cfg.playerBarsOverlay)||
-       (pass==2 && e.type!=0)||
-       (pass==2 && e.type==0 && !cfg.playerBarsOverlay))continue;
+    // Pass 1 (world) draws every bar type (see pass==2 return above).
     if ((e.id==localId && !cfg.barSelf) ||
         (e.owner ? !cfg.barPets : e.type==0 ? !cfg.barPlayers : !cfg.barNpcs) ||
         (cfg.barsTargetOnly && e.object!=target))
@@ -4236,7 +4236,7 @@ void DrawMenu(const D3DVIEWPORT8 &view) {
     row("Player bars",cfg.barPlayers,47); row("NPC bars",cfg.barNpcs,48);
     row("Pet bars",cfg.barPets,49); row("My own bars",cfg.barSelf,50);
     row("Target only",cfg.barsTargetOnly,51);
-    adjust(std::string("All player bars layer: ")+(cfg.playerBarsOverlay?"Over UI":"Under UI"),215,215);
+    action("All player bars layer: Under UI (behind chat)",215);
     adjust("Maximum distance: "+std::to_string(int(cfg.barRange)),52,53);
     const char* resources[]={"Player HP","Mana","Stamina","NPC HP"};
     adjust(std::string("Edit bar: ")+resources[barEdit],210,211);
