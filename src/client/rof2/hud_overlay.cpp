@@ -9280,12 +9280,11 @@ void DrawSpellCritImpacts(IDirect3DDevice8* device, const D3DMATRIX& vp, hud::Po
     if (lt >= 0 && lt < 800) {
       const float eu = float(lt) / 800.f;
       const float fade = (1.f - eu) * (1.f - eu);
-      const float domeScale = (0.6f + 2.1f * std::min(1.f, float(lt) / 300.f)) * (1.f - 0.25f * eu);
+      const float domeScale = (0.8f + 4.2f * std::min(1.f, float(lt) / 300.f)) * (1.f - 0.25f * eu); // round hemisphere: radius ~5 (10 across, ~5 high at peak)
       const float dcz = anchor.z; // dome rises from the ground at the victim's feet
-      const float domeH = (1.5f + 8.5f * std::min(1.f, float(lt) / 350.f)) * (1.f - 0.2f * eu); // grows to ~10 units high
       const std::uint32_t domeAlpha = std::uint32_t(fade * 255.f) << 24;
       for (const auto& v : spellcrit_art::Dome) {
-        const float lx = v.x * domeScale, ly = v.y * domeScale, lz = v.z * domeH;
+        const float lx = v.x * domeScale, ly = v.y * domeScale, lz = v.z * domeScale;
         verts.push_back({px + rightX * lx - frontX * ly, py + rightY * lx - frontY * ly, dcz + lz, domeAlpha | (v.color & 0xffffffu)});
       }
       std::uint32_t rng = fx.seed ? fx.seed : 1u;
@@ -9360,7 +9359,7 @@ void DrawDizzyFx(IDirect3DDevice8* device, const D3DMATRIX& vp, hud::Point camer
     float length = std::hypot(dx, dy);
     if (!std::isfinite(length) || length < .01f) { dx = 0; dy = -1; length = 1; }
     const float frontX = dx / length, frontY = dy / length, rightX = -frontY, rightY = frontX;
-    const float cz0 = anchor.z + spawn->height + 0.5f;
+    const float cz0 = std::max(anchor.z + spawn->height * 0.55f, anchor.z + spawn->height + 0.5f - 5.0f); // orbit brought down 5 units (clamped at head level)
     const float phase0 = float(fx.seed % 628u) / 100.f;
     const std::uint32_t aBits = std::uint32_t(fade * 255.f) << 24;
     for (int k = 0; k < 7; ++k) {
