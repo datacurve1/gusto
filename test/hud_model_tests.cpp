@@ -221,6 +221,13 @@ int main() {
       Check(!IsServerWideSystemMessage("MESSAGE OF THE DAY: Welcome to Project Quarm!"),"server MOTD excluded");
       Check(!IsServerWideSystemMessage("Guild Message of the Day: raid at 8pm"),"guild MOTD excluded");
       Check(!IsServerWideSystemMessage("Dongru says, '[SYSTEM]The server will shut down'"),"quoted system tag excluded");
+      { std::string atk;
+        Check(ParseMeleeCritAttacker("Dongru Scores a critical hit!(378)",atk)&&atk=="Dongru","melee crit attacker parses");
+        Check(ParseMeleeCritAttacker("[11:39:03 PM] A Diaku Sentry Scores a critical hit!(111)",atk)&&atk=="A Diaku Sentry","stamped melee crit attacker parses");
+        Check(!ParseMeleeCritAttacker("You deliver a critical blast! (450)",atk),"spell crit is not melee");
+        Check(!ParseMeleeCritAttacker("Dongru tells the guild, 'Dongru Scores a critical hit!(1)'",atk),"quoted crit is not a crit");
+        Check(!ParseMeleeCritAttacker("Dongru hits a Diaku Sentry for 378 points of damage.",atk),"normal hit is not a crit");
+      }
     }
     Check(!ParseSayChatLine("Bob tells you, 'x'",sp,msg),"tell-to-you is not say");
     {

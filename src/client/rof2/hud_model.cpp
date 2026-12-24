@@ -633,6 +633,25 @@ bool IsServerWideSystemMessage(std::string_view text) {
   if (LowerAscii(std::string(t)).find("message of the day") != std::string::npos) return false;
   return t.size() >= 8 && t.compare(0, 8, "[SYSTEM]") == 0 && (t.size() == 8 || t[8] == ' ');
 }
+bool ParseMeleeCritAttacker(std::string_view text, std::string &attacker) {
+  attacker.clear();
+  std::string_view t = text;
+  while (!t.empty() && (t.front() == ' ' || t.front() == '\t')) t.remove_prefix(1);
+  if (!t.empty() && t.front() == '[') {
+    const auto close = t.find(']');
+    if (close != std::string_view::npos && close < 32) {
+      t.remove_prefix(close + 1);
+      while (!t.empty() && t.front() == ' ') t.remove_prefix(1);
+    }
+  }
+  const std::size_t pos = t.find(" Scores a critical hit!(");
+  if (pos == std::string_view::npos || pos == 0) return false;
+  std::string_view name = t.substr(0, pos);
+  while (!name.empty() && name.back() == ' ') name.remove_suffix(1);
+  if (name.empty() || name.find('\'') != std::string_view::npos || name.find(',') != std::string_view::npos) return false;
+  attacker = std::string(name);
+  return true;
+}
 bool IsDetrimentalEffectOnYou(std::string_view text) {
   std::string subject;
   return ParseDetrimentalEffect(text, subject) && LowerAscii(subject) == "you";

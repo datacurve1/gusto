@@ -6149,7 +6149,7 @@ void CaptureZealDamage(const void* dmg){
   else if(toMe)HudNoteCombatDamage(source);
   if(damage<=0)return; // Zeal add_damage guard (heals via HPUpdate)
   Guard guard;
-  if (!isSpell && (damage >= cfg.bigHit || type == 8)) QueueCritImpact(target, GetTickCount64()); // melee crit impact marks
+  if (source && target && source != target) { const auto linkNow = GetTickCount64(); lastAttackerByVictim[target] = {source, linkNow}; lastVictimByAttacker[source] = {target, linkNow}; } // recent-victim map for crit-line victim resolution
   if(!cfg.floating||!(mine||(toMe&&cfg.self)||cfg.others))return;
   if(isSpell?!cfg.spells:!cfg.melee)return;
   if(effects.size()>=256)effects.erase(effects.begin());
@@ -6182,7 +6182,6 @@ void CaptureHit(void *packet) {
       lastVictimByAttacker[source]={target,linkNow};
     }
     bool isSpell = spell > 0;
-    if (!isSpell && damage > 0 && damage >= cfg.bigHit) QueueCritImpact(target, GetTickCount64());
     bool mine = source == localId || (petId && source == petId),
          toMe = target == localId;
     if (cfg.floating && (mine || (toMe && cfg.self) || cfg.others) &&
@@ -12569,6 +12568,39 @@ void HudChatText(const char* text, int chatColor) {
     for (const auto& e : hudSpawns) if (e.id == localId) { QueueLevelUpFx(e, GetTickCount64(), cfg.levelTextMode == 1 ? 2 : 0); break; }
   } else if (cfg.levelTextMode != 0 && line.find("You LOST a level!") != std::string_view::npos) {
     for (const auto& e : hudSpawns) if (e.id == localId) { QueueLevelUpFx(e, GetTickCount64(), 1); break; }
+  }
+  if (cfg.critImpact) { // true melee crits (eqstr 1023): victim = your target for your crits, attacker's recent victim otherwise
+    std::string critAttacker;
+    if (hud::ParseMeleeCritAttacker(line, critAttacker)) {
+      auto critKey = [](std::string_view n) {
+        std::string k = hud::LowerAscii(MercBaseName(n));
+        std::string out;
+        for (char c : k) {
+          if (static_cast<unsigned char>(c) == 39) break;
+          if (c == '_') c = ' ';
+          if (c >= '0' && c <= '9') continue;
+          out += c;
+        }
+        while (!out.empty() && out.back() == ' ') out.pop_back();
+        std::size_t b = 0;
+        while (b < out.size() && out[b] == ' ') ++b;
+        return out.substr(b);
+      };
+      const std::string wantAtk = critAttacker == "You" ? std::string() : critKey(critAttacker);
+      const HudSpawn* atk = nullptr;
+      if (!wantAtk.empty()) for (const auto& e : hudSpawns) if (critKey(e.name) == wantAtk) { atk = &e; break; }
+      const HudSpawn* victim = nullptr;
+      if (critAttacker == "You" || (atk && atk->id == localId)) {
+        void* tgt = GetClientState() ? GetClientState()->GetTarget() : nullptr;
+        std::uint16_t tid = 0;
+        if (tgt && Read(tgt, 0x94, tid)) for (const auto& e : hudSpawns) if (e.id == tid) { victim = &e; break; }
+      } else if (atk) {
+        const auto it = lastVictimByAttacker.find(atk->id);
+        if (it != lastVictimByAttacker.end() && GetTickCount64() - it->second.born < 3000)
+          for (const auto& e : hudSpawns) if (e.id == it->second.other) { victim = &e; break; }
+      }
+      if (victim) QueueCritImpact(victim->id, GetTickCount64());
+    }
   }
   if(cfg.chatBubblesPlayers||cfg.chatBubblesNpcs){
     std::string saySpeaker, sayMessage;

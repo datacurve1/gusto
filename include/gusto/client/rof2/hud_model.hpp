@@ -99,6 +99,10 @@ bool ParseDetrimentalEffect(std::string_view text, std::string &subject);
 // down in 30 minutes..."), stamped or not. MOTD lines (server or guild)
 // are excluded.
 bool IsServerWideSystemMessage(std::string_view text);
+// Parses eqstr 1023 melee criticals ("%1 Scores a critical hit!(%2)"),
+// returning the attacker name (timestamp prefix stripped). Spell crits
+// (eqstr 428/1040) and quoted occurrences are false.
+bool ParseMeleeCritAttacker(std::string_view text, std::string &attacker);
 bool ParseSayChatLine(std::string_view text, std::string &speaker,
                       std::string &message);
 struct ChatBubbleSegment {
