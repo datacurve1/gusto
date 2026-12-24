@@ -848,6 +848,7 @@ void Load() {
         for(wchar_t c:sndBuf){ if(!c)break; text.push_back(c<128?char(c):' '); }
         const int idx=hud::FindNotificationSound(text);
         if(idx>=0)field=hud::kNotificationSounds[idx].label;
+        else field=text; // sound-bite filename from gusto-sounds (validated when played/cycled)
       }
     };
     loadSoundName(L"TellSoundFile",cfg.tellSoundName);
@@ -1562,6 +1563,7 @@ struct AdvInputMenuRow { Button rect; int idx = 0; };
 std::vector<AdvInputMenuRow> advInputMenuRows;
 std::vector<AdvChatLine> advChatLines;
 int advChatScroll = 0; // lines scrolled up from the bottom (0 = follow)
+float advTabScroll = 0; // horizontal scroll offset (px) for the chat filter-chip row
 bool advChatStick = true; // follow newest messages unless user scrolled up
 std::string advChatInput;
 std::size_t advChatCursor = 0;
@@ -1617,7 +1619,7 @@ std::vector<std::string> advChatHistory;
 int advChatHistIdx = -1;
 bool advDragging = false, advResizing = false;
 float advDragDX = 0, advDragDY = 0, advResizeStartX = 0, advResizeStartY = 0, advResizeStartW = 0, advResizeStartH = 0;
-Button advChatBounds{-100,-100,0,0,0}, advTitleRect{}, advInputRect{}, advResizeRect{}, advCloseRect{}, advClearRect{}, advMinRect{};
+Button advChatBounds{-100,-100,0,0,0}, advTitleRect{}, advInputRect{}, advResizeRect{}, advCloseRect{}, advClearRect{}, advMinRect{}, advChipRowRect{};
 struct AdvHit {
   Button rect{};
   int kind = 0; // 1=item link, 2=dialog, 3=url, 4=sound
@@ -1895,10 +1897,17 @@ void CyclePaletteColor(std::uint32_t& slot,int dir){
 extern int tellSoundId;
 extern int inviteSoundAssetId;
 void CycleSoundSetting(std::string& setting,int& cache,int dir){
-  int idx=hud::FindNotificationSound(setting); if(idx<0)idx=0;
-  const int n=hud::NotificationSoundCount;
-  idx=((idx+dir)%n+n)%n;
-  setting=hud::kNotificationSounds[idx].label; cache=-1;
+  AdvReloadSounds(); // fresh gusto-sounds list (built-in waves first, then your sound bites)
+  std::vector<std::string> opts;
+  for (int i = 0; i < hud::NotificationSoundCount; ++i) opts.push_back(hud::kNotificationSounds[i].label);
+  for (const auto& f : advSoundFiles) opts.push_back(f);
+  int idx = -1;
+  for (int i = 0; i < int(opts.size()); ++i) if (opts[i] == setting) { idx = i; break; }
+  if (idx < 0) idx = std::max(0, hud::FindNotificationSound(setting));
+  const int n = int(opts.size());
+  idx = ((idx + dir) % n + n) % n;
+  setting = opts[idx];
+  cache = -1;
 }
 void CycleRingTexture(int dir);
 void Action(int a) {
@@ -1908,6 +1917,8 @@ void Action(int a) {
 
   if (a == 326) { advSoundOpen = !advSoundOpen; if (advSoundOpen) { advEmoteOpen = false; AdvReloadSounds(); advPanelScroll = 0; } else advSearchFocus = 0; return; }
   if (a == 327) { advEmoteOpen = !advEmoteOpen; if (advEmoteOpen) { advSoundOpen = false; AdvReloadEmotes(); advPanelScroll = 0; } else advSearchFocus = 0; return; }
+  if (a == 868) { advTabScroll = std::max(0.f, advTabScroll - 80.f); return; } // tab row scroll left
+  if (a == 869) { advTabScroll += 80.f; return; } // tab row scroll right (clamped at draw)
   if (a >= 10000) { // sound panel items (moved out of the 400s: collided with Colors actions 500-595)
     const int idx = a - 10000;
     EnsureAdvSoundsLoaded();
@@ -2517,7 +2528,9 @@ LRESULT CALLBACK HudWndProc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp) {
         bool scrolled = false;
         if (delta) {
           if (cfg.advChat && advChatBounds.w > 0 && Inside(x, y, advChatBounds)) {
-            if (advSoundOpen || advEmoteOpen) {
+            if (advChipRowRect.w > 0 && Inside(x, y, advChipRowRect)) {
+              advTabScroll = std::clamp(advTabScroll + (delta > 0 ? -40.f : 40.f), 0.f, 100000.f); // wheel over tab row scrolls tabs
+            } else if (advSoundOpen || advEmoteOpen) {
               advPanelScroll = std::clamp(advPanelScroll + (delta > 0 ? -3 : 3), 0, 100000); // inverted: wheel up = toward top
             } else {
               advChatScroll = std::clamp(advChatScroll + (delta > 0 ? 3 : -3), 0, 1000000);
@@ -3137,6 +3150,12 @@ int TakpWaveIndexForLabel(const char* label){
   return -1;
 }
 void PlayNotificationSound(const std::string& settingName,int& cacheId){
+  EnsureAdvSoundsLoaded();
+  for (const auto& f : advSoundFiles) { // user sound bite from gusto-sounds
+    if (f != settingName) continue;
+    PlayAdvSound((SpellGameDirectory() / L"gusto-sounds" / std::wstring(f.begin(), f.end())).string());
+    return;
+  }
   const int idx=hud::FindNotificationSound(settingName);
   if(idx<0){
     return;
@@ -6542,7 +6561,8 @@ void __cdecl WheelHook(int delta) {
       }
       used = true;
     } else if (cfg.advChat && advChatBounds.w > 0 && Inside(float(p.x), float(p.y), advChatBounds)) {
-      if (advSoundOpen || advEmoteOpen) advPanelScroll = std::clamp(advPanelScroll + (delta > 0 ? -3 : 3), 0, 100000); // inverted wheel
+      if (advChipRowRect.w > 0 && Inside(float(p.x), float(p.y), advChipRowRect)) advTabScroll = std::clamp(advTabScroll + (delta > 0 ? -40.f : 40.f), 0.f, 100000.f); // wheel over tab row scrolls tabs
+      else if (advSoundOpen || advEmoteOpen) advPanelScroll = std::clamp(advPanelScroll + (delta > 0 ? -3 : 3), 0, 100000); // inverted wheel
       else { advChatScroll = std::clamp(advChatScroll + (delta > 0 ? 3 : -3), 0, 1000000); if (delta > 0) advChatStick = false; if (advChatScroll == 0) advChatStick = true; }
       used = true;
     } else if ((menu || (cfg.advChat && advChatBounds.w > 0 && Inside(float(p.x), float(p.y), advChatBounds))) && OwnedPoint(float(p.x), float(p.y)))
@@ -10199,57 +10219,63 @@ void DrawAdvChatWindow(const D3DVIEWPORT8& view) {
   buttons.push_back(advMinRect);
   buttons.push_back(advClearRect);
   if (advChatCollapsed) {
-    advInputRect = {}; advResizeRect = {};
+    advInputRect = {}; advResizeRect = {}; advChipRowRect = {};
     return;
   }
-  // Filter chips (rock-textured tabs)
-  static const char* chipNames[8] = {"Say", "Tell", "Guild", "Group", "Public", "Crosstalk", "Other", "Channels"}; // slot 5 was Emote
-  float chipX = x + 8 * s;
+  // Filter chips (rock-textured tabs) on a single horizontally scrollable
+  // row: overflow scrolls via arrow buttons / wheel over the row instead
+  // of wrapping rows or spilling outside the chat window rect.
+  struct AdvChip { const char* label; bool on; int action; };
+  const AdvChip chips[10] = {
+      {"Say", (cfg.advChatFilters >> 0) & 1u, 310}, {"Tell", (cfg.advChatFilters >> 1) & 1u, 311},
+      {"Guild", (cfg.advChatFilters >> 2) & 1u, 312}, {"Group", (cfg.advChatFilters >> 3) & 1u, 313},
+      {"Public", (cfg.advChatFilters >> 4) & 1u, 314}, {"Crosstalk", (cfg.advChatFilters >> 5) & 1u, 315},
+      {"Other", (cfg.advChatFilters >> 6) & 1u, 316}, {"Channels", (cfg.advChatFilters >> 7) & 1u, 317},
+      {"Sounds", advSoundOpen, 326}, {"Emotes", advEmoteOpen, 327}};
   const float chipY = y + titleH + 3 * s;
-  float chipRowY = chipY;
-  int advChipRows = 1;
-  auto advChipNewRow = [&]() { chipX = x + 8 * s; chipRowY += chipH + 3 * s; advChipRows++; };
+  const float chipRowY = chipY;
+  const int advChipRows = 1;
+  const float rowX = x + 8 * s;
+  const float rowR = x + w - 4;
   const AdvUiTex* rockTex = advUiReady ? LoadAdvUiTexture(advBgDarkFile) : nullptr;
-  for (int c = 0; c < 8; ++c) {
-    const float cw = canvas.Width(chipNames[c], 0, s) + 12 * s;
-    if (chipX + cw > x + w - 4 && chipX > x + 8 * s) advChipNewRow();
-    const bool on = (cfg.advChatFilters >> c) & 1u;
-    if (rockTex && rockTex->tex && !cfg.advChatCharcoal)
-      AdvDrawTexRectI(rockTex, chipX, chipRowY, cw, chipH, applyOp(on ? 0xffffffffu : 0xff5a6575u), 0, 0, 1, 1);
-    else
-      canvas.Rect(chipX, chipRowY, cw, chipH, applyOp(cfg.advChatCharcoal ? (on ? 0xff2e3237u : 0xff1e2124u) : (on ? 0xff46586bu : 0xff161e28u)));
-    canvas.Rect(chipX, chipRowY, cw, 1, on ? 0xff9fb4c9u : 0xff3d4a59u);
-    canvas.Rect(chipX, chipY + chipH - 1, cw, 1, 0xff3d4a59u);
-    canvas.Text(chipX + 6 * s, chipRowY + 3 * s, chipNames[c], on ? 0xffffffffu : 0xff8a94a6u, 0, s, false, false);
-    buttons.push_back({chipX, chipRowY, cw, chipH, 310 + c});
-    chipX += cw + 4 * s;
+  float totalW = 0;
+  for (const auto& c : chips) totalW += canvas.Width(c.label, 0, s) + 12 * s + 4 * s;
+  totalW -= 4 * s;
+  const float arrowW = 18 * s;
+  const bool overflow = totalW > (rowR - rowX - 2 * arrowW);
+  const float viewW = overflow ? (rowR - rowX - 2 * arrowW) : (rowR - rowX);
+  advTabScroll = overflow ? std::clamp(advTabScroll, 0.f, std::max(0.f, totalW - viewW)) : 0.f;
+  const float viewX = rowX + (overflow ? arrowW + 2 * s : 0);
+  advChipRowRect = {rowX, chipRowY, rowR - rowX, chipH, 0};
+  canvas.SetClipRect(true, viewX, chipRowY, viewX + viewW, chipRowY + chipH);
+  {
+    float acc = viewX - advTabScroll;
+    for (const auto& c : chips) {
+      const float cw = canvas.Width(c.label, 0, s) + 12 * s;
+      if (acc + cw > viewX && acc < viewX + viewW) {
+        if (rockTex && rockTex->tex && !cfg.advChatCharcoal)
+          AdvDrawTexRectI(rockTex, acc, chipRowY, cw, chipH, applyOp(c.on ? 0xffffffffu : 0xff5a6575u), 0, 0, 1, 1);
+        else
+          canvas.Rect(acc, chipRowY, cw, chipH, applyOp(cfg.advChatCharcoal ? (c.on ? 0xff2e3237u : 0xff1e2124u) : (c.on ? 0xff46586bu : 0xff161e28u)));
+        canvas.Rect(acc, chipRowY, cw, 1, c.on ? 0xff9fb4c9u : 0xff3d4a59u);
+        canvas.Rect(acc, chipRowY + chipH - 1, cw, 1, 0xff3d4a59u);
+        canvas.Text(acc + 6 * s, chipRowY + 3 * s, c.label, c.on ? 0xffffffffu : 0xff8a94a6u, 0, s, false, false);
+        const float visL = std::max(acc, viewX), visR = std::min(acc + cw, viewX + viewW);
+        if (visR > visL) buttons.push_back({visL, chipRowY, visR - visL, chipH, c.action});
+      }
+      acc += cw + 4 * s;
+    }
   }
-  const bool sndOn1 = advSoundOpen;
-  { // Soundboard toggle chip page 1 (click = insert snd:name + preview)
-    const float cw2 = canvas.Width("Sounds", 0, s) + 12 * s;
-    if (chipX + cw2 > x + w - 4 && chipX > x + 8 * s) advChipNewRow();
-    if (rockTex && rockTex->tex && !cfg.advChatCharcoal)
-      AdvDrawTexRectI(rockTex, chipX, chipRowY, cw2, chipH, applyOp(sndOn1 ? 0xffffffffu : 0xff5a6575u), 0, 0, 1, 1);
-    else
-      canvas.Rect(chipX, chipRowY, cw2, chipH, applyOp(cfg.advChatCharcoal ? (sndOn1 ? 0xff2e3237u : 0xff1e2124u) : (sndOn1 ? 0xff46586bu : 0xff161e28u)));
-    canvas.Rect(chipX, chipRowY, cw2, 1, sndOn1 ? 0xff9fb4c9u : 0xff3d4a59u);
-    canvas.Rect(chipX, chipY + chipH - 1, cw2, 1, 0xff3d4a59u);
-    canvas.Text(chipX + 6 * s, chipRowY + 3 * s, "Sounds", sndOn1 ? 0xffffffffu : 0xff8a94a6u, 0, s, false, false);
-    buttons.push_back({chipX, chipRowY, cw2, chipH, 326});
-    chipX += cw2 + 4 * s;
-  }
-  { // Emoticon picker chip (click an emoticon = insert :name: into the chat bar)
-    const float cw3 = canvas.Width("Emotes", 0, s) + 12 * s;
-    if (chipX + cw3 > x + w - 4 && chipX > x + 8 * s) advChipNewRow();
-    const float ex = chipX;
-    if (rockTex && rockTex->tex && !cfg.advChatCharcoal)
-      AdvDrawTexRectI(rockTex, ex, chipRowY, cw3, chipH, applyOp(advEmoteOpen ? 0xffffffffu : 0xff5a6575u), 0, 0, 1, 1);
-    else
-      canvas.Rect(ex, chipRowY, cw3, chipH, applyOp(cfg.advChatCharcoal ? (advEmoteOpen ? 0xff2e3237u : 0xff1e2124u) : (advEmoteOpen ? 0xff46586bu : 0xff161e28u)));
-    canvas.Rect(ex, chipRowY, cw3, 1, advEmoteOpen ? 0xff9fb4c9u : 0xff3d4a59u);
-    canvas.Rect(ex, chipY + chipH - 1, cw3, 1, 0xff3d4a59u);
-    canvas.Text(ex + 6 * s, chipRowY + 3 * s, "Emotes", advEmoteOpen ? 0xffffffffu : 0xff8a94a6u, 0, s, false, false);
-    buttons.push_back({ex, chipRowY, cw3, chipH, 327});
+  canvas.SetClipRect(false, 0, 0, 0, 0);
+  if (overflow) {
+    const bool canL = advTabScroll > 0.f, canR = advTabScroll < totalW - viewW;
+    canvas.Rect(rowX, chipRowY, arrowW, chipH, applyOp(0xff161e28u));
+    canvas.Text(rowX + arrowW / 2, chipRowY + 3 * s, "<", canL ? 0xffffffffu : 0xff5a6575u, 0, s, true, false);
+    buttons.push_back({rowX, chipRowY, arrowW, chipH, 868});
+    const float rxBtn = rowR - arrowW;
+    canvas.Rect(rxBtn, chipRowY, arrowW, chipH, applyOp(0xff161e28u));
+    canvas.Text(rxBtn + arrowW / 2, chipRowY + 3 * s, ">", canR ? 0xffffffffu : 0xff5a6575u, 0, s, true, false);
+    buttons.push_back({rxBtn, chipRowY, arrowW, chipH, 869});
   }
   // Inner output/input boxes from EQUI_ChatWindow offsets (chips row sits
   // between output and input in this adaptation).
