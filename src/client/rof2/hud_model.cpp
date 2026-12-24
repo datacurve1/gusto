@@ -652,6 +652,29 @@ bool ParseMeleeCritAttacker(std::string_view text, std::string &attacker) {
   attacker = std::string(name);
   return true;
 }
+bool ParseSpellCritAttacker(std::string_view text, std::string &attacker) {
+  attacker.clear();
+  std::string_view t = text;
+  while (!t.empty() && (t.front() == ' ' || t.front() == '\t')) t.remove_prefix(1);
+  if (!t.empty() && t.front() == '[') {
+    const auto close = t.find(']');
+    if (close != std::string_view::npos && close < 32) {
+      t.remove_prefix(close + 1);
+      while (!t.empty() && t.front() == ' ') t.remove_prefix(1);
+    }
+  }
+  if (t.rfind("You deliver a critical blast!", 0) == 0) {
+    attacker = "You";
+    return true;
+  }
+  const std::size_t pos = t.find(" delivers a critical blast! (");
+  if (pos == std::string_view::npos || pos == 0) return false;
+  std::string_view name = t.substr(0, pos);
+  while (!name.empty() && name.back() == ' ') name.remove_suffix(1);
+  if (name.empty() || name.find('\'') != std::string_view::npos || name.find(',') != std::string_view::npos) return false;
+  attacker = std::string(name);
+  return true;
+}
 bool IsDetrimentalEffectOnYou(std::string_view text) {
   std::string subject;
   return ParseDetrimentalEffect(text, subject) && LowerAscii(subject) == "you";

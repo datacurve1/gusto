@@ -103,6 +103,9 @@ bool IsServerWideSystemMessage(std::string_view text);
 // returning the attacker name (timestamp prefix stripped). Spell crits
 // (eqstr 428/1040) and quoted occurrences are false.
 bool ParseMeleeCritAttacker(std::string_view text, std::string &attacker);
+// Spell-crit forms (eqstr 428 "You deliver a critical blast! (%1)" and
+// 1040 "%1 delivers a critical blast! (%2)"); attacker is "You" for 428.
+bool ParseSpellCritAttacker(std::string_view text, std::string &attacker);
 bool ParseSayChatLine(std::string_view text, std::string &speaker,
                       std::string &message);
 struct ChatBubbleSegment {

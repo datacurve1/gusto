@@ -16,6 +16,7 @@
 #include "gusto/client/rof2/life_fx.hpp"
 #include "gusto/client/rof2/levelup_art.hpp"
 #include "gusto/client/rof2/crit_art.hpp"
+#include "gusto/client/rof2/spellcrit_art.hpp"
 #include "gusto/client/rof2/named_pipe.hpp"
 #include "gusto/client/rof2/hud_external_map.hpp"
 #include "gusto/client/rof2/nameplate_hooks.hpp"
@@ -4430,7 +4431,7 @@ void DrawMenu(const D3DVIEWPORT8 &view) {
     row("Buff timers",cfg.buffTimers,185);
     row("Custom buff panel",cfg.buffPanel,274);
     adjust(std::string("Level text: ")+(cfg.levelTextMode==0?"off":cfg.levelTextMode==1?"DING!":"LEVEL UP!"),871,872);
-    row("Critical hit impact marks",cfg.critImpact,875);
+    row("Critical hit impacts (melee + spell)",cfg.critImpact,875);
     row("Spell recast timers",cfg.recastTimers,270);
     row("Recast timers left-aligned",cfg.recastLeftAlign,271);
     canvas.Text(x+14*s,y+12*s,"Green healing uses received HP changes.",TextColor,0,s); y+=26*s;
@@ -6137,6 +6138,14 @@ void QueueCritImpact(std::uint32_t target, std::uint64_t now) {
   if (critFx.size() >= 24) critFx.erase(critFx.begin());
   critFx.push_back({target, reinterpret_cast<std::uintptr_t>(Spawn(target)), now, std::uint32_t(now) ^ (target * 2654435761u)});
 }
+struct SpellCritFx { std::uint32_t targetId = 0; std::uintptr_t identity = 0; hud::Point srcPos{}; std::uint64_t born = 0; std::uint32_t seed = 0; };
+std::vector<SpellCritFx> spellCritFx;
+void QueueSpellCritImpact(std::uint32_t target, const hud::Point& srcPos, std::uint64_t now) {
+  if (!cfg.critImpact || !target) return;
+  std::erase_if(spellCritFx, [&](const SpellCritFx& f) { return f.targetId == target && now >= f.born && now - f.born < 250; });
+  if (spellCritFx.size() >= 16) spellCritFx.erase(spellCritFx.begin());
+  spellCritFx.push_back({target, reinterpret_cast<std::uintptr_t>(Spawn(target)), srcPos, now, std::uint32_t(now) ^ (target * 2654435761u)});
+}
 void CaptureZealDamage(const void* dmg){
   std::uint16_t target=0,source=0,type=0;std::int16_t spellid=0,damage=0;
   if(!dmg||!Read(dmg,0,target)||!Read(dmg,2,source)||!Read(dmg,4,type)||
@@ -7691,7 +7700,7 @@ std::vector<std::string> ZealCommandMatches(const std::string& prefix){
       if(!name.empty()&&ZealStartsWithCi(name,prefix)&&(localized.empty()||name!=localized))result.push_back(name);
     }
   }
-  static const char* kGustoCommands[]={"/gusto","/assistbar","/raidbars","/targetring","/timestamp","/triggers","/abbreviatedchat","/classchatcolors","/ct","/tag","/pipe","/pipedelay","/pipeverbose","/pipespells","/pipeconsider","/camera","/map","/minimap","/fcd","/drag","/sit","/autoaaswitch","/buffpos","/testlevel","/helptarget","/resetexp","/targetprevious","/tellconsent","/replyconsent","/consentclerics","/consentmonks","/consentrogues","/melody","/mel","/stopsong","/ctjoin","/spelleffects","/spellfx","/autofire","/af","/bandolier","/band","/bd","/singleclick","/sortgroup","/sg","/timer","/zealinput","/autoconsent","/classicclasses","/autoraidinvite","/optchat","/raidmove","/raidpromote","/raidmoves","/cc","/ari","/rm","/rp","/outputfile","/output","/out","#export","/export"};
+  static const char* kGustoCommands[]={"/gusto","/assistbar","/raidbars","/targetring","/timestamp","/triggers","/abbreviatedchat","/classchatcolors","/ct","/tag","/pipe","/pipedelay","/pipeverbose","/pipespells","/pipeconsider","/camera","/map","/minimap","/fcd","/drag","/sit","/autoaaswitch","/buffpos","/testlevel","/testcrit","/helptarget","/resetexp","/targetprevious","/tellconsent","/replyconsent","/consentclerics","/consentmonks","/consentrogues","/melody","/mel","/stopsong","/ctjoin","/spelleffects","/spellfx","/autofire","/af","/bandolier","/band","/bd","/singleclick","/sortgroup","/sg","/timer","/zealinput","/autoconsent","/classicclasses","/autoraidinvite","/optchat","/raidmove","/raidpromote","/raidmoves","/cc","/ari","/rm","/rp","/outputfile","/output","/out","#export","/export"};
   for(const char* c:kGustoCommands)
     if(ZealStartsWithCi(c,prefix)&&std::find(result.begin(),result.end(),c)==result.end())result.push_back(c);
   return result;
@@ -9193,6 +9202,104 @@ void DrawCritImpacts(IDirect3DDevice8* device, const D3DMATRIX& vp, hud::Point c
   if (ownSaved) device->ApplyStateBlock(saved);
   if (transforms) { device->SetTransform(D3DTS_WORLD, &world); device->SetTransform(D3DTS_VIEW, &view); device->SetTransform(D3DTS_PROJECTION, &projection); }
 }
+void DrawSpellCritImpacts(IDirect3DDevice8* device, const D3DMATRIX& vp, hud::Point camera, std::uint64_t now, DWORD outerSaved) {
+  // Spell crits: a mini asteroid (Blender mesh, spellcrit_art.hpp) streaks
+  // in from the caster's side, then bursts into a semi-spherical explosion
+  // dome + debris chunks at the victim. Billboarded world pass like life fx.
+  if (!cfg.critImpact || !device) return;
+  std::erase_if(spellCritFx, [&](const SpellCritFx& f) { return now >= f.born && now - f.born >= 950; });
+  if (spellCritFx.empty()) return;
+  for (const auto& row : vp.m) for (float f : row) if (!std::isfinite(f)) return;
+  DWORD saved = outerSaved;
+  bool ownSaved = false;
+  if (!saved) { saved = CaptureDeviceStateBlock(device); if (!saved) return; ownSaved = true; }
+  D3DMATRIX world{}, view{}, projection{}, identity{};
+  const bool transforms = SUCCEEDED(device->GetTransform(D3DTS_WORLD, &world)) &&
+      SUCCEEDED(device->GetTransform(D3DTS_VIEW, &view)) && SUCCEEDED(device->GetTransform(D3DTS_PROJECTION, &projection));
+  for (int i = 0; i < 4; ++i) identity.m[i][i] = 1;
+  device->SetVertexShader(D3DFVF_XYZ | D3DFVF_DIFFUSE); device->SetPixelShader(0);
+  device->SetTransform(D3DTS_WORLD, &identity); device->SetTransform(D3DTS_VIEW, &identity); device->SetTransform(D3DTS_PROJECTION, &vp);
+  device->SetTexture(0, nullptr);
+  device->SetTextureStageState(0, D3DTSS_COLOROP, D3DTOP_SELECTARG1); device->SetTextureStageState(0, D3DTSS_COLORARG1, D3DTA_DIFFUSE);
+  device->SetTextureStageState(0, D3DTSS_ALPHAOP, D3DTOP_SELECTARG1); device->SetTextureStageState(0, D3DTSS_ALPHAARG1, D3DTA_DIFFUSE);
+  device->SetTextureStageState(1, D3DTSS_COLOROP, D3DTOP_DISABLE);
+  device->SetRenderState(D3DRS_LIGHTING, FALSE); device->SetRenderState(D3DRS_FOGENABLE, FALSE);
+  device->SetRenderState(D3DRS_CULLMODE, D3DCULL_NONE);
+  device->SetRenderState(D3DRS_ALPHABLENDENABLE, TRUE); device->SetRenderState(D3DRS_SRCBLEND, D3DBLEND_SRCALPHA);
+  device->SetRenderState(D3DRS_DESTBLEND, D3DBLEND_INVSRCALPHA); device->SetRenderState(D3DRS_BLENDOP, D3DBLENDOP_ADD);
+  device->SetRenderState(D3DRS_ZENABLE, TRUE); device->SetRenderState(D3DRS_ZWRITEENABLE, FALSE);
+  device->SetRenderState(D3DRS_ZFUNC, D3DCMP_LESSEQUAL); device->SetRenderState(D3DRS_STENCILENABLE, FALSE);
+  device->SetRenderState(D3DRS_VERTEXBLEND, D3DVBF_DISABLE); device->SetRenderState(D3DRS_INDEXEDVERTEXBLENDENABLE, FALSE);
+  device->SetRenderState(D3DRS_FILLMODE, D3DFILL_SOLID); device->SetRenderState(D3DRS_ZBIAS, 0);
+  struct DV { float x, y, z; std::uint32_t color; };
+  std::vector<DV> verts;
+  verts.reserve(4096);
+  for (const auto& fx : spellCritFx) {
+    const HudSpawn* spawn = nullptr;
+    for (const auto& e : hudSpawns) if (e.id == fx.targetId && reinterpret_cast<std::uintptr_t>(e.object) == fx.identity) { spawn = &e; break; }
+    if (!spawn) continue;
+    ActorFields actorFields;
+    if (!ReadActorFields(spawn->object, actorFields)) continue;
+    const hud::Point& anchor = actorFields.position; // raw actor space (matches vp/camera)
+    const std::uint64_t age = now >= fx.born ? now - fx.born : 0;
+    if (age >= 950) continue;
+    float dx = camera.x - anchor.x, dy = camera.y - anchor.y;
+    float length = std::hypot(dx, dy);
+    if (!std::isfinite(length) || length < .01f) { dx = 0; dy = -1; length = 1; }
+    const float frontX = dx / length, frontY = dy / length, rightX = -frontY, rightY = frontX;
+    const float px = anchor.x, py = anchor.y, pz = anchor.z + spawn->height * 0.72f; // impact point
+    float vx = px - fx.srcPos.x, vy = py - fx.srcPos.y;
+    const float vlen = std::hypot(vx, vy);
+    if (!std::isfinite(vlen) || vlen < .01f) { vx = -frontX; vy = -frontY; } else { vx /= vlen; vy /= vlen; }
+    if (age < 420) {
+      const float u = float(age) / 420.f;
+      const float ue = u * u * (3.f - 2.f * u);
+      const float sx = px - vx * 2.4f, sy = py - vy * 2.4f, sz = pz + 2.6f;
+      const float ax = sx + (px - sx) * ue, ay = sy + (py - sy) * ue, az = sz + (pz - sz) * ue;
+      const float spin = float(age) * 0.01f, cs = std::cos(spin), sn = std::sin(spin);
+      const float S = 0.55f;
+      for (const auto& v : spellcrit_art::Asteroid) {
+        const float lx = v.x * S, ly = v.y * S, lz = v.z * S;
+        const float ry = ly * cs - lz * sn, rz = ly * sn + lz * cs;
+        verts.push_back({ax + rightX * lx - frontX * ry, ay + rightY * lx - frontY * ry, az + rz, v.color});
+      }
+    }
+    const std::int64_t lt = std::int64_t(age) - 420;
+    if (lt >= 0 && lt < 530) {
+      const float eu = float(lt) / 530.f;
+      const float fade = (1.f - eu) * (1.f - eu);
+      const float domeScale = (0.45f + 1.35f * std::min(1.f, float(lt) / 260.f)) * (1.f - 0.25f * eu);
+      const std::uint32_t domeAlpha = std::uint32_t(fade * 255.f) << 24;
+      for (const auto& v : spellcrit_art::Dome) {
+        const float lx = v.x * domeScale, ly = v.y * domeScale, lz = v.z * domeScale * 0.75f;
+        verts.push_back({px + rightX * lx - frontX * ly, py + rightY * lx - frontY * ly, pz + lz, domeAlpha | (v.color & 0xffffffu)});
+      }
+      std::uint32_t rng = fx.seed ? fx.seed : 1u;
+      auto rnd = [&]() { rng = rng * 1664525u + 1013904223u; return float(rng >> 8) / 16777216.f; };
+      const float ltS = float(lt) / 1000.f;
+      for (int ci = 0; ci < 7; ++ci) {
+        const float ang = rnd() * 6.2831853f;
+        const float spd = 0.8f + rnd() * 1.6f;
+        const float vup = 1.2f + rnd() * 1.8f;
+        const float cScale = 0.09f + rnd() * 0.08f;
+        const float offx = std::cos(ang) * spd * ltS, offy = std::sin(ang) * spd * ltS;
+        const float offz = vup * ltS - 2.2f * ltS * ltS;
+        const float cx = px + rightX * offx - frontX * offy;
+        const float cy = py + rightY * offx - frontY * offy;
+        const float cz = pz + offz;
+        for (const auto& v : spellcrit_art::Asteroid) {
+          verts.push_back({cx + rightX * v.x * cScale - frontX * v.y * cScale,
+                           cy + rightY * v.x * cScale - frontY * v.y * cScale,
+                           cz + v.z * cScale, domeAlpha | (v.color & 0xffffffu)});
+        }
+      }
+    }
+  }
+  if (!verts.empty())
+    device->DrawPrimitiveUP(D3DPT_TRIANGLELIST, UINT(verts.size() / 3), verts.data(), sizeof(DV));
+  if (ownSaved) device->ApplyStateBlock(saved);
+  if (transforms) { device->SetTransform(D3DTS_WORLD, &world); device->SetTransform(D3DTS_VIEW, &view); device->SetTransform(D3DTS_PROJECTION, &projection); }
+}
 void DrawHudQuarmWorldPass(IDirect3DDevice8* device) {
   // Inside the game's scene (from the BeginScene hook): depth-tested
   // world elements draw against the scene depth buffer.
@@ -9216,6 +9323,7 @@ void DrawHudQuarmWorldPass(IDirect3DDevice8* device) {
     DrawLifeEffects(device, g_viewProj, camera, GetTickCount64(), saved);
     DrawLevelUpTexts(device, g_viewProj, camera, GetTickCount64(), saved);
     DrawCritImpacts(device, g_viewProj, camera, GetTickCount64(), saved);
+    DrawSpellCritImpacts(device, g_viewProj, camera, GetTickCount64(), saved);
   }
   DrawHudWorldBars(device,saved);
   DrawChatBubbles(device, view);
@@ -12569,9 +12677,12 @@ void HudChatText(const char* text, int chatColor) {
   } else if (cfg.levelTextMode != 0 && line.find("You LOST a level!") != std::string_view::npos) {
     for (const auto& e : hudSpawns) if (e.id == localId) { QueueLevelUpFx(e, GetTickCount64(), 1); break; }
   }
-  if (cfg.critImpact) { // true melee crits (eqstr 1023): victim = your target for your crits, attacker's recent victim otherwise
+  if (cfg.critImpact) { // true crits (eqstr 1023 melee / 428+1040 spell): victim = your target for your crits, attacker's recent victim otherwise
     std::string critAttacker;
-    if (hud::ParseMeleeCritAttacker(line, critAttacker)) {
+    bool spellCrit = false;
+    bool isCrit = hud::ParseMeleeCritAttacker(line, critAttacker);
+    if (!isCrit) { isCrit = hud::ParseSpellCritAttacker(line, critAttacker); spellCrit = isCrit; }
+    if (isCrit) {
       auto critKey = [](std::string_view n) {
         std::string k = hud::LowerAscii(MercBaseName(n));
         std::string out;
@@ -12599,9 +12710,20 @@ void HudChatText(const char* text, int chatColor) {
         if (it != lastVictimByAttacker.end() && GetTickCount64() - it->second.born < 3000)
           for (const auto& e : hudSpawns) if (e.id == it->second.other) { victim = &e; break; }
       }
-      if (victim) QueueCritImpact(victim->id, GetTickCount64());
+      if (victim) {
+        if (spellCrit) {
+          hud::Point srcPos = victim->position;
+          const HudSpawn* srcSpawn = atk;
+          if (!srcSpawn) for (const auto& e : hudSpawns) if (e.id == localId) { srcSpawn = &e; break; }
+          if (srcSpawn) { ActorFields af; if (ReadActorFields(srcSpawn->object, af)) srcPos = af.position; }
+          QueueSpellCritImpact(victim->id, srcPos, GetTickCount64());
+        } else {
+          QueueCritImpact(victim->id, GetTickCount64());
+        }
+      }
     }
   }
+
   if(cfg.chatBubblesPlayers||cfg.chatBubblesNpcs){
     std::string saySpeaker, sayMessage;
     std::string detSubject;
@@ -21872,6 +21994,29 @@ bool HandleHudCommand(std::string_view text, std::string &reply) {
         }
         cfg.levelTextMode = savedMode;
         reply = std::string("LEVEL test: DING! on you") + (hasTgt ? ", LEVEL UP! on target" : "");
+        return true;
+      }
+      if(cmd=="/testcrit"||(root&&sub=="testcrit")){
+        auto args=cmd=="/testcrit"?rest(1):rest(2);
+        const bool spell=args.size()>=1&&hud::LowerAscii(args[0])=="spell";
+        const bool savedCrit=cfg.critImpact; cfg.critImpact=true;
+        const HudSpawn* victim=nullptr;
+        void* tgt=GetClientState()?GetClientState()->GetTarget():nullptr;
+        std::uint16_t tid=0;
+        if(tgt&&Read(tgt,0x94,tid)) for(const auto& e:hudSpawns) if(e.id==tid){victim=&e;break;}
+        if(!victim) for(const auto& e:hudSpawns) if(e.id==localId){victim=&e;break;}
+        if(victim){
+          if(spell){
+            hud::Point srcPos=victim->position;
+            for(const auto& e:hudSpawns) if(e.id==localId){ ActorFields af; if(ReadActorFields(e.object,af)) srcPos=af.position; break; }
+            QueueSpellCritImpact(victim->id, srcPos, GetTickCount64());
+            reply="Spell crit test on "+std::string(victim->name);
+          } else {
+            QueueCritImpact(victim->id, GetTickCount64());
+            reply="Melee crit test on "+std::string(victim->name);
+          }
+        } else reply="No target/self spawn found for crit test";
+        cfg.critImpact=savedCrit;
         return true;
       }
       if(cmd=="/sit"||(root&&sub=="sit")){

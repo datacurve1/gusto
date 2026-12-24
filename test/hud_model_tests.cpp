@@ -227,6 +227,10 @@ int main() {
         Check(!ParseMeleeCritAttacker("You deliver a critical blast! (450)",atk),"spell crit is not melee");
         Check(!ParseMeleeCritAttacker("Dongru tells the guild, 'Dongru Scores a critical hit!(1)'",atk),"quoted crit is not a crit");
         Check(!ParseMeleeCritAttacker("Dongru hits a Diaku Sentry for 378 points of damage.",atk),"normal hit is not a crit");
+        Check(ParseSpellCritAttacker("You deliver a critical blast! (450)",atk)&&atk=="You","self spell crit parses You");
+        Check(ParseSpellCritAttacker("[07:00:00 AM] Gromnik delivers a critical blast! (450)",atk)&&atk=="Gromnik","other spell crit parses attacker");
+        Check(!ParseSpellCritAttacker("Dongru tells the guild, 'Gromnik delivers a critical blast! (1)'",atk),"quoted spell crit excluded");
+        Check(!ParseSpellCritAttacker("Dongru Scores a critical hit!(378)",atk),"melee crit is not spell crit");
       }
     }
     Check(!ParseSayChatLine("Bob tells you, 'x'",sp,msg),"tell-to-you is not say");
