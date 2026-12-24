@@ -5661,8 +5661,16 @@ void DrawChatBubbles(void* render, const D3DVIEWPORT8& view) {
       const float zcx = bx + bw * 0.5f, zcy = top + bh * 0.5f;
       const float pop = b.ageMs < 150.f ? (0.65f + 0.35f * (b.ageMs / 150.f)) : 1.f;
       const float zR = std::max(bw, bh) * 0.62f * pop;
-      const std::uint32_t fill = (a255 << 24) | 0xf7d117u;
-      const std::uint32_t edge = (a255 << 24) | 0x8a1a08u;
+      const std::uint32_t fill = (a255 << 24) | 0xffffffu;
+      const std::uint32_t edge = (a255 << 24) | 0x2456c8u;
+      const std::uint32_t shad = (std::uint32_t(float(a255) * 0.45f) << 24);
+      const auto zcs = canvas.V(zcx + 4 * s, zcy + 5 * s, shad);
+      for (int zi = 0; zi < 28; ++zi) {
+        const float* p1 = zapPts[zi];
+        const float* p2 = zapPts[(zi + 1) % 28];
+        canvas.Tri(zcs, canvas.V(zcx + 4 * s + p1[0] * zR, zcy + 5 * s + p1[1] * zR, shad),
+                       canvas.V(zcx + 4 * s + p2[0] * zR, zcy + 5 * s + p2[1] * zR, shad));
+      }
       const auto zc = canvas.V(zcx, zcy, fill);
       for (int zi = 0; zi < 28; ++zi) {
         const float* p1 = zapPts[zi];
@@ -5673,7 +5681,7 @@ void DrawChatBubbles(void* render, const D3DVIEWPORT8& view) {
       for (int zi = 0; zi < 28; ++zi) {
         const float* p1 = zapPts[zi];
         const float* p2 = zapPts[(zi + 1) % 28];
-        canvas.Line(zcx + p1[0] * zR, zcy + p1[1] * zR, zcx + p2[0] * zR, zcy + p2[1] * zR, edge, 2.f * s);
+        canvas.Line(zcx + p1[0] * zR, zcy + p1[1] * zR, zcx + p2[0] * zR, zcy + p2[1] * zR, edge, 2.5f * s);
       }
     } else if (IDirect3DTexture8* btex = BubbleTexture(canvas.Device(), BubbleBucketFor(bw, totalH), false)) {
       canvas.UseRingTexture(btex);
