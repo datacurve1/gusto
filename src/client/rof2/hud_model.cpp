@@ -596,7 +596,7 @@ bool ParseDetrimentalEffect(std::string_view text, std::string &subject) {
       " has been diseased", " have been diseased", " is diseased", " are diseased",
       " is stunned", " are stunned", " has been stunned", " have been stunned",
       " has been poisoned", " have been poisoned", " is poisoned", " are poisoned",
-      " wracked by",
+      " is wracked by", " are wracked by",
       " is slowed", " are slowed", " has been slowed", " have been slowed",
       " slows to a crawl", " slow down", " slows down", " movement slows",
       " is silenced", " are silenced", " has been silenced", " have been silenced",
@@ -606,7 +606,6 @@ bool ParseDetrimentalEffect(std::string_view text, std::string &subject) {
   for (const char* ph : kPhrases) {
     const std::size_t idx = low.find(ph);
     if (idx == std::string::npos || idx == 0) continue;
-    if (std::string_view(ph) == " wracked by" && !has("poison")) continue;
     finish(t.substr(0, idx));
     return !subject.empty();
   }
