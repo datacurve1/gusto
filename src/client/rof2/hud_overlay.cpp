@@ -2263,6 +2263,26 @@ LRESULT CALLBACK HudWndProc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp) {
     return previous ? CallWindowProcW(previous, hwnd, message, wp, lp)
                     : DefWindowProcW(hwnd, message, wp, lp);
   }
+  // Alt+Enter fullscreen toggle. Neither EQ nor EQW reacts to it in
+  // this setup (EQW swallows SYSKEYDOWN as a no-op with its fullscreen
+  // handling inert; EQ has no handler of its own), so toggle the way
+  // EQW does: window style + position, EQ resets its device on the
+  // resulting WM_SIZE. Consume the keystroke so downstream procs
+  // cannot toggle a second time. (2026-12-24)
+  if (message == WM_SYSKEYDOWN && wp == VK_RETURN) {
+    const LONG_PTR style = GetWindowLongPtrW(hwnd, GWL_STYLE);
+    const int sw = GetSystemMetrics(SM_CXSCREEN), sh = GetSystemMetrics(SM_CYSCREEN);
+    if (style & WS_CAPTION) { // windowed -> fullscreen
+      SetWindowLongPtrW(hwnd, GWL_STYLE, WS_POPUP | WS_VISIBLE | WS_CLIPCHILDREN | WS_CLIPSIBLINGS);
+      SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, sw, sh, SWP_FRAMECHANGED | SWP_SHOWWINDOW);
+    } else { // fullscreen -> windowed
+      SetWindowLongPtrW(hwnd, GWL_STYLE,
+                        WS_OVERLAPPEDWINDOW | WS_VISIBLE | WS_CLIPCHILDREN | WS_CLIPSIBLINGS);
+      SetWindowPos(hwnd, HWND_NOTOPMOST, (sw - 1280) / 2, (sh - 960) / 2, 1280, 960,
+                   SWP_FRAMECHANGED | SWP_SHOWWINDOW);
+    }
+    return TRUE;
+  }
   bool consumed = false, arrowCursor = false;
   int capture = 0;
   if (InGame()) {
