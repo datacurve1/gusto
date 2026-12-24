@@ -181,6 +181,25 @@ int main() {
     Check(!IsDetrimentalSpellHitOnYou("An obsolete model hits YOU for 188 points of damage."),"melee is not detrimental spell");
     Check(!IsDetrimentalSpellHitOnYou("Lord Inquisitor Seru was hit by non-melee for 97 points of damage."),"other victim is not you");
     Check(!IsDetrimentalSpellHitOnYou("You begin casting Terror of Terris."),"own cast is not a hit on you");
+    Check(IsDetrimentalEffectOnYou("You are stunned!"),"stun effect");
+    Check(IsDetrimentalEffectOnYou("You have been poisoned.  You have taken 6 points of damage."),"poison effect");
+    Check(IsDetrimentalEffectOnYou("Your skin steams and melts as poison rains down on you.  You have taken 9 points of damage."),"poison wear variant");
+    Check(IsDetrimentalEffectOnYou("You are wracked by chilling poison."),"poison wrack variant");
+    Check(IsDetrimentalEffectOnYou("You slow down."),"slow effect");
+    Check(IsDetrimentalEffectOnYou("Your existence slows to a crawl.  You have taken 5 points of damage."),"slow wear variant");
+    Check(IsDetrimentalEffectOnYou("You are entangled by roots."),"root effect");
+    Check(IsDetrimentalEffectOnYou("You have been ensnared."),"snare effect");
+    Check(IsDetrimentalEffectOnYou("You are blinded by a flash of light."),"blind effect");
+    Check(IsDetrimentalEffectOnYou("You have been mesmerized."),"mezz effect");
+    Check(!IsDetrimentalEffectOnYou("You are unstunned."),"stun expiry is not an effect");
+    Check(!IsDetrimentalEffectOnYou("You are no longer slowed by the fungal fluids."),"slow expiry is not an effect");
+    Check(!IsDetrimentalEffectOnYou("You resist the Root spell!"),"resist is not an effect");
+    Check(!IsDetrimentalEffectOnYou("You feel protected from disease."),"protection is not an effect");
+    Check(!IsDetrimentalEffectOnYou("You can't attack while stunned!"),"attack warning is not an effect");
+    Check(!IsDetrimentalEffectOnYou("You *CANNOT* cast spells, you have been silenced!"),"silence warning is not an effect");
+    Check(!IsDetrimentalEffectOnYou("You tell your party, 'root left mob wmp'"),"say line quoting root is not an effect");
+    Check(!IsDetrimentalEffectOnYou("You receive 3 platinum from a merchant for the Poison Vial(s)."),"merchant line is not an effect");
+    Check(!IsDetrimentalEffectOnYou("You were hit by non-melee for 216 damage."),"damage hit is handled by hit helper");
     Check(!ParseSayChatLine("Bob tells you, 'x'",sp,msg),"tell-to-you is not say");
     {
       const std::string body56(56,'0');

@@ -83,6 +83,11 @@ std::string StripMercFromChat(std::string_view text);
 // "X hit you for N points of non-melee damage." form). Melee lines
 // ("X slashes YOU for N points of damage.") are false.
 bool IsDetrimentalSpellHitOnYou(std::string_view text);
+// True for TAKP detrimental-effect landing lines on the local player:
+// "You are stunned!", "You have been poisoned...", "You slow down.",
+// "You are entangled by roots.", "You have been ensnared.", ... (wear
+// messages; resists, expiries and can't-cast/attack warnings are false).
+bool IsDetrimentalEffectOnYou(std::string_view text);
 bool ParseSayChatLine(std::string_view text, std::string &speaker,
                       std::string &message);
 struct ChatBubbleSegment {

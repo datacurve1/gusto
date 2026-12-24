@@ -519,6 +519,50 @@ bool IsDetrimentalSpellHitOnYou(std::string_view text) {
   return low.find(" hit you for ") != std::string::npos &&
          low.find("non-melee") != std::string::npos;
 }
+bool IsDetrimentalEffectOnYou(std::string_view text) {
+  std::string_view t = text;
+  while (!t.empty() && (t.front() == ' ' || t.front() == '\t')) t.remove_prefix(1);
+  if (!t.empty() && t.front() == '[') {
+    const auto close = t.find("] ");
+    if (close != std::string_view::npos && close < 32) t.remove_prefix(close + 2);
+  }
+  const std::string low = LowerAscii(std::string(t));
+  auto starts = [&](const char* w) { return low.rfind(w, 0) == 0; };
+  auto has = [&](const char* w) { return low.find(w) != std::string::npos; };
+  // Negatives first: resists, expiries, beneficial protections, the
+  // repeated can't-cast/attack warnings, and say/tell lines quoting
+  // these words must never zap.
+  if (starts("you resist") || starts("you say") || starts("you tell") ||
+      has("no longer") || has("wears off") || has("worn off") ||
+      has("protected from") || has("immune") || has("unstunned") ||
+      has("can't") || has("cannot cast spells while"))
+    return false;
+  static const char* kStarts[] = {
+      "you are stunned", "you have been stunned",
+      "you are rooted", "you have been rooted",
+      "you are entangled", "you have been ensnared", "you are ensnared",
+      "you are snared", "you have been snared",
+      "you are blinded", "you have been blinded",
+      "you have been mesmerized", "you are mesmerized",
+      "you have been diseased", "you are diseased",
+      "you have been poisoned", "you are poisoned",
+      "you are slowed", "you have been slowed", "you slow down",
+      "your existence slows", "you existence slows",
+      "you are silenced",
+      "you are charmed", "you have been charmed",
+      "your mind fills with fear", "you are overcome by fear", "you are feared"};
+  for (const char* w : kStarts)
+    if (starts(w)) return true;
+  // Spell-specific poison wear messages (subject is a body part).
+  if ((starts("you are wracked by") && has("poison")) ||
+      (starts("your skin steams") && has("poison")) ||
+      (starts("your body is wracked by") && has("poison")))
+    return true;
+  // Root/snare feet messages.
+  if (starts("your feet") && (has("entangl") || has("root")))
+    return true;
+  return false;
+}
 std::vector<ChatBubbleSegment> ParseBubbleSegments(std::string_view message) {
   // TAKP dialoglinks: \x12 + 55 hex chars of link body + display text +
   // \x12 (EQEmu SAY_LINK_BODY_SIZE for RoF2). STML item links arrive as

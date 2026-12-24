@@ -431,7 +431,7 @@ struct ChatBubble {
   float ageMs = 0;
   int scroll = 0;
   bool cloud = false;
-  int zapKind = 0; // cloud only: 1 blue spell cast, 2 green /em emote, 3 red detrimental spell hit on you
+  int zapKind = 0; // cloud only: 1 blue spell cast, 2 green /em emote, 3 red detrimental spell hit/effect on you
 };
 std::vector<ChatBubble> chatBubbles;
 struct HudSpawn {
@@ -5650,7 +5650,7 @@ void DrawChatBubbles(void* render, const D3DVIEWPORT8& view) {
     // (polygon, /tmp/opencode/make_zap.py) instead of the comic card:
     // white burst, drop shadow, pop-in, fades with bubble age. Border by
     // zapKind: 1 blue = spell cast, 2 green = /em emote, 3 red = detrimental
-    // spell hit on you. b.cloud still gates click-through hail/dialog.
+    // spell hit/effect on you. b.cloud still gates click-through hail/dialog.
     if (b.cloud) {
       static constexpr float zapPts[28][2] = {
         {1.0214f,-0.0341f},{0.5474f,0.0863f},{0.9278f,0.3628f},{0.5188f,0.2988f},
@@ -12048,7 +12048,7 @@ void HudChatText(const char* text, int chatColor) {
   if(cfg.inviteSound&&isInvite)PlayInviteSound();
   if(cfg.chatBubblesPlayers||cfg.chatBubblesNpcs){
     std::string saySpeaker, sayMessage;
-    if (cfg.chatBubblesPlayers && hud::IsDetrimentalSpellHitOnYou(line)) { // spell damage on you: red-border zap over own head
+    if (cfg.chatBubblesPlayers && (hud::IsDetrimentalSpellHitOnYou(line) || hud::IsDetrimentalEffectOnYou(line))) { // detrimental spell damage/effect on you: red-border zap over own head
       const HudSpawn* localSelf = nullptr;
       for (const auto& e : hudSpawns) if (e.id == localId) { localSelf = &e; break; }
       if (localSelf) {
