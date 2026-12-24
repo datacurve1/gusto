@@ -2278,16 +2278,9 @@ LRESULT CALLBACK HudWndProc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp) {
   static ULONGLONG lastReassertTick = 0;
   static int reassertCount = 0;
   if (message == WM_WINDOWPOSCHANGING && desiredWindowed == 1) {
-    WINDOWPOS* wposD = reinterpret_cast<WINDOWPOS*>(lp);
-    { std::ofstream f((SpellGameDirectory() / L"gusto-diaglog.txt"), std::ios::app);
-      if (f && wposD) f << "AltDiag5 tick=" << GetTickCount64() << " chgRecv rect=" << wposD->x << "," << wposD->y
-                       << " " << wposD->cx << "x" << wposD->cy << " flags=0x" << std::hex << wposD->flags << std::dec << "\n"; }
     const LRESULT r = previousWndProc
         ? CallWindowProcW(previousWndProc, hwnd, message, wp, lp)
         : DefWindowProcW(hwnd, message, wp, lp);
-    { std::ofstream f((SpellGameDirectory() / L"gusto-diaglog.txt"), std::ios::app);
-      if (f && wposD) f << "AltDiag5 tick=" << GetTickCount64() << " chgAfter rect=" << wposD->x << "," << wposD->y
-                       << " " << wposD->cx << "x" << wposD->cy << " flags=0x" << std::hex << wposD->flags << std::dec << "\n"; }
     WINDOWPOS* wpos = reinterpret_cast<WINDOWPOS*>(lp);
     const int swH = GetSystemMetrics(SM_CXSCREEN), shH = GetSystemMetrics(SM_CYSCREEN);
     if (wpos && wpos->x == 0 && wpos->y == 0 && wpos->cx == swH && wpos->cy == shH &&
@@ -2301,12 +2294,6 @@ LRESULT CALLBACK HudWndProc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp) {
     const LRESULT r = previousWndProc
         ? CallWindowProcW(previousWndProc, hwnd, message, wp, lp)
         : DefWindowProcW(hwnd, message, wp, lp);
-    { RECT wrD{}; GetWindowRect(hwnd, &wrD);
-      HMODULE eqwD = GetModuleHandleA("eqw.dll");
-      std::ofstream f((SpellGameDirectory() / L"gusto-diaglog.txt"), std::ios::app);
-      if (f) f << "AltDiag5 tick=" << GetTickCount64() << " changedAfter rect=" << wrD.left << "," << wrD.top
-               << " " << (wrD.right-wrD.left) << "x" << (wrD.bottom-wrD.top)
-               << " eqwByte=" << (eqwD ? (int)*(BYTE*)((BYTE*)eqwD + 0x14a3d) : -99) << "\n"; }
     const LONG_PTR styleNow = GetWindowLongPtrW(hwnd, GWL_STYLE);
     RECT wr{};
     if (GetWindowRect(hwnd, &wr)) {
@@ -2339,6 +2326,11 @@ LRESULT CALLBACK HudWndProc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp) {
           // (msg 0x4645, same as its ResetD3D8 export sends). Without
           // this EQ stays in fullscreen-mode handling and the scene
           // does not scale with manual resizes (2026-12-24).
+          RECT crNow{};
+          if (GetClientRect(hwnd, &crNow)) {
+            if (const auto a = VA(0x798564, 4)) *reinterpret_cast<int*>(a) = crNow.right - crNow.left;
+            if (const auto a = VA(0x798568, 4)) *reinterpret_cast<int*>(a) = crNow.bottom - crNow.top;
+          }
           SendMessageW(hwnd, WM_USER, 0, 0);
           SendMessageW(hwnd, 0x4645, 0x4645, 0);
         }
@@ -2390,6 +2382,33 @@ LRESULT CALLBACK HudWndProc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp) {
     // without this the resize snaps back / never scales natively.
     desiredWindowed = toWindowed ? 1 : 0;
     reassertCount = 0;
+    // Point EQ's res globals at the target client size BEFORE EQW's
+    // handler runs: EQW derives its windowed rect from these globals
+    // and its proc (outermost in the chain) re-forces that rect after
+    // our WINDOWPOSCHANGING overwrite -- it has final say, so its
+    // math must already agree with our target (2026-12-24 diag5).
+    int winW = 800, winH = 600;
+    if (toWindowed) {
+      const std::filesystem::path iniPath = SpellGameDirectory() / L"eqclient.ini";
+      winW = GetPrivateProfileIntW(L"Gusto", L"WindowedWidth", winW, iniPath.c_str());
+      winH = GetPrivateProfileIntW(L"Gusto", L"WindowedHeight", winH, iniPath.c_str());
+      winW = std::clamp(winW, 640, std::max(640, sw));
+      winH = std::clamp(winH, 480, std::max(480, sh));
+    }
+    {
+      int cliW = sw, cliH = sh;
+      if (toWindowed) {
+        RECT adj{0, 0, winW, winH};
+        if (AdjustWindowRectEx(&adj, WS_OVERLAPPEDWINDOW | WS_VISIBLE | WS_CLIPCHILDREN | WS_CLIPSIBLINGS, FALSE, 0)) {
+          cliW = winW - ((adj.right - adj.left) - winW);
+          cliH = winH - ((adj.bottom - adj.top) - winH);
+        } else { cliW = winW; cliH = winH; }
+        if (cliW < 320) cliW = 320;
+        if (cliH < 240) cliH = 240;
+      }
+      if (const auto a = VA(0x798564, 4)) *reinterpret_cast<int*>(a) = cliW;
+      if (const auto a = VA(0x798568, 4)) *reinterpret_cast<int*>(a) = cliH;
+    }
     SendMessageW(hwnd, WM_USER, toWindowed ? 0 : 1, 0);
     if (!toWindowed) {
       SaveGustoWindowedSize(wposCx, wposCy); // remember windowed size before going fullscreen
@@ -2403,18 +2422,6 @@ LRESULT CALLBACK HudWndProc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp) {
       SetWindowLongPtrW(hwnd, GWL_STYLE, WS_POPUP | WS_VISIBLE | WS_CLIPCHILDREN | WS_CLIPSIBLINGS);
       SetWindowPos(hwnd, HWND_TOPMOST, wposX, wposY, wposCx, wposCy, SWP_FRAMECHANGED | SWP_SHOWWINDOW);
     } else {
-      // Windowed size from eqclient.ini [Gusto] WindowedWidth/Height
-      // (fallback 800x600), clamped to the screen. Not [VideoMode]:
-      // that is EQ's fullscreen render res, which made "windowed"
-      // the same 1920x1080 (KWin kept it fullscreen: no Alt+Tab).
-      int winW = 800, winH = 600;
-      {
-        const std::filesystem::path iniPath = SpellGameDirectory() / L"eqclient.ini";
-        winW = GetPrivateProfileIntW(L"Gusto", L"WindowedWidth", winW, iniPath.c_str());
-        winH = GetPrivateProfileIntW(L"Gusto", L"WindowedHeight", winH, iniPath.c_str());
-        winW = std::clamp(winW, 640, std::max(640, sw));
-        winH = std::clamp(winH, 480, std::max(480, sh));
-      }
       wposX = (sw - winW) / 2; wposY = (sh - winH) / 2; wposCx = winW; wposCy = winH;
       SetWindowPos(hwnd, HWND_NOTOPMOST, wposX, wposY, wposCx, wposCy, SWP_FRAMECHANGED | SWP_SHOWWINDOW);
       SetWindowLongPtrW(hwnd, GWL_EXSTYLE, GetWindowLongPtrW(hwnd, GWL_EXSTYLE) | WS_EX_APPWINDOW);
