@@ -1661,7 +1661,20 @@ void OpenAdvUrl(const std::string& raw) {
                           url.front() == '[' || url.front() == '<'))
     url.erase(url.begin());
   if (url.empty()) return;
-  if (url.find("://") == std::string::npos) url = "http://" + url;
+  // Only web links open from chat: block file://, UNC/local paths and
+  // custom protocol handlers carried in other players' messages.
+  if (url.rfind("\\\\", 0) == 0) return; // UNC path
+  const std::size_t schemeEnd = url.find("://");
+  if (schemeEnd != std::string::npos) {
+    std::string scheme = url.substr(0, schemeEnd);
+    for (auto& c : scheme) c = char(std::tolower(static_cast<unsigned char>(c)));
+    if (scheme != "http" && scheme != "https") return;
+  } else if (url.size() >= 2 && url[1] == ':' &&
+             ((url[0] >= 'A' && url[0] <= 'Z') || (url[0] >= 'a' && url[0] <= 'z'))) {
+    return; // drive-letter path (C:\...)
+  } else {
+    url = "http://" + url;
+  }
   ShellExecuteW(nullptr, L"open", std::wstring(url.begin(), url.end()).c_str(), nullptr, nullptr, SW_SHOWNORMAL);
 }
 void AdvSendChatInput() {
