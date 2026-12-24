@@ -2256,6 +2256,25 @@ LRESULT CALLBACK HudWndProc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp) {
   // state block and ring textures on WINDOWPOSCHANGING/Alt+Enter). On this
   // DXVK wrapper those releases during the mode change crash the client;
   // held MANAGED resources survive Reset fine.
+  // Alt+Enter rect enforcement: while armed (set by the SYSKEYDOWN
+  // branch below), forward WM_WINDOWPOSCHANGING down the chain first
+  // (EQW/EQ rewrite the rect to fullscreen there), then overwrite the
+  // shared WINDOWPOS fields -- the system applies the struct as left
+  // by the outermost proc, so ours wins. Disarmed on WINDOWPOSCHANGED.
+  static bool wposArm = false;
+  static int wposX = 0, wposY = 0, wposCx = 0, wposCy = 0;
+  if (message == WM_WINDOWPOSCHANGING && wposArm) {
+    const LRESULT r = previousWndProc
+        ? CallWindowProcW(previousWndProc, hwnd, message, wp, lp)
+        : DefWindowProcW(hwnd, message, wp, lp);
+    WINDOWPOS* wpos = reinterpret_cast<WINDOWPOS*>(lp);
+    if (wpos) {
+      wpos->x = wposX; wpos->y = wposY; wpos->cx = wposCx; wpos->cy = wposCy;
+      wpos->flags &= ~(SWP_NOSIZE | SWP_NOMOVE);
+    }
+    return r;
+  }
+  if (message == WM_WINDOWPOSCHANGED && wposArm) wposArm = false;
   if (message == WM_NCDESTROY) {
     auto previous = previousWndProc;
     window = nullptr;
@@ -2263,38 +2282,34 @@ LRESULT CALLBACK HudWndProc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp) {
     return previous ? CallWindowProcW(previous, hwnd, message, wp, lp)
                     : DefWindowProcW(hwnd, message, wp, lp);
   }
-  // Alt+Enter: EQW's SYSKEYDOWN toggle is inert in this config (both
-  // FullScreenMode ini states tested 2026-12-24), so drive EQW's own
-  // export instead: SetEnableFullScreen posts WM_USER+bool to EQW's
-  // proc, which applies its managed geometry (raw Win32 style/pos
-  // swaps get overridden back -- snap-back). Direction from the actual
-  // window style (WS_CAPTION) so the first press syncs EQW's internal
-  // byte with the visible state. Consume the keystroke. Win32 style
-  // toggle remains as fallback when eqw.dll is absent.
+  // Alt+Enter: EQW's native toggle is inert in this config (both
+  // FullScreenMode ini states; its windowed geometry is also the same
+  // 1920x1080 rect). With FullScreenMode=FALSE EQW does not enforce
+  // geometry, so toggle directly here: WS_CAPTION selects direction,
+  // swap WS_POPUP<->WS_OVERLAPPEDWINDOW and SetWindowPos to screen
+  // metrics or a centered 800x600. Consume the keystroke. (Calls into
+  // EQW's SetEnableFullScreen export tested 2026-12-24: handler only
+  // records its byte while management is disabled.)
   if ((message == WM_SYSKEYDOWN ||
        (message == WM_KEYDOWN && (GetAsyncKeyState(VK_MENU) & 0x8000))) && wp == VK_RETURN) {
+    // EQW/EQ rewrite the rect to fullscreen during WM_WINDOWPOSCHANGING,
+    // undoing bare SetWindowPos resizes (2026-12-24). Arm the
+    // WINDOWPOSCHANGING fix above, apply style here, and let the
+    // handler force our rect after the chain has had its say.
     const LONG_PTR style = GetWindowLongPtrW(hwnd, GWL_STYLE);
     const bool fullscreen = (style & WS_CAPTION) == 0;
-    static void(__stdcall* eqwSetFs)(int) = nullptr;
-    static bool eqwTried = false;
-    if (!eqwTried) {
-      eqwTried = true;
-      if (HMODULE eqw = GetModuleHandleA("eqw.dll"))
-        eqwSetFs = reinterpret_cast<void(__stdcall*)(int)>(GetProcAddress(eqw, "SetEnableFullScreen"));
-    }
-    if (eqwSetFs) {
-      eqwSetFs(fullscreen ? 0 : 1);
-      return TRUE;
-    }
     const int sw = GetSystemMetrics(SM_CXSCREEN), sh = GetSystemMetrics(SM_CYSCREEN);
     if (!fullscreen) {
+      wposX = 0; wposY = 0; wposCx = sw; wposCy = sh;
+      wposArm = true; // before the calls below: they synchronously enter WINDOWPOSCHANGING
       SetWindowLongPtrW(hwnd, GWL_STYLE, WS_POPUP | WS_VISIBLE | WS_CLIPCHILDREN | WS_CLIPSIBLINGS);
-      SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, sw, sh, SWP_FRAMECHANGED | SWP_SHOWWINDOW);
+      SetWindowPos(hwnd, HWND_TOPMOST, wposX, wposY, wposCx, wposCy, SWP_FRAMECHANGED | SWP_SHOWWINDOW);
     } else {
+      wposX = (sw - 800) / 2; wposY = (sh - 600) / 2; wposCx = 800; wposCy = 600;
+      wposArm = true;
       SetWindowLongPtrW(hwnd, GWL_STYLE,
                         WS_OVERLAPPEDWINDOW | WS_VISIBLE | WS_CLIPCHILDREN | WS_CLIPSIBLINGS);
-      SetWindowPos(hwnd, HWND_NOTOPMOST, (sw - 800) / 2, (sh - 600) / 2, 800, 600,
-                   SWP_FRAMECHANGED | SWP_SHOWWINDOW);
+      SetWindowPos(hwnd, HWND_NOTOPMOST, wposX, wposY, wposCx, wposCy, SWP_FRAMECHANGED | SWP_SHOWWINDOW);
     }
     return TRUE;
   }
