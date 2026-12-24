@@ -2312,8 +2312,7 @@ LRESULT CALLBACK HudWndProc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp) {
     RECT wr{};
     if (GetWindowRect(hwnd, &wr)) {
       const int swH = GetSystemMetrics(SM_CXSCREEN), shH = GetSystemMetrics(SM_CYSCREEN);
-      const bool fsRect = wr.left == 0 && wr.top == 0 && (wr.right - wr.left) == swH &&
-                          (wr.bottom - wr.top) == shH;
+      const bool fsRect = (wr.right - wr.left) >= swH - 16 && (wr.bottom - wr.top) >= shH - 16;
       if ((styleNow & WS_CAPTION) == 0 || fsRect) {
         const ULONGLONG nowTick = GetTickCount64();
         if (nowTick - lastReassertTick >= 250 && reassertCount < 60) {
@@ -2406,6 +2405,7 @@ LRESULT CALLBACK HudWndProc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp) {
       winH = GetPrivateProfileIntW(L"Gusto", L"WindowedHeight", winH, iniPath.c_str());
       winW = std::clamp(winW, 640, std::max(640, sw));
       winH = std::clamp(winH, 480, std::max(480, sh));
+      if (winW >= sw - 16 && winH >= sh - 16) { winW = 800; winH = 600; } // fullscreen-sized save: ignore
     }
     {
       int cliW = sw, cliH = sh;
@@ -2422,7 +2422,8 @@ LRESULT CALLBACK HudWndProc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp) {
     }
     SendMessageW(hwnd, WM_USER, toWindowed ? 0 : 1, 0);
     if (!toWindowed) {
-      SaveGustoWindowedSize(wposCx, wposCy); // remember windowed size before going fullscreen
+      if (wposCx < sw - 16 && wposCy < sh - 16)
+        SaveGustoWindowedSize(wposCx, wposCy); // remember windowed size before going fullscreen
       wposX = 0; wposY = 0; wposCx = sw; wposCy = sh;
       // Style popup FIRST at the current (windowed) rect, then resize
       // to the screen: Wine asks KWin for fullscreen only once the
