@@ -2484,11 +2484,15 @@ LRESULT CALLBACK HudWndProc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp) {
       // Wine/KWin do not redraw frame extents after a style change
       // until the window moves (border appears only on drag, 2026-12-24).
       // A 1px nudge out and back forces the frame redraw.
-      SetWindowPos(hwnd, HWND_NOTOPMOST, wposX + 1, wposY, wposCx, wposCy,
-                   SWP_NOSIZE | SWP_NOZORDER | SWP_SHOWWINDOW);
-      Sleep(50); // separate X11 configure batch so Wine actually sends the move
+      // Size-changing nudge (move-only was coalesced/ignored by Wine):
+      // -1px width and back with FRAMECHANGED so Wine recalculates and
+      // sends frame extents, then force a frame redraw.
+      SetWindowPos(hwnd, HWND_NOTOPMOST, wposX, wposY, wposCx - 1, wposCy,
+                   SWP_FRAMECHANGED | SWP_SHOWWINDOW);
+      Sleep(50);
       SetWindowPos(hwnd, HWND_NOTOPMOST, wposX, wposY, wposCx, wposCy,
-                   SWP_NOSIZE | SWP_NOZORDER | SWP_SHOWWINDOW);
+                   SWP_FRAMECHANGED | SWP_SHOWWINDOW);
+      RedrawWindow(hwnd, nullptr, nullptr, RDW_FRAME | RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_UPDATENOW);
     }
     return TRUE;
   }
