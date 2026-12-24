@@ -1915,6 +1915,12 @@ void Action(int a) {
     Save();
     return;
   }
+  if (a >= 811 && a <= 820) { // input-menu channel row: /1../10 send prefix
+    { Guard guard; cfg.advInputChannel = "/" + std::to_string(a - 810); }
+    advInputMenuOpen = false;
+    Save();
+    return;
+  }
   if(a==140){menuPage=8;return;}
   if(a==141){menuPage=9;return;}
   if(a==142){menuPage=10;return;}
@@ -2515,7 +2521,7 @@ LRESULT CALLBACK HudWndProc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp) {
         // cannot fall through to a dialog/timestamp/item hit underneath.
         popupHandled = true;
         for (auto b : buttons)
-          if (Inside(x, y, b) && ((b.action >= 600 && b.action < 611) || (b.action >= 800 && b.action < 809))) {
+          if (Inside(x, y, b) && ((b.action >= 600 && b.action < 611) || (b.action >= 800 && b.action < 821))) {
             Action(b.action);
             break;
           }
@@ -10351,6 +10357,12 @@ void DrawAdvChatWindow(const D3DVIEWPORT8& view) {
   } else if (!advChatFocus) {
     { std::string chanLabel = "Say";
       for (const auto& c : kAdvInputChans) if (cfg.advInputChannel == c.prefix) chanLabel = c.label;
+      if (chanLabel == "Say" && cfg.advInputChannel.size() == 2 && cfg.advInputChannel[0] == '/' &&
+          cfg.advInputChannel[1] >= '1' && cfg.advInputChannel[1] <= '9') {
+        const int ci = cfg.advInputChannel[1] - '0';
+        const auto it = advKnownChannels.find(ci);
+        chanLabel = it != advKnownChannels.end() ? it->second : ("Channel " + std::to_string(ci));
+      }
       canvas.Text(inX + 6 * s, inputY + 4 * s, chanLabel + "...  (/t name msg)", 0xff66707fu, 0, s, false, false); }
   }
   if (advChatFocus && (now % 1000) < 500) {
@@ -10361,25 +10373,41 @@ void DrawAdvChatWindow(const D3DVIEWPORT8& view) {
     advInputMenuRows.clear();
     const float menuW2 = 150.f * s;
     const float rowH3 = chipH + 2 * s;
-    const float menuH2 = rowH3 * 9.f + 8 * s;
+    int joinedCount = 0;
+    for (int ci = 1; ci <= 10; ++ci)
+      if (advKnownChannels.find(ci) != advKnownChannels.end()) ++joinedCount;
+    const float menuH2 = rowH3 * float(9 + joinedCount) + 8 * s;
     const float menuX2 = advInputRect.x;
     float menuY2 = advInputRect.y - menuH2 - 4 * s;
     if (menuY2 < advChatBounds.y + 4) menuY2 = advChatBounds.y + 4;
     advInputMenuRect = {menuX2, menuY2, menuW2, menuH2, 0};
-    canvas.Rect(menuX2, menuY2, menuW2, menuH2, applyOp(0xf210141cu));
-    canvas.Rect(menuX2, menuY2, menuW2, 1, applyOp(0xff9fb4c9u));
-    canvas.Rect(menuX2, menuY2 + menuH2 - 1, menuW2, 1, applyOp(0xff3d4a59u));
-    canvas.Rect(menuX2, menuY2, 1, menuH2, applyOp(0xff3d4a59u));
-    canvas.Rect(menuX2 + menuW2 - 1, menuY2, 1, menuH2, applyOp(0xff3d4a59u));
+    // Popups are fully opaque (no chat-opacity scaling).
+    canvas.Rect(menuX2, menuY2, menuW2, menuH2, 0xff10141cu);
+    canvas.Rect(menuX2, menuY2, menuW2, 1, 0xff9fb4c9u);
+    canvas.Rect(menuX2, menuY2 + menuH2 - 1, menuW2, 1, 0xff3d4a59u);
+    canvas.Rect(menuX2, menuY2, 1, menuH2, 0xff3d4a59u);
+    canvas.Rect(menuX2 + menuW2 - 1, menuY2, 1, menuH2, 0xff3d4a59u);
     float ry3 = menuY2 + 4 * s;
     for (int i = 0; i < 9; ++i) {
       const Button row{menuX2 + 4 * s, ry3, menuW2 - 8 * s, rowH3, 800 + i};
       const bool hov = Inside(float(mouse.x), float(mouse.y), row);
       const bool sel = cfg.advInputChannel == kAdvInputChans[i].prefix;
-      canvas.Rect(row.x, row.y, row.w, row.h, applyOp(hov ? 0xff2c4a6bu : 0xff1c2836u));
-      canvas.Text(row.x + 6 * s, row.y + 3 * s, (sel ? "> " : "  ") + std::string(kAdvInputChans[i].label), applyOp(sel ? 0xffe8eef5u : 0xffc7d3e0u), 0, s, false, false);
+      canvas.Rect(row.x, row.y, row.w, row.h, hov ? 0xff2c4a6bu : 0xff1c2836u);
+      canvas.Text(row.x + 6 * s, row.y + 3 * s, (sel ? "> " : "  ") + std::string(kAdvInputChans[i].label), sel ? 0xffe8eef5u : 0xffc7d3e0u, 0, s, false, false);
       buttons.push_back(row);
       advInputMenuRows.push_back({row, i});
+      ry3 += rowH3;
+    }
+    for (int chanIdx = 1; chanIdx <= 10; ++chanIdx) {
+      const auto known = advKnownChannels.find(chanIdx);
+      if (known == advKnownChannels.end()) continue;
+      const std::string prefix = "/" + std::to_string(chanIdx);
+      const Button row{menuX2 + 4 * s, ry3, menuW2 - 8 * s, rowH3, 810 + chanIdx};
+      const bool hov = Inside(float(mouse.x), float(mouse.y), row);
+      const bool sel = cfg.advInputChannel == prefix;
+      canvas.Rect(row.x, row.y, row.w, row.h, hov ? 0xff2c4a6bu : 0xff1c2836u);
+      canvas.Text(row.x + 6 * s, row.y + 3 * s, (sel ? "> " : "  ") + known->second + " " + prefix, sel ? 0xffe8eef5u : 0xffc7d3e0u, 0, s, false, false);
+      buttons.push_back(row);
       ry3 += rowH3;
     }
   } else {
@@ -10398,11 +10426,11 @@ void DrawAdvChatWindow(const D3DVIEWPORT8& view) {
     float popY = chipRowY + chipH + 4 * s;
     const float popH = rowH * 10.f + 8 * s;
     advChanPopupRect = {popX, popY, popW, popH, 0};
-    canvas.Rect(popX, popY, popW, popH, applyOp(0xf210141cu));
-    canvas.Rect(popX, popY, popW, 1, applyOp(0xff9fb4c9u));
-    canvas.Rect(popX, popY + popH - 1, popW, 1, applyOp(0xff3d4a59u));
-    canvas.Rect(popX, popY, 1, popH, applyOp(0xff3d4a59u));
-    canvas.Rect(popX + popW - 1, popY, 1, popH, applyOp(0xff3d4a59u));
+    canvas.Rect(popX, popY, popW, popH, 0xff10141cu);
+    canvas.Rect(popX, popY, popW, 1, 0xff9fb4c9u);
+    canvas.Rect(popX, popY + popH - 1, popW, 1, 0xff3d4a59u);
+    canvas.Rect(popX, popY, 1, popH, 0xff3d4a59u);
+    canvas.Rect(popX + popW - 1, popY, 1, popH, 0xff3d4a59u);
     float ry = popY + 4 * s;
     for (int chanIdx = 1; chanIdx <= 10; ++chanIdx) {
       const auto known = advKnownChannels.find(chanIdx);
@@ -10413,14 +10441,14 @@ void DrawAdvChatWindow(const D3DVIEWPORT8& view) {
       std::string label = joined ? (shown ? "[x] " : "[ ] ") + nm : "+ " + nm + " (join)";
       const Button row{popX + 4 * s, ry, popW - 8 * s, rowH, 600 + chanIdx};
       const bool hov = Inside(float(mouse.x), float(mouse.y), row);
-      canvas.Rect(row.x, row.y, row.w, row.h, applyOp(hov ? 0xff2c4a6bu : 0xff1c2836u));
-      canvas.Text(row.x + 6 * s, row.y + 3 * s, label, applyOp(joined ? 0xffe8eef5u : 0xff8a94a6u), 0, s, false, false);
+      canvas.Rect(row.x, row.y, row.w, row.h, (hov ? 0xff2c4a6bu : 0xff1c2836u));
+      canvas.Text(row.x + 6 * s, row.y + 3 * s, label, (joined ? 0xffe8eef5u : 0xff8a94a6u), 0, s, false, false);
       buttons.push_back(row);
       advChanPopupRows.push_back({row, chanIdx, nm, joined});
       ry += rowH;
     }
     if (advKnownChannels.empty())
-      canvas.Text(popX + 6 * s, ry + 2 * s, "(no channels joined yet)", applyOp(0xff8a94a6u), 0, s, false, false);
+      canvas.Text(popX + 6 * s, ry + 2 * s, "(no channels joined yet)", 0xff8a94a6u, 0, s, false, false);
   } else {
     advChanPopupRows.clear();
   }
